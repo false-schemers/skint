@@ -214,11 +214,12 @@
            (stream-cons (stream-car strm) (filter (stream-cdr strm))))
           (else not (filter (stream-cdr strm))))))
 
-(define (stream-for-each proc strm)
-  (assert (procedure? proc) (stream? strm))
-  (when (stream-pair? strm)
-    (proc (stream-car strm))
-    (stream-for-each proc (stream-cdr strm))))
+(define (stream-for-each proc strm . strm*)
+  (define strms (cons strm strm*))
+  (assert (procedure? proc) (every stream? strms))
+  (unless (any stream-null? strms)
+    (apply proc (map stream-car strms))
+    (apply stream-for-each proc (map stream-cdr strms))))
 
 (define (stream-fold kons knil strm)
   (assert (procedure? kons) (stream? strm))
