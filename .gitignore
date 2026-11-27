@@ -52,6 +52,7 @@ Mkfile.old
 dkms.conf
 
 save/
+work/
 .vs/
 
 tests/r5rstest.ss
