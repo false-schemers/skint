@@ -82,6 +82,11 @@
   ;; never holds a live pointer across a collection).  It is
   ;; what lets every caller's $r be a pure root array again --
   ;; no slot is reserved for the instructions' own use.
+  ;; The generic numeric operations and their callable slow paths
+  ;; are $srtm's: see srt/srtm.mvh.  What is left here is what does
+  ;; not name a number's representation -- the fx and fl families,
+  ;; the index operations, and the checks.
+
   (data $ac_scratch var align 8 (size 8))
   ;; static C-string fragments for $scmrt:arg_error (passed by
   ;; pointer; the helper supplies "scmrt: argument is not " and
@@ -106,35 +111,6 @@
   ;; object; none of them allocates (every value is an immediate).
   ;; ================================================================
 
-  (func $add_slow  (param $a i64) (param $b i64) (result i64))
-  (func $sub_slow  (param $a i64) (param $b i64) (result i64))
-  (func $mul_slow  (param $a i64) (param $b i64) (result i64))
-  (func $div_slow  (param $a i64) (param $b i64) (result i64))
-  (func $quo_slow  (param $a i64) (param $b i64) (result i64))
-  (func $rem_slow  (param $a i64) (param $b i64) (result i64))
-  (func $mod_slow  (param $a i64) (param $b i64) (result i64))
-  (func $fquo_slow (param $a i64) (param $b i64) (result i64))
-  (func $lt_slow   (param $a i64) (param $b i64) (result i64))
-  (func $gt_slow   (param $a i64) (param $b i64) (result i64))
-  (func $le_slow   (param $a i64) (param $b i64) (result i64))
-  (func $ge_slow   (param $a i64) (param $b i64) (result i64))
-  (func $eq_slow   (param $a i64) (param $b i64) (result i64))
-  (func $ne_slow   (param $a i64) (param $b i64) (result i64))
-  (func $gmin_slow (param $a i64) (param $b i64) (result i64))
-  (func $gmax_slow (param $a i64) (param $b i64) (result i64))
-  (func $gabs_slow (param $a i64) (result i64))
-  (func $expt_slow (param $a i64) (param $b i64) (result i64))
-  (func $exact_slow (param $a i64) (result i64))
-  (func $sin_slow  (param $a i64) (result i64))
-  (func $cos_slow  (param $a i64) (result i64))
-  (func $tan_slow  (param $a i64) (result i64))
-  (func $asin_slow (param $a i64) (result i64))
-  (func $acos_slow (param $a i64) (result i64))
-  (func $atan_slow (param $a i64) (result i64))
-  (func $atan2_slow (param $a i64) (param $b i64) (result i64))
-  (func $exp_slow  (param $a i64) (result i64))
-  (func $log_slow  (param $a i64) (result i64))
-  (func $sqrt_slow (param $a i64) (result i64))
   (func $fxsqrt_slow (param $a i64) (result i64))
   (func $fxsqrtb_slow (param $a i64) (param $b i64) (result i64))
   (func $fxaddc_slow (param $a i64) (param $b i64) (param $c i64) (result i64))
@@ -142,14 +118,10 @@
   (func $fxmulc_slow (param $a i64) (param $b i64) (param $c i64) (result i64))
   (func $flmodfb_slow (param $a i64) (param $b i64) (result i64))
   (func $flfrexpb_slow (param $a i64) (param $b i64) (result i64))
-  (func $sinh_slow (param $a i64) (result i64))
-  (func $cosh_slow (param $a i64) (result i64))
-  (func $tanh_slow (param $a i64) (result i64))
   (func $ldexp_slow (param $a i64) (param $b i64) (result i64))
   (func $fxgcd_slow (param $a i64) (param $b i64) (result i64))
   (func $flgcd_slow (param $a i64) (param $b i64) (result i64))
   (func $fxexpt_slow (param $a i64) (param $b i64) (result i64))
-  (func $log10_slow (param $a i64) (result i64))
 
   ;; Allocating instructions (lib/scmi.c), xxx_slow_hreserved
   ;; convention: the caller has already hreserve'd the whole
@@ -216,9 +188,6 @@
                                (param $b i64) (result ptr))
   (func $symstr_slow_hreserved (param $r ptr) (param $hp ptr)
                                (param $sym i64) (result ptr))
-  (func $n2s_slow_hreserved (param $r ptr) (param $hp ptr)
-                            (param $num i64) (param $radix i64)
-                            (result ptr))
   (func $openin_slow_hreserved (param $r ptr) (param $hp ptr)
                                (param $name i64) (result ptr))
   (func $openout_slow_hreserved (param $r ptr) (param $hp ptr)
@@ -416,20 +385,6 @@
       (if (i32.eqz ($scmn:is_pair (local.get $ckq)))
         (then (drop (call $scmrt:arg_error (local.get $ckq)
                           (ref.data $scmi:msg_not_pair)))))))
-
-  ;; a value that is neither a fixnum nor a flonum reaching a numeric
-  ;; conversion.  The C num_f64 guards the slow paths; this guards the
-  ;; three predicates that convert inline through $scmn:number_f64 and
-  ;; so never reach C at all.
-  (macro $cknum ($o)
-    (locals ($ckn2 i64))
-    (effect () -> ())
-    (seq
-      (local.set $ckn2 $o)
-      (if (i32.eqz (i32.or ($scmn:is_fixnum (local.get $ckn2))
-                           ($scmn:is_flonum (local.get $ckn2))))
-        (then (drop (call $scmrt:arg_error (local.get $ckn2)
-                          (ref.data $scmi:msg_not_number)))))))
 
   (macro $car ()
     (effect () -> ())
@@ -994,229 +949,9 @@
                      (i64.trunc_f64_s ($scmn:get_flonum (local.get $ac))))))
 
   ;; ================================================================
-  ;; Generic numbers (i.h: +, -, *, /, <, >, <=, >=, =, /= for
-  ;; fixnum/flonum operands; Skint's add/sub/mul/div/lt/gt/le/ge/
-  ;; eq/ne in i.c).  Limited to the operations above: the floored
-  ;; quotient/remainder pair (mqu/mlo) and min/max are not ported.
-  ;;
-  ;; Fast path: are_fixnums tests both operands (two isim0 tests;
-  ;; they do not fuse into one AND -- see $scmn:are_fixnums).
-  ;; Both fixnums => the operation runs in i64; the result is a
-  ;; fixnum iff it lies in FIXNUM_MIN..FIXNUM_MAX (-536870912 ..
-  ;; 536870911, n.h), and a flonum otherwise -- fixnum overflow
-  ;; promotes, it never wraps and never traps.
-  ;; Slow path: any flonum operand (or overflow above) goes
-  ;; through the callable generic implementations in lib/scmi.c
-  ;; ($scmi:add_slow and friends), which convert each operand on
-  ;; its own tag -- mixed fixnum/flonum pairs included -- and
-  ;; produce a flonum.  Flonums are immediates (~bits), so no
-  ;; heap reservation is ever needed here.
-  ;;
-  ;; Like the rest of scmi these are unchecked about TYPES: the
-  ;; operands must be numbers.  A non-number takes the slow path
-  ;; and is reinterpreted as a flonum bits pattern; the front end
-  ;; emits its own number asserts where it wants Skint's failtype.
-  ;; $div by a fixnum zero reports and exits 1, as $iquo's
-  ;; i64.div_s does; a flonum zero divisor follows f64 rules.
+  ;; Generic numbers are $srtm's: srt/srtm.mvh, over fixnums and
+  ;; flonums, or srt/tower/srtm.mvh over the whole tower.
   ;; ================================================================
-
-  (macro $add ()
-    (locals ($y i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then
-            (local.set $z (i64.add ($scmn:get_fixnum (local.get $ac))
-                                    ($scmn:get_fixnum (local.get $y))))
-            (if (result i64) (i32.and (i64.ge_s (local.get $z) (i64.const -536870912))
-                       (i64.le_s (local.get $z) (i64.const 536870911)))
-              (then ($scmn:fixnum_obj (local.get $z)))
-              (else (call $scmi:add_slow (local.get $ac) (local.get $y)))))
-          (else (call $scmi:add_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $sub ()
-    (locals ($y i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then
-            (local.set $z (i64.sub ($scmn:get_fixnum (local.get $ac))
-                                    ($scmn:get_fixnum (local.get $y))))
-            (if (result i64) (i32.and (i64.ge_s (local.get $z) (i64.const -536870912))
-                       (i64.le_s (local.get $z) (i64.const 536870911)))
-              (then ($scmn:fixnum_obj (local.get $z)))
-              (else (call $scmi:sub_slow (local.get $ac) (local.get $y)))))
-          (else (call $scmi:sub_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $mul ()
-    (locals ($y i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then
-            (local.set $z (i64.mul ($scmn:get_fixnum (local.get $ac))
-                                    ($scmn:get_fixnum (local.get $y))))
-            (if (result i64) (i32.and (i64.ge_s (local.get $z) (i64.const -536870912))
-                       (i64.le_s (local.get $z) (i64.const 536870911)))
-              (then ($scmn:fixnum_obj (local.get $z)))
-              (else (call $scmi:mul_slow (local.get $ac) (local.get $y)))))
-          (else (call $scmi:mul_slow (local.get $ac) (local.get $y)))))))
-
-  ;; generic / : a fixnum iff the fixnum quotient is exact and in
-  ;; range, else a flonum (Skint's div, minus its fail() call --
-  ;; a fixnum zero divisor traps here, as noted above)
-  (macro $div ()
-    (locals ($y i64) ($lx i64) ($ly i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (if ($scmn:are_fixnums (local.get $ac) (local.get $y))
-        (then
-          (local.set $lx ($scmn:get_fixnum (local.get $ac)))
-          (local.set $ly ($scmn:get_fixnum (local.get $y)))
-          (if (i64.eq (local.get $ly) (i64.const 0))
-            (then (drop (call $scmrt:arg_error (local.get $y)
-                              (ref.data $scmi:msg_not_nonzero)))))
-          (local.set $z (i64.div_s (local.get $lx) (local.get $ly)))
-          (local.set $ac
-            (if (result i64)
-              (i32.and (i64.eq (i64.rem_s (local.get $lx) (local.get $ly))
-                               (i64.const 0))
-                       (i32.and (i64.ge_s (local.get $z) (i64.const -536870912))
-                       (i64.le_s (local.get $z) (i64.const 536870911))))
-              (then ($scmn:fixnum_obj (local.get $z)))
-              (else (call $scmi:div_slow (local.get $ac) (local.get $y))))))
-        (else (local.set $ac (call $scmi:div_slow (local.get $ac)
-                                                 (local.get $y)))))))
-
-  ;; generic quotient (truncating toward zero, R7RS quotient):
-  ;; a fixnum iff both operands are fixnums and the quotient is
-  ;; in range -- a fixnum quotient can only overflow as
-  ;; FIXNUM_MIN / -1 -- else a flonum (the truncated f64
-  ;; quotient).  A fixnum zero divisor traps, as in $div.
-  (macro $quo ()
-    (locals ($y i64) ($lx i64) ($ly i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (if ($scmn:are_fixnums (local.get $ac) (local.get $y))
-        (then
-          (local.set $lx ($scmn:get_fixnum (local.get $ac)))
-          (local.set $ly ($scmn:get_fixnum (local.get $y)))
-          (if (i64.eq (local.get $ly) (i64.const 0))
-            (then (drop (call $scmrt:arg_error (local.get $y)
-                              (ref.data $scmi:msg_not_nonzero)))))
-          (local.set $z (i64.div_s (local.get $lx) (local.get $ly)))
-          (local.set $ac
-            (if (result i64) (i32.and (i64.ge_s (local.get $z) (i64.const -536870912))
-                       (i64.le_s (local.get $z) (i64.const 536870911)))
-              (then ($scmn:fixnum_obj (local.get $z)))
-              (else (call $scmi:quo_slow (local.get $ac) (local.get $y))))))
-        (else (local.set $ac (call $scmi:quo_slow (local.get $ac)
-                                                 (local.get $y)))))))
-
-  ;; generic remainder (truncating, sign of the dividend, R7RS
-  ;; remainder): i64.rem_s on the fixnum fast path (the result
-  ;; always fits a fixnum), a - trunc(a/b)*b in f64 on the slow
-  ;; path.  A fixnum zero divisor traps, as in $div.
-  (macro $rem ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then
-            (if (i64.eq ($scmn:get_fixnum (local.get $y)) (i64.const 0))
-              (then (drop (call $scmrt:arg_error (local.get $y)
-                              (ref.data $scmi:msg_not_nonzero)))))
-            ($scmn:fixnum_obj
-              (i64.rem_s ($scmn:get_fixnum (local.get $ac))
-                         ($scmn:get_fixnum (local.get $y)))))
-          (else (call $scmi:rem_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $lt ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then ($scmn:bool_obj (i64.lt_s ($scmn:get_fixnum (local.get $ac))
-                                         ($scmn:get_fixnum (local.get $y)))))
-          (else (call $scmi:lt_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $gt ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then ($scmn:bool_obj (i64.gt_s ($scmn:get_fixnum (local.get $ac))
-                                         ($scmn:get_fixnum (local.get $y)))))
-          (else (call $scmi:gt_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $le ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then ($scmn:bool_obj (i64.le_s ($scmn:get_fixnum (local.get $ac))
-                                         ($scmn:get_fixnum (local.get $y)))))
-          (else (call $scmi:le_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $ge ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then ($scmn:bool_obj (i64.ge_s ($scmn:get_fixnum (local.get $ac))
-                                         ($scmn:get_fixnum (local.get $y)))))
-          (else (call $scmi:ge_slow (local.get $ac) (local.get $y)))))))
-
-  ;; generic = : two fixnums compare as objects (Skint's eq);
-  ;; anything else compares as f64 values
-  (macro $eq ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then ($scmn:bool_obj (i64.eq (local.get $ac) (local.get $y))))
-          (else (call $scmi:eq_slow (local.get $ac) (local.get $y)))))))
-
-  ;; generic /= (Skint's ne)
-  (macro $ne ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then ($scmn:bool_obj (i64.ne (local.get $ac) (local.get $y))))
-          (else (call $scmi:ne_slow (local.get $ac) (local.get $y)))))))
 
   ;; ================================================================
   ;; Characters (i.h: char?, char->integer, integer->char, char=?,
@@ -1517,51 +1252,12 @@
     (local.set $ac ($scmn:bool_obj
                      (i64.eq (local.get $ac) (i64.const 29)))))
 
-  ;; number?: fixnum or flonum (the NAN_BOXING partition is
-  ;; disjoint, so this is exact)
-  (macro $nump ()
-    (effect () -> ())
-    (local.set $ac ($scmn:bool_obj
-                     (i32.or ($scmn:is_fixnum (local.get $ac))
-                             ($scmn:is_flonum (local.get $ac))))))
-
-  ;; exact-integer?: flonums are inexact, hence never exact
-  (macro $xintp ()
-    (effect () -> ())
-    (local.set $ac ($scmn:bool_obj ($scmn:is_fixnum (local.get $ac)))))
-
-  ;; exact? / inexact?: this runtime's exact numbers are exactly
-  ;; the fixnums (no rationals or bignums); inexact = flonum
-  (macro $exactp ()
-    (effect () -> ())
-    (local.set $ac ($scmn:bool_obj ($scmn:is_fixnum (local.get $ac)))))
-  (macro $inxp ()
-    (effect () -> ())
-    (local.set $ac ($scmn:bool_obj ($scmn:is_flonum (local.get $ac)))))
-
   ;; procedure?: a closure object (microtag 2 -- cell 0 is the
   ;; code pointer); continuations and host wrappers are closures
   (macro $procp ()
     (effect () -> ())
     (local.set $ac ($scmn:bool_obj
                      ($scmn:is_tagged (local.get $ac) (i32.const 2)))))
-
-  ;; integer?: fixnum, or a flonum with an integral finite value
-  (macro $intp ()
-    (effect () -> ())
-    (local.set $ac
-      ($scmn:bool_obj
-        (i32.or ($scmn:is_fixnum (local.get $ac))
-                (i32.and ($scmn:is_flonum (local.get $ac))
-                         (i32.and
-                           (f64.eq ($scmn:get_flonum (local.get $ac))
-                                   (f64.trunc
-                                     ($scmn:get_flonum
-                                       (local.get $ac))))
-                           (f64.lt (f64.abs
-                                     ($scmn:get_flonum
-                                       (local.get $ac)))
-                                   (f64.const 1.8e308))))))))
 
   ;; char-upper-case? / char-lower-case?: ASCII, like char-upcase
   (macro $cupp ()
@@ -1794,119 +1490,6 @@
           (br $lp)))
       (local.set $ac (local.get $p))))
 
-  ;; generic modulo (floored, sign of the divisor): $rem with the
-  ;; truncating remainder adjusted by the divisor when the signs
-  ;; differ.  The fixnum adjustment cannot overflow: |r| < |b|
-  ;; keeps |r+b| < |b| <= 2^29.
-  (macro $mod ()
-    (locals ($y i64) ($lx i64) ($ly i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (if ($scmn:are_fixnums (local.get $ac) (local.get $y))
-        (then
-          (local.set $lx ($scmn:get_fixnum (local.get $ac)))
-          (local.set $ly ($scmn:get_fixnum (local.get $y)))
-          (if (i64.eq (local.get $ly) (i64.const 0))
-            (then (drop (call $scmrt:arg_error (local.get $y)
-                              (ref.data $scmi:msg_not_nonzero)))))
-          (local.set $z (i64.rem_s (local.get $lx) (local.get $ly)))
-          (if (i32.and (i64.ne (local.get $z) (i64.const 0))
-                       (i32.xor (i64.lt_s (local.get $z) (i64.const 0))
-                                (i64.lt_s (local.get $ly) (i64.const 0))))
-            (then (local.set $z (i64.add (local.get $z) (local.get $ly)))))
-          (local.set $ac ($scmn:fixnum_obj (local.get $z))))
-        (else (local.set $ac (call $scmi:mod_slow (local.get $ac)
-                                                 (local.get $y)))))))
-
-  ;; generic min/max via $lt/$gt; when either operand is a
-  ;; flonum the result is inexact (contagion, as in Skint)
-  (macro $gmin ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then (if (result i64)
-                  (i64.le_s ($scmn:get_fixnum (local.get $ac))
-                             ($scmn:get_fixnum (local.get $y)))
-                  (then (local.get $ac)) (else (local.get $y))))
-          (else (call $scmi:gmin_slow (local.get $ac) (local.get $y)))))))
-
-  (macro $gmax ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac
-        (if (result i64)
-          ($scmn:are_fixnums (local.get $ac) (local.get $y))
-          (then (if (result i64)
-                  (i64.ge_s ($scmn:get_fixnum (local.get $ac))
-                             ($scmn:get_fixnum (local.get $y)))
-                  (then (local.get $ac)) (else (local.get $y))))
-          (else (call $scmi:gmax_slow (local.get $ac) (local.get $y)))))))
-
-  ;; generic abs: fixnum abs (fxmin promotes), flonum abs
-  (macro $gabs ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:gabs_slow (local.get $ac))))
-
-  ;; generic transcendentals: result is always a flonum
-  (macro $gsin ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:sin_slow (local.get $ac))))
-  (macro $gcos ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:cos_slow (local.get $ac))))
-  (macro $gtan ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:tan_slow (local.get $ac))))
-  (macro $gasin ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:asin_slow (local.get $ac))))
-  (macro $gacos ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:acos_slow (local.get $ac))))
-  (macro $gatan ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:atan_slow (local.get $ac))))
-  (macro $gexp ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:exp_slow (local.get $ac))))
-  (macro $glog ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:log_slow (local.get $ac))))
-  (macro $gsqrt ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:sqrt_slow (local.get $ac))))
-
-  ;; two-argument atan: second operand is popped
-  (macro $gatan2 ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac (call $scmi:atan2_slow (local.get $ac)
-                                            (local.get $y)))))
-
-  (macro $glog10 ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:log10_slow (local.get $ac))))
-
-  ;; hyperbolic transcendentals and ldexp: like the other generic
-  ;; transcendentals, the argument is read as a double
-  (macro $gsinh ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:sinh_slow (local.get $ac))))
-  (macro $gcosh ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:cosh_slow (local.get $ac))))
-  (macro $gtanh ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:tanh_slow (local.get $ac))))
   (macro $jldexp ()
     (locals ($y i64))
     (effect (i64) -> ())
@@ -1996,70 +1579,6 @@
       (local.set $ac (call $scmi:fxmulc_slow (local.get $ac)
                                              (local.get $y)
                                              (local.get $b)))))
-
-  ;; expt: an exact fixnum power that fits a fixnum stays exact
-  ;; (repeated multiplication with range check; |factors| <= 2^29
-  ;; keeps every partial product inside i64); anything else goes
-  ;; through C pow and is a flonum (no bignums in this runtime)
-  (macro $expt ()
-    (locals ($y i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (local.set $ac (call $scmi:expt_slow (local.get $ac) (local.get $y)))))
-
-  ;; generic truncate: fixnum identity; a flonum truncates and
-  ;; stays a flonum (inexactness is preserved, as in Skint)
-  (macro $trunc ()
-    (effect () -> ())
-    (seq
-      (if (i32.eqz ($scmn:is_fixnum (local.get $ac)))
-        (then
-          (local.set $ac ($scmn:flonum_obj
-                            (f64.trunc ($scmn:get_flonum
-                                         (local.get $ac)))))))))
-
-  ;; exact: fixnum identity; an integral flonum in fixnum range
-  ;; becomes a fixnum, a larger integral flonum stays a flonum
-  ;; (its value is still exact below 2^53; this runtime has no
-  ;; bignums, and whole-mantissa conversion would be wrong)
-  (macro $exact ()
-    (effect () -> ())
-    (local.set $ac (call $scmi:exact_slow (local.get $ac))))
-
-  ;; inexact: fixnum -> flonum, flonum identity
-  (macro $inexact ()
-    (effect () -> ())
-    (seq
-      (if ($scmn:is_fixnum (local.get $ac))
-        (then (local.set $ac ($scmn:flonum_obj
-                               (f64.convert_i64_s
-                                 ($scmn:get_fixnum (local.get $ac)))))))))
-
-  ;; generic zero?/positive?/negative? through number_f64
-  (macro $gzerop ()
-    (effect () -> ())
-    (seq
-      ($scmi:cknum (local.get $ac))
-      (local.set $ac ($scmn:bool_obj
-                       (f64.eq ($scmn:number_f64 (local.get $ac))
-                               (f64.const 0.0))))))
-
-  (macro $gposp ()
-    (effect () -> ())
-    (seq
-      ($scmi:cknum (local.get $ac))
-      (local.set $ac ($scmn:bool_obj
-                       (f64.gt ($scmn:number_f64 (local.get $ac))
-                               (f64.const 0.0))))))
-
-  (macro $gnegp ()
-    (effect () -> ())
-    (seq
-      ($scmi:cknum (local.get $ac))
-      (local.set $ac ($scmn:bool_obj
-                       (f64.lt ($scmn:number_f64 (local.get $ac))
-                               (f64.const 0.0))))))
 
   ;; flonum roundings (result stays a flonum)
   (macro $jfloor ()
@@ -2445,56 +1964,6 @@
                        (f64.max ($scmn:get_flonum (local.get $ac))
                                 ($scmn:get_flonum (local.get $y)))))))
 
-  ;; generic floored quotient: truncating quotient adjusted
-  ;; down when a nonzero remainder's sign differs from the
-  ;; divisor's (the $mod adjustment on the quotient side)
-  (macro $fquo ()
-    (locals ($y i64) ($lx i64) ($ly i64) ($z i64))
-    (effect (i64) -> ())
-    (seq
-      (local.set $y)
-      (if ($scmn:are_fixnums (local.get $ac) (local.get $y))
-        (then
-          (local.set $lx ($scmn:get_fixnum (local.get $ac)))
-          (local.set $ly ($scmn:get_fixnum (local.get $y)))
-          (if (i64.eq (local.get $ly) (i64.const 0))
-            (then (drop (call $scmrt:arg_error (local.get $y)
-                              (ref.data $scmi:msg_not_nonzero)))))
-          (local.set $z (i64.div_s (local.get $lx) (local.get $ly)))
-          (if (i32.and (i64.ne (i64.rem_s (local.get $lx) (local.get $ly))
-                               (i64.const 0))
-                       (i32.xor (i64.lt_s (i64.rem_s (local.get $lx)
-                                                     (local.get $ly))
-                                          (i64.const 0))
-                                (i64.lt_s (local.get $ly) (i64.const 0))))
-            (then (local.set $z (i64.sub (local.get $z) (i64.const 1)))))
-          (local.set $ac
-            (if (result i64) (i32.and (i64.ge_s (local.get $z) (i64.const -536870912))
-                       (i64.le_s (local.get $z) (i64.const 536870911)))
-              (then ($scmn:fixnum_obj (local.get $z)))
-              (else (call $scmi:fquo_slow (local.get $ac) (local.get $y))))))
-        (else (local.set $ac (call $scmi:fquo_slow (local.get $ac)
-                                                  (local.get $y)))))))
-
-  ;; generic neg: fixnum neg (fxmin promotes), flonum neg
-  (macro $gneg ()
-    (locals ($v i64))
-    (effect () -> ())
-    (seq
-      (if ($scmn:is_fixnum (local.get $ac))
-        (then
-          (local.set $v ($scmn:get_fixnum (local.get $ac)))
-          (if (i64.eq (local.get $v) (i64.const -536870912))
-            (then (local.set $ac
-                    ($scmn:flonum_obj (f64.const 536870912.0))))
-            (else (local.set $ac
-                    ($scmn:fixnum_obj
-                      (i64.sub (i64.const 0) (local.get $v)))))))
-        (else
-          (local.set $ac ($scmn:flonum_obj
-                            (f64.neg ($scmn:get_flonum
-                                       (local.get $ac)))))))))
-
   ;; symbol->string: name bytes decoded in C.  Caller reserved 2.
     (macro $symstr_to ($dst)
   (effect () -> ())
@@ -2513,23 +1982,6 @@
   (macro $strsym ()
     (effect () -> ())
     (local.set $ac (call $scmrt:string_to_symbol (local.get $ac))))
-
-  ;; number->string: $ac is the number, the radix (fixnum) is
-  ;; popped; digits built in C.  Caller reserved 2.
-    (macro $n2s_to ($dst)
-  (locals ($rad i64))
-  (effect (i64) -> ())
-  (seq
-    (local.set $rad)
-    (local.set $hp (call $scmi:n2s_slow_hreserved
-                         $dst (local.get $hp) (local.get $ac) (local.get $rad)))
-))
-
-  (macro $n2s ()
-  (effect (i64) -> ())
-  (seq
-    ($scmi:n2s_to (ref.data $scmi:ac_scratch))
-    (local.set $ac (i64.load offset 0 (ref.data $scmi:ac_scratch)))))
 
   ;; ================================================================
   ;; S3 ports: wrappers around $scmrt port payloads.  The open/

@@ -464,11 +464,12 @@
      ;; operands are already where the macro's effect clause says they
      ;; are, in $ac and on the MARV operand stack, so the form carries
      ;; only the name.
-     (list (ds-name "$scmi:" (cadr form)))]
+     (list (ds-name (ds-rt-prefix (cadr form)) (cadr form)))]
     [(rt1)
-     (list (ds-name "$scmi:" (cadr form)) (ds-opnd (caddr form)))]
+     (list (ds-name (ds-rt-prefix (cadr form)) (cadr form))
+           (ds-opnd (caddr form)))]
     [(rt2)
-     (list (ds-name "$scmi:" (cadr form))
+     (list (ds-name (ds-rt-prefix (cadr form)) (cadr form))
            (ds-opnd (caddr form)) (ds-opnd (cadddr form)))]
     [(cell-set)
      ;; (cell-set obj i val): cell i of a heap block.  Vectors and
@@ -826,7 +827,9 @@
     ;; (rtcall name a ...): a call into the runtime.  Distinct from rep
     ;; because a call may do anything, where an accessor only reads;
     ;; anything reasoning about effects needs the two kept apart. [cco]
-    [(rtcall) (cons 'call (cons (ds-name "$scmrt:" (cadr o))
+    [(rtcall) (cons 'call (cons (ds-name (if (ds-srtm-call? (cadr o))
+                                            "$srtm:" "$scmrt:")
+                                        (cadr o))
                               (map ds-val (cddr o))))]
     ;; (nargs64): the incoming argument count widened to i64, which is
     ;; what the units that walk the argument area compare against. [cco]
@@ -1156,6 +1159,63 @@
     [else '()]))
 
 ;;; ---------------------------------------------------------------
+;;; which arithmetic runtime the program is linked against
+;;; ---------------------------------------------------------------
+;;;
+;;; $srtm is the one module of the runtime that comes in two
+;;; implementations: srt/srtm.c over fixnums and flonums, and
+;;; srt/tower/srtm.c over the whole numeric tower.  The module is named
+;;; $srtm in both, so nothing that calls it changes; what changes is the
+;;; include line the compiler emits, which is what decides the
+;;; directory MARV reads it from.
+;;;
+;;; The selector is a FEATURE rather than an option of its own.  A
+;;; program compiled against the tower has full-numeric-tower among its
+;;; features, so cond-expand in the program, the list its own (features)
+;;; answers, and the runtime it is linked against are one decision
+;;; instead of three that have to be kept in step.  skomp's -D is
+;;; therefore the whole of the user interface: -D full-numeric-tower.
+;;; [cco]
+(define (ds-tower?)
+  (and (memq 'full-numeric-tower (cp-features)) #t))
+
+;; The instruction macros $srtm owns rather than $scmi: the generic
+;; numeric operations, by Skint's own division.  i.c defines exactly
+;; these twice, once for fixnums and flonums and once in opt/i_tower.c,
+;; and nothing else in the instruction set changes with the tower --
+;; which is why the fx and fl families, the index operations and the
+;; type checks are not here.
+(define ds-srtm-macros
+  '(add sub mul div quo rem lt gt le ge eq ne
+    nump xintp exactp inxp intp
+    mod gmin gmax gabs gsin gcos gtan gasin gacos gatan gexp glog gsqrt
+    gatan2 glog10 gsinh gcosh gtanh gfloor gceil ground
+    grealp gratp grpart gipart gmagn gangl gnumer gdenom
+    gmkrec gmkpol granum gisqrt gisqrtb
+    expt trunc exact inexact gzerop gposp gnegp fquo gneg n2s cknum))
+
+(define (ds-rt-prefix name)
+  (if (memq name ds-srtm-macros) "$srtm:" "$scmi:"))
+
+;; The tower build has one module more: $utower is the numerical tower
+;; itself, which only C calls.  Including it is what puts its adapter on
+;; the target compiler's command line, and leaving it out of a program
+;; without the tower is what keeps the tower out of that program.
+(define (ds-srtm-includes)
+  (if (ds-tower?)
+      '((include system $tower $utower)
+        (include system $tower $srtm))
+      '((include system $srtm))))
+
+;; The runtime entry points $srtm owns rather than $scmrt.  Written down
+;; as a list, because the IL spells a call by its name alone and the
+;; module it belongs to is exactly what the split decides.
+(define ds-srtm-calls '(string_to_number))
+
+(define (ds-srtm-call? name)
+  (and (memq name ds-srtm-calls) #t))
+
+;;; ---------------------------------------------------------------
 ;;; literals: Skint rds blob + $scmrt:deserialize_all (as in the
 ;;; CPS converter); non-immediates get literal global cells
 ;;; ---------------------------------------------------------------
@@ -1179,7 +1239,12 @@
 (define (datum-immediate? d)
   (cond [(and (integer? d) (exact? d))
          (<= *ds-fx-least* d *ds-fx-greatest*)]
-        [(number? d) (inexact? d)]
+        ;; An inexact REAL is a flonum, which is an immediate in this
+        ;; representation.  An inexact number off the real axis is not:
+        ;; it became (f64.const 2.0+0.0i) in the module and marv
+        ;; refused it.  A towerless host has no such number, so this
+        ;; reads there as it did. [cco]
+        [(number? d) (and (inexact? d) (real? d))]
         [(or (boolean? d) (null? d) (char? d)) #t]
         [else #f]))
 
@@ -1222,8 +1287,32 @@
    ;; SILENTLY: the chudnovsky and pi benchmarks compiled and then ran
    ;; forever on flonums standing in for bignums.  A literal the runtime
    ;; cannot hold is an error. [cco]
-   [(and (number? d) (inexact? d))
+   ;; A REAL flonum, that is: the j tag's reader takes one double
+   ;; (i.c:5075, and rds_real in the compiled runtime), so an inexact
+   ;; number off the real axis belongs under x with the rest.  On a
+   ;; towerless host every number is real. [cco]
+   [(and (number? d) (inexact? d) (real? d))
     (display "j" port) (display (number->string d) port)]
+   ;; Anything else numeric -- an exact integer outside the fixnum
+   ;; range, a ratio, a complex -- travels as its written form in
+   ;; radix 16 under the tag x, which is what Skint's own rds does
+   ;; (i.c:5077 reads the same tag at the same radix).  The runtime
+   ;; asks $srtm to build it.  Without the tower a program never gets
+   ;; here: the clause below refuses such a literal rather than
+   ;; letting it become a flonum. [cco]
+   ;; An INEXACT number off the real axis is the one datum whose text
+   ;; cannot be hexadecimal: the parser refuses a decimal point at any
+   ;; radix but ten.  The tag X is the same thing read in radix ten.
+   ;; Skint's own reader knows only x, which is enough for it: every
+   ;; datum it reads under that tag is exact. [cco]
+   [(and (number? d) (ds-tower?) (inexact? d))
+    (let ([t (number->string d 10)])
+      (display "X" port) (display (string-length t) port)
+      (display ":" port) (display t port))]
+   [(and (number? d) (ds-tower?))
+    (let ([t (number->string d 16)])
+      (display "x" port) (display (string-length t) port)
+      (display ":" port) (display t port))]
    [(number? d)
     (ds-die "this number has no compiled-runtime representation" d)]
    [(string? d)
@@ -1395,8 +1484,8 @@
          ;; 32-bit pattern; the signed value (e.g. -5 for -2) would
          ;; become the i64 0xFFFF...FB, which is not a fixnum.
          (i64c (+ 3 (* 4 (modulo d *ds-fx-wrap*))))]
-        [(number? d) (list '$scmn:flonum_obj
-                           (list 'f64.const (inexact d)))]
+        [(and (number? d) (real? d))
+         (list '$scmn:flonum_obj (list 'f64.const (inexact d)))]
         [else (ds-die "not immediate" d)]))
 
 ;;; ---------------------------------------------------------------
@@ -1427,7 +1516,60 @@
 ;; operators, which will cons bignums and ratios.  Set this to #t and
 ;; they reserve again.  The fl and fx operators never allocate even
 ;; then, which is why they are not in the list the flag guards. [cco]
-(define *ds-generic-arith-allocates* #f)
+;; With the tower linked the generic operators can cons, so the sites
+;; keep the bookkeeping only the compiler can do: $sp refreshed before,
+;; so a collection inside the operation sees the right root range, and
+;; $env reloaded after, since a collection moves it.  The reserve
+;; itself is the macro's, on the path that needs heap. [cco]
+(define (ds-generic-arith-allocates?) (ds-tower?))
+
+;; THE TOWER'S RESERVE.  A generic operation conses in the tower: a
+;; bignum, a ratio or a complex arrives as a two-word wrapper on the
+;; heap, and two words is the whole requirement -- a number's digits
+;; are malloc'd and accounted separately (scmrt.c's payload pressure).
+;;
+;; scmi.mvh states the hreserved convention: the CALLER has reserved,
+;; and no collection occurs inside.  That is not a formality here.
+;; The operands reach the macro in $ac and on the MARV operand stack,
+;; which are locals the collector does not scan, and $env has to be
+;; reloaded from its fp-1 mirror after a collection.  ds-reserve does
+;; all three -- $sp refreshed, the heap tested, $env reloaded -- so a
+;; site reserves first and loads its operands from their slots after.
+;; A tower macro reached without it says so rather than reading a
+;; moved object (see $srtm:tower_unreserved).
+;;
+;; The test is on the MACRO and not on the Scheme name, because
+;; several fx and fl names map onto a generic macro ((fxmodulo . mod),
+;; (flexpt . expt), (flsin . gsin)), and what decides is the macro
+;; that is emitted. [cco]
+(define *ds-tower-reserve-words* 2)
+
+;; The read-ahead step's mark for a number it parsed but could not
+;; hold: the character object for code point 0, as scmn tags a
+;; character ((code << 8) | 9).  No token answers that character, so
+;; the compiled reader can tell it from a bracket. [cco]
+(define *ds-ra-pending* 9)
+
+(define *ds-tower-collecting*
+  '(add sub mul div quo rem mod fquo gmin gmax expt
+    gabs gneg trunc exact inexact s2n gfloor gceil ground
+    grpart gipart gmagn gangl gnumer gdenom gmkrec gmkpol granum
+    gisqrt gisqrtb
+    gsin gcos gtan gasin gacos gatan gatan2 gexp glog gsqrt
+    ;; gsinh, gcosh and gtanh are NOT here: they answer a
+    ;; flonum, which is an immediate, and R7RS has no generic
+    ;; hyperbolic procedures for them to serve
+    ))
+
+(define (ds-tower-collects? macro)
+  (and (ds-tower?)
+       (memq (if (string? macro) (string->symbol macro) macro)
+             *ds-tower-collecting*)
+       #t))
+
+(define (ds-tower-reserve! macro)
+  (when (ds-tower-collects? macro)
+    (ds-reserve *ds-tower-reserve-words*)))
 
 (define *ds-prim-bin*
   '((+ . add) (- . sub) (* . mul) (/ . div)
@@ -1517,6 +1659,33 @@
     (negative? . gnegp)
     (fixnum->flonum . itoj) (flonum->fixnum . jtoi)
     (unbox . unbox)))
+
+;; THE TOWER'S OWN OPERATIONS.  Without the tower, clib answers these
+;; ten in Scheme over premises that hold there: every number is real,
+;; every imaginary part is an exact zero, a number is rational iff it
+;; is finite.  The tower makes all three false, so with it the ten are
+;; operations with covers, and clib reaches them through a cond-expand
+;; on full-numeric-tower.
+;;
+;; They are kept in tables of their own rather than added to the two
+;; above, so that a program compiled WITHOUT the tower sees exactly
+;; the tables it saw before: same emission, same diagnostics. [cco]
+(define *ds-tower-prim-un*
+  '((real? . grealp) (rational? . gratp)
+    (real-part . grpart) (imag-part . gipart)
+    (magnitude . gmagn) (angle . gangl)
+    (numerator . gnumer) (denominator . gdenom)))
+
+(define *ds-tower-prim-bin*
+  '((make-rectangular . gmkrec) (make-polar . gmkpol)))
+
+(define (ds-prim-un-entry name)
+  (or (and (ds-tower?) (assq name *ds-tower-prim-un*))
+      (assq name *ds-prim-un*)))
+
+(define (ds-prim-bin-entry name)
+  (or (and (ds-tower?) (assq name *ds-tower-prim-bin*))
+      (assq name *ds-prim-bin*)))
 
 (define (ds-cxr-ops name)
   (let ([s (symbol->string name)])
@@ -2423,8 +2592,18 @@
      [(equal? prim "") (ds-e (list 'const 'ac 21))]
      [(not name) (ds-die "prim without name" prim)]
      [(and (eq? name '-) (= (length rands) 1))
-      (ds-gen-value (car rands) scope)
-      (ds-e (list 'rt 'gneg))]
+      (cond [(ds-tower-collects? 'gneg)
+             ;; the tower's negate conses (the least fixnum, a bignum,
+             ;; a ratio), so the operand waits in a slot
+             (let ([sl (ds-alloc-slot!)])
+               (ds-gen-value (car rands) scope)
+               (ds-e (list 'store sl (list 'get 'ac)))
+               (ds-reserve *ds-tower-reserve-words*)
+               (ds-e (list 'load sl))
+               (ds-e (list 'rt 'gneg)))]
+            [else
+             (ds-gen-value (car rands) scope)
+             (ds-e (list 'rt 'gneg))])]
      [(and (eq? name '/) (= (length rands) 1))
       (let ([sl (ds-alloc-slot!)])
         (ds-gen-value (car rands) scope)
@@ -2434,12 +2613,28 @@
         (ds-e (list 'push (list 'slot sl)))
         (ds-e (list 'rt 'div)))]
      [(memq name '(floor ceiling truncate round))
-      (ds-gen-value (car rands) scope)
-      (ds-e (list 'guard
-                  '(marv (i32.eqz ($scmn:is_fixnum (local.get $ac))))
-                  (list (list 'rt (case name
-                                      [(floor) "jfloor"] [(ceiling) "jceil"]
-                                      [(truncate) "jtrunc"] [else "jround"])))))]
+      (cond [(ds-tower?)
+             ;; in the tower each of the four is a generic operation
+             ;; with its own cover: a ratio rounds to an exact
+             ;; integer, where the flonum operation below would read
+             ;; it as a double.  It conses, so the operand waits in a
+             ;; slot across the reserve.
+             (let ([sl (ds-alloc-slot!)]
+                   [mac (case name
+                          [(floor) 'gfloor] [(ceiling) 'gceil]
+                          [(truncate) 'trunc] [else 'ground])])
+               (ds-gen-value (car rands) scope)
+               (ds-e (list 'store sl (list 'get 'ac)))
+               (ds-reserve *ds-tower-reserve-words*)
+               (ds-e (list 'load sl))
+               (ds-e (list 'rt mac)))]
+            [else
+             (ds-gen-value (car rands) scope)
+             (ds-e (list 'guard
+                         '(marv (i32.eqz ($scmn:is_fixnum (local.get $ac))))
+                         (list (list 'rt (case name
+                                             [(floor) "jfloor"] [(ceiling) "jceil"]
+                                             [(truncate) "jtrunc"] [else "jround"])))))])]
      [(eq? name 'vector-length)
       (ds-gen-value (car rands) scope)
       (ds-e (list 'set "$ac"
@@ -2824,12 +3019,16 @@
         (ds-e (list 'rt 'slist)))]
      [(eq? name 'string->number)
       (let ([ss (ds-prim-args rands scope)])
+        ;; an operation $srtm names, not a runtime call: with the tower
+        ;; linked it can cons, and the macro is where that is known
+        (ds-tower-reserve! 's2n)
         (ds-e (list 'set "$ac"
-                    (list 'rtcall 'string_to_number
-                                (slot-load (car ss))
-                                (if (= (length ss) 2)
-                                    (slot-load (cadr ss))
-                                    '(i64.const 43))))))]
+                    (list 'marv
+                      (list '$srtm:s2n
+                            (slot-load (car ss))
+                            (if (= (length ss) 2)
+                                (slot-load (cadr ss))
+                                '(i64.const 43)))))))]
      [(eq? name 'flfrexp)
       (let ([ss (ds-prim-args rands scope)])
         (ds-e (list 'set "$ac"
@@ -2919,11 +3118,29 @@
       ;; character standing for syntax the Scheme reader handles itself.
       ;; All four are immediates in this runtime, so nothing is reserved
       ;; around the call. [cco]
+      ;;
+      ;; WITH THE TOWER a fifth answer is possible: a numeric token the
+      ;; scanner could parse but not hold, since that entry answers an
+      ;; immediate and cannot build an object.  It keeps the parse and
+      ;; answers the mark ($srtm's RA_PENDING, the character object for
+      ;; code point 0, which no token produces), and the number is
+      ;; built HERE, where a reserve can be emitted.  The Scheme reader
+      ;; is unchanged and sees the number itself; a towerless program
+      ;; emits exactly what it emitted before, because the scanner
+      ;; never answers the mark without the tower. [cco]
       (let ([ss (ds-prim-args rands scope)])
         (ds-e (list 'set "$ac"
                     (list 'rtcall 'read_ahead
                           (slot-load (cadr ss))
-                          (slot-load (car ss))))))]
+                          (slot-load (car ss)))))
+        (when (ds-tower?)
+          (ds-e (list 'guard
+                      (list 'cmp 'i64.eq '(local.get $ac)
+                            (list 'i64.const *ds-ra-pending*))
+                      (ds-capture
+                       (lambda ()
+                         (ds-reserve *ds-tower-reserve-words*)
+                         (ds-e (list 'rt 'granum))))))))]
      [(eq? name 'read-line)
       ;; one runtime call for the whole line: the Scheme version in
       ;; clib consed a pair per character and walked the list again
@@ -2955,6 +3172,7 @@
                               '(get ac)))))]
      [(memq name '(atan flatan))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-tower-reserve! (if (= (length ss) 2) 'gatan2 'gatan))
         (ds-e (list 'load (car ss)))
         (if (= (length ss) 2)
             (begin (ds-e (list 'push (list 'slot (cadr ss))))
@@ -2962,15 +3180,23 @@
             (ds-e (list 'rt 'gatan))))]
      [(memq name '(log fllog))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-tower-reserve! 'glog)
         (ds-e (list 'load (car ss)))
         (ds-e (list 'rt 'glog))
         (when (= (length ss) 2)
           (let ([sl (ds-alloc-slot!)] [s2 (ds-alloc-slot!)])
-            (ds-reserve 2)
-            (ds-e (list 'store sl (list 'get 'ac)))
+            ;; with the tower $ac holds the first logarithm, which a
+            ;; collection moves: it is spilled BEFORE the reserve
+            (cond [(ds-tower-collects? 'glog)
+                   (ds-e (list 'store sl (list 'get 'ac)))
+                   (ds-reserve *ds-tower-reserve-words*)]
+                  [else
+                   (ds-reserve 2)
+                   (ds-e (list 'store sl (list 'get 'ac)))])
             (ds-e (list 'load (cadr ss)))
             (ds-e (list 'rt 'glog))
             (ds-e (list 'store s2 (list 'get 'ac)))
+            (ds-tower-reserve! 'div)
             (ds-e (list 'load sl))
             (ds-e (list 'push (list 'slot s2)))
             (ds-e (list 'rt 'div)))))]
@@ -3039,13 +3265,20 @@
       (let ([ss (ds-prim-args rands scope)])
         (case name
           [(%fxsqrt)
+           ;; With the tower this is an exact integer's square root
+           ;; and not a fixnum's, the cover taking a bignum.  The
+           ;; two-result form can put two objects on the heap -- the
+           ;; root, and the remainder in its box -- so it reserves
+           ;; four words where the rest reserve two. [cco]
            (cond [(= (length ss) 1)
+                  (ds-tower-reserve! 'gisqrt)
                   (ds-e (list 'load (car ss)))
-                  (ds-e (list 'rt 'fxsqrt))]
+                  (ds-e (list 'rt (if (ds-tower?) 'gisqrt 'fxsqrt)))]
                  [(= (length ss) 2)
+                  (when (ds-tower?) (ds-reserve 4))
                   (ds-e (list 'load (car ss)))
                   (ds-e (list 'push (list 'slot (cadr ss))))
-                  (ds-e (list 'rt 'fxsqrtb))]
+                  (ds-e (list 'rt (if (ds-tower?) 'gisqrtb 'fxsqrtb)))]
                  [else (ds-die "%fxsqrt arity" name)])]
           [(flmodf flfrexp)
            (unless (= (length ss) 2) (ds-die "box prim arity" name))
@@ -3060,12 +3293,10 @@
            (ds-e (list 'rt (case name
                            [(fxaddc) "fxaddc"] [(fxsubc) "fxsubc"]
                            [else "fxmulc"])))]))]
-     [(assq name *ds-prim-bin*)
+     [(ds-prim-bin-entry name)
       => (lambda (pr)
            (let ([ss (ds-prim-opnds rands scope)])
-             (when (and *ds-generic-arith-allocates*
-                        (memq name '(+ - * / quotient floor-quotient expt)))
-               (ds-reserve 2))
+             (ds-tower-reserve! (cdr pr))
              (when (and (memq name '(< <= > >= = eq? eqv? equal?
                                      fx=? fx<? fx<=? fx>? fx>=? fx!=?
                                      fl=? fl<? fl<=? fl>? fl>=? fl!=?
@@ -3148,13 +3379,19 @@
                             (when (pair? (cdr ss))
                               (let ([s (ds-alloc-slot!)])
                                 (ds-e (list 'store s (list 'get 'ac)))
+                                ;; each step of the chain conses in
+                                ;; the tower, so each step reserves
+                                (ds-tower-reserve! (cdr pr))
                                 (ds-e (list 'load s))))
                             (loop (cdr ss)))))]))))]
-     [(assq name *ds-prim-un*)
+     [(ds-prim-un-entry name)
       => (lambda (pr)
-           (cond [(memq name '(fixnum->flonum flabs flfloor flceiling
-                               fltruncate flround flsgn inexact exact
-                               abs truncate string->symbol))
+           (cond [(or (memq name '(fixnum->flonum flabs flfloor flceiling
+                                   fltruncate flround flsgn inexact exact
+                                   abs truncate string->symbol))
+                      ;; in the tower every generic unary can cons, so
+                      ;; it takes the same spill, reserve and reload
+                      (ds-tower-collects? (cdr pr)))
                   (let ([sl (ds-alloc-slot!)])
                     (ds-gen-value (car rands) scope)
                     (ds-e (list 'store sl (list 'get 'ac)))
@@ -3165,8 +3402,18 @@
                   (ds-gen-value (car rands) scope)
                   (ds-e (list 'rt (cdr pr)))]))]
      [(eq? name '-)
-      (ds-gen-value (car rands) scope)
-      (ds-e (list 'rt 'gneg))]
+      (cond [(ds-tower-collects? 'gneg)
+             ;; the tower's negate conses (the least fixnum, a bignum,
+             ;; a ratio), so the operand waits in a slot
+             (let ([sl (ds-alloc-slot!)])
+               (ds-gen-value (car rands) scope)
+               (ds-e (list 'store sl (list 'get 'ac)))
+               (ds-reserve *ds-tower-reserve-words*)
+               (ds-e (list 'load sl))
+               (ds-e (list 'rt 'gneg)))]
+            [else
+             (ds-gen-value (car rands) scope)
+             (ds-e (list 'rt 'gneg))])]
      [(eq? name '/)
       (let ([sl (ds-alloc-slot!)])
         (ds-gen-value (car rands) scope)
@@ -3829,15 +4076,33 @@
                 (list 'guard
                       '(cmp i32.eq (local.get $nargs) (i32.const 1))
                       (append
+                       ;; (/ x) and (- x) cons in the tower -- a
+                       ;; reciprocal is a ratio and the least fixnum's
+                       ;; negation is an exact integer -- so the unit
+                       ;; owes the macro a reserve here as the loop
+                       ;; below does.  The sole argument is then read
+                       ;; from its SLOT, which is a root, and not from
+                       ;; $t1, which a collection would leave stale.
+                       (if (ds-tower-collects?
+                            (if (eq? one-arg 'recip) macro negmacro))
+                           (list (ds-reserve-instr *ds-tower-reserve-words*))
+                           '())
                        (case one-arg
                          [(recip)
                           (append (list (list 'set "$ac" '(imm 7)))
                                   (if (eq? name 'fl/)
                                       (list '(rt itoj)) '())
-                                  (list '(push (get t1))
+                                  (list (if (ds-tower-collects? macro)
+                                            (list 'push
+                                                  (list 'marv
+                                                        (slot-load '(i64.const 0))))
+                                            '(push (get t1)))
                                         (list 'rt macro)))]
                          [else
-                          (list (list 'set "$ac" '(get t1))
+                          (list (if (ds-tower-collects? negmacro)
+                                    (list 'set "$ac"
+                                          (list 'marv (slot-load '(i64.const 0))))
+                                    (list 'set "$ac" '(get t1)))
                                 (list 'rt negmacro))])
                        (list (list 'set "$t1" '(get ac))))))
                '())
@@ -3916,8 +4181,8 @@
                       make-string number->string %string->list1
                       string->number)) 1]
         [(memq name '(cons set-box!)) 2]
-        [(assq name *ds-prim-bin*) 2]
-        [(assq name *ds-prim-un*) 1]
+        [(ds-prim-bin-entry name) 2]
+        [(ds-prim-un-entry name) 1]
         [(ds-cxr-ops name) 1]
         [(memq name '(box display write write-char write-shared)) 1]
         [(memq name '(open-output-bytevector)) 0]
@@ -4467,10 +4732,16 @@
                                    (cons (car us) acc))]))])
     (set! *ds-stats-units* (length units))
     (set! *ds-stats-kept* (length kept))
-    (list
-     '(include system $scmrt)
-     '(include $scmn)
-     '(include system $scmi)
+    (append
+     (list
+      '(include system $scmrt)
+      '(include $scmn)
+      '(include system $scmi))
+     ;; $srtm last: its macro bodies name $scmi's own machinery -- the
+     ;; ac_scratch result cell, the message fragments, the fixnum
+     ;; checks -- and nothing in $scmi names anything of $srtm's.
+     (ds-srtm-includes)
+     (list
      (append
       (list 'module $ds-module-name)
       ;; Skint grows its register/stack region with realloc (cxm_rgc in
@@ -4520,7 +4791,7 @@
                                           (canon (proc-entry
                                                   *ds-main-proc*))))))))
           '())
-      (list (ds-main-func canon))))))
+      (list (ds-main-func canon)))))))
 
 ;; Print what ds-build-module built, to a port.
 (define (ds-write-module forms port)

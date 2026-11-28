@@ -1,0 +1,19 @@
+;;; utower.mvh -- the numerical tower, as a module of the tower build.
+;;;
+;;; This interface declares nothing: the tower is C, and only C calls
+;;; it -- srt/tower/srtm.c reaches it through srt/utower.h, which is
+;;; derived from the source.  The module exists because MARV finds an
+;;; adapter beside the interface it belongs to, so including it is
+;;; what puts srt/tower/utower.c on the target compiler's command
+;;; line, and a program compiled without the tower never names
+;;; $utower and never carries it.
+;;;
+;;; The derived header sits a directory up because WCPL has no
+;;; subdirectories in an include: it reads "tower/utower.h" as a
+;;; module named tower.utower and looks for that file in its single
+;;; library path.  Natively nothing includes the header at all, an
+;;; adapter being compiled with no -I of its own: srt/tower/srtm.c
+;;; declares the entries it calls, as scmi.c declares $scmrt's.
+
+(interface $utower
+)

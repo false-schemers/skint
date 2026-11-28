@@ -12,7 +12,19 @@
 #pragma once
 #pragma module "scmrt"
 
+#include <stddef.h>
 #include <stdint.h>
+
+/* A native object's header is its type descriptor's address, and a
+ * module that defines a kind of its own defines the descriptor: there
+ * is no registry, as there is none in Skint, where n_tower.c defines
+ * cxt_bignum and hands out its address as BIGNUM_NTAG.  The collector
+ * reads this struct through the header and calls free; it never needs
+ * to know the set of kinds. */
+typedef struct cxtype_s {
+  const char *tname;
+  void (*free)(void *);
+} cxtype_t;
 
 extern void *make_string_payload(int32_t len, int32_t fill);
 extern void *make_string_payload_raw(int32_t len);
@@ -34,7 +46,22 @@ extern int32_t char_to_lower(int32_t c);
 extern int32_t char_to_fold(int32_t c);
 extern uint64_t bytevector_type(void);
 extern void *symbol_to_string(uint64_t o);
-extern void *number_to_string(uint64_t o, uint64_t radix);
+/* the two payload services $srtm needs: a string object's bytes, and a
+ * payload built from ASCII.  number->string itself is $srtm's. */
+/* payload accounting: a kind charges what it mallocs and discharges it
+ * in its own release variant.  $srtm's numbers are malloc'd by the
+ * tower, so they charge at the allocator rather than at the object. */
+/* A native object in the static area, where a literal lives: immortal,
+ * so it needs no reservation and is never finalized. */
+extern uint64_t native_obj(cxtype_t *t, void *payload);
+
+/* a domain error from a C string: the tower's covers report one */
+extern void *domain_error(const char *msg);
+extern int32_t rt_is_objptr(uint64_t o);
+extern void pay_charge(size_t n);
+extern void pay_discharge(size_t n);
+extern char *str_obj_bytes(uint64_t o);
+extern void *strpay_from_ascii(const char *s, size_t n);
 extern void *open_input_file(uint64_t o);
 extern void *open_output_file(uint64_t o);
 extern void *try_open_input_file(uint64_t o);

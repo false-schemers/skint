@@ -36,6 +36,7 @@
 #if defined(__WCPL__)
 #pragma module "scmi"
 #include "scmrt.h"
+#include "srtm.h"
 #endif
 
 /* this is for MS headers; shouldn't affect others, as skint's s.h does it */
@@ -52,35 +53,6 @@
 #if !defined(__WCPL__)
 /* native build: present the scmi_ prefixed names the MARV C target
    imports; the WCPL build gets $scmi:<name> from the pragma above */
-#define add_slow  scmi_add_slow
-#define sub_slow  scmi_sub_slow
-#define mul_slow  scmi_mul_slow
-#define div_slow  scmi_div_slow
-#define quo_slow  scmi_quo_slow
-#define rem_slow  scmi_rem_slow
-#define mod_slow  scmi_mod_slow
-#define fquo_slow scmi_fquo_slow
-#define lt_slow   scmi_lt_slow
-#define gt_slow   scmi_gt_slow
-#define le_slow   scmi_le_slow
-#define ge_slow   scmi_ge_slow
-#define eq_slow   scmi_eq_slow
-#define ne_slow   scmi_ne_slow
-#define gmin_slow scmi_gmin_slow
-#define gmax_slow scmi_gmax_slow
-#define gabs_slow scmi_gabs_slow
-#define expt_slow scmi_expt_slow
-#define exact_slow scmi_exact_slow
-#define sin_slow  scmi_sin_slow
-#define cos_slow  scmi_cos_slow
-#define tan_slow  scmi_tan_slow
-#define asin_slow scmi_asin_slow
-#define acos_slow scmi_acos_slow
-#define atan_slow scmi_atan_slow
-#define atan2_slow scmi_atan2_slow
-#define exp_slow  scmi_exp_slow
-#define log_slow  scmi_log_slow
-#define sqrt_slow scmi_sqrt_slow
 #define fxsqrt_slow scmi_fxsqrt_slow
 #define fxsqrtb_slow scmi_fxsqrtb_slow
 #define fxaddc_slow scmi_fxaddc_slow
@@ -88,14 +60,10 @@
 #define fxmulc_slow scmi_fxmulc_slow
 #define flmodfb_slow scmi_flmodfb_slow
 #define flfrexpb_slow scmi_flfrexpb_slow
-#define sinh_slow scmi_sinh_slow
-#define cosh_slow scmi_cosh_slow
-#define tanh_slow scmi_tanh_slow
 #define ldexp_slow scmi_ldexp_slow
 #define fxgcd_slow scmi_fxgcd_slow
 #define flgcd_slow scmi_flgcd_slow
 #define fxexpt_slow scmi_fxexpt_slow
-#define log10_slow scmi_log10_slow
 #define cons_slow_hreserved scmi_cons_slow_hreserved
 #define ac_scratch scmi_ac_scratch
 #define msg_not_pair scmi_msg_not_pair
@@ -124,7 +92,6 @@
 #define bvnew_slow_hreserved scmi_bvnew_slow_hreserved
 #define bvlist_slow_hreserved scmi_bvlist_slow_hreserved
 #define symstr_slow_hreserved scmi_symstr_slow_hreserved
-#define n2s_slow_hreserved scmi_n2s_slow_hreserved
 #define openin_slow_hreserved scmi_openin_slow_hreserved
 #define openout_slow_hreserved scmi_openout_slow_hreserved
 #define openin2_slow_hreserved scmi_openin2_slow_hreserved
@@ -149,7 +116,7 @@
 #define char_to_lower    scmrt_char_to_lower
 #define bytevector_type scmrt_bytevector_type
 #define symbol_to_string scmrt_symbol_to_string
-#define number_to_string scmrt_number_to_string
+#define number_to_string srtm_number_to_string
 #define open_input_file scmrt_open_input_file
 #define open_output_file scmrt_open_output_file
 #define try_open_input_file scmrt_try_open_input_file
@@ -301,245 +268,14 @@ static double num_f64(obj_t o)
   return flo_val(o);
 }
 
-static int fixnum_range(int64_t v)
-{
-  return v >= FIXNUM_MIN && v <= FIXNUM_MAX;
-}
-
-/* the macros trap on a fixnum zero divisor before calling, so a
-   zero here would mean the caller bypassed the fast path */
-static void zero_divisor(void)
-{
-  fprintf(stderr, "scmi: zero divisor\n");
-  abort();
-}
+/* The generic numeric slow paths are $srtm's now: srt/srtm.c over
+ * fixnums and flonums, srt/tower/srtm.c over the whole tower, and
+ * the compiler chooses which is linked.  num_f64 stays because the
+ * flonum gcd still converts through it. */
 
 /* ------------------------------------------------------------------ */
-/* generic binary arithmetic: a fixnum result iff both operands    */
-/* are fixnums and the exact result fits, else a flonum            */
-
-obj_t add_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t z = fx_val(a) + fx_val(b);
-    if (fixnum_range(z)) return mk_fixnum(z);
-  }
-  return mk_flonum(num_f64(a) + num_f64(b));
-}
-
-obj_t sub_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t z = fx_val(a) - fx_val(b);
-    if (fixnum_range(z)) return mk_fixnum(z);
-  }
-  return mk_flonum(num_f64(a) - num_f64(b));
-}
-
-obj_t mul_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t z = fx_val(a) * fx_val(b);
-    if (fixnum_range(z)) return mk_fixnum(z);
-  }
-  return mk_flonum(num_f64(a) * num_f64(b));
-}
-
-/* generic / : a fixnum iff the fixnum quotient is exact and in
-   range, else a flonum (as Skint's div, minus its fail() call) */
-obj_t div_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t x = fx_val(a), y = fx_val(b), z;
-    if (y == 0) zero_divisor();
-    z = x / y;
-    if (x % y == 0 && fixnum_range(z)) return mk_fixnum(z);
-  }
-  return mk_flonum(num_f64(a) / num_f64(b));
-}
-
-/* truncating quotient (R7RS quotient) */
-obj_t quo_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t x = fx_val(a), y = fx_val(b), z;
-    if (y == 0) zero_divisor();
-    z = x / y;
-    if (fixnum_range(z)) return mk_fixnum(z);
-  }
-  return mk_flonum(trunc(num_f64(a) / num_f64(b)));
-}
-
-/* truncating remainder (R7RS remainder, sign of the dividend) */
-obj_t rem_slow(obj_t a, obj_t b)
-{
-  double x, y;
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t fx = fx_val(a), fy = fx_val(b);
-    if (fy == 0) zero_divisor();
-    return mk_fixnum(fx % fy);
-  }
-  x = num_f64(a); y = num_f64(b);
-  return mk_flonum(x - trunc(x / y) * y);
-}
-
-/* floored remainder (R7RS modulo, sign of the divisor) */
-obj_t mod_slow(obj_t a, obj_t b)
-{
-  double x, y, z;
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t fx = fx_val(a), fy = fx_val(b), fz;
-    if (fy == 0) zero_divisor();
-    fz = fx % fy;
-    if (fz != 0 && ((fz < 0) != (fy < 0))) fz += fy;
-    return mk_fixnum(fz);
-  }
-  x = num_f64(a); y = num_f64(b);
-  z = x - trunc(x / y) * y;
-  if (z != 0.0 && ((z < 0.0) != (y < 0.0))) z += y;
-  return mk_flonum(z);
-}
-
-/* floored quotient: the truncating quotient adjusted down when a
-   nonzero remainder's sign differs from the divisor's */
-obj_t fquo_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b)) {
-    int64_t x = fx_val(a), y = fx_val(b), z;
-    if (y == 0) zero_divisor();
-    z = x / y;
-    if (x % y != 0 && ((x % y < 0) != (y < 0))) z -= 1;
-    if (fixnum_range(z)) return mk_fixnum(z);
-  }
-  return mk_flonum(floor(num_f64(a) / num_f64(b)));
-}
-
-/* ------------------------------------------------------------------ */
-/* generic comparisons: two fixnums compare in the macros; here    */
-/* each operand converts on its own tag (mixed pairs included)     */
-
-obj_t lt_slow(obj_t a, obj_t b)
-{
-  return num_f64(a) < num_f64(b) ? SCM_TRUE : SCM_FALSE;
-}
-
-obj_t gt_slow(obj_t a, obj_t b)
-{
-  return num_f64(a) > num_f64(b) ? SCM_TRUE : SCM_FALSE;
-}
-
-obj_t le_slow(obj_t a, obj_t b)
-{
-  return num_f64(a) <= num_f64(b) ? SCM_TRUE : SCM_FALSE;
-}
-
-obj_t ge_slow(obj_t a, obj_t b)
-{
-  return num_f64(a) >= num_f64(b) ? SCM_TRUE : SCM_FALSE;
-}
-
-/* generic = and /= on numbers */
-obj_t eq_slow(obj_t a, obj_t b)
-{
-  return num_f64(a) == num_f64(b) ? SCM_TRUE : SCM_FALSE;
-}
-
-obj_t ne_slow(obj_t a, obj_t b)
-{
-  return num_f64(a) != num_f64(b) ? SCM_TRUE : SCM_FALSE;
-}
-
-/* ------------------------------------------------------------------ */
-/* generic min/max: when either operand is a flonum the result is  */
-/* inexact (contagion, as in Skint)                                */
-
-obj_t gmin_slow(obj_t a, obj_t b)
-{
-  obj_t r = num_f64(a) <= num_f64(b) ? a : b;
-  if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
-    r = mk_flonum((double)fx_val(r));
-  return r;
-}
-
-obj_t gmax_slow(obj_t a, obj_t b)
-{
-  obj_t r = num_f64(a) >= num_f64(b) ? a : b;
-  if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
-    r = mk_flonum((double)fx_val(r));
-  return r;
-}
-
-/* generic abs: fixnum abs (FIXNUM_MIN promotes), flonum abs */
-obj_t gabs_slow(obj_t a)
-{
-  if (is_fixnum(a)) {
-    int64_t v = fx_val(a);
-    if (v == FIXNUM_MIN) return mk_flonum(536870912.0);
-    return mk_fixnum(v < 0 ? -v : v);
-  }
-  return mk_flonum(fabs(flo_val(a)));
-}
-
-/* expt: an exact fixnum power that fits a fixnum stays exact
-   (binary exponentiation; |factors| <= 2^29 keeps every partial
-   product inside i64, and magnitudes grow monotonically, so the
-   range check is exact); anything else goes through C pow and
-   is a flonum (no bignums in this runtime) */
-obj_t expt_slow(obj_t a, obj_t b)
-{
-  if (is_fixnum(a) && is_fixnum(b) && fx_val(b) >= 0) {
-    int64_t base = fx_val(a), e = fx_val(b), z = 1;
-    /* every factor in play is range-checked before it can be
-       multiplied in, so partial products stay within 2^58 and
-       never overflow i64; a factor out of fixnum range with
-       exponent bits still set means the result is out of range
-       too (integer magnitudes never cancel) */
-    while (e > 0) {
-      if (e & 1) {
-        z *= base;
-        if (!fixnum_range(z)) return mk_flonum(pow(num_f64(a), num_f64(b)));
-      }
-      e >>= 1;
-      if (e > 0) {
-        base *= base;
-        if (!fixnum_range(base)) return mk_flonum(pow(num_f64(a), num_f64(b)));
-      }
-    }
-    return mk_fixnum(z);
-  }
-  return mk_flonum(pow(num_f64(a), num_f64(b)));
-}
-
-/* exact: fixnum identity; an integral flonum in fixnum range
-   becomes a fixnum, a larger integral flonum stays a flonum
-   (its value is still exact below 2^53; this runtime has no
-   bignums, and whole-mantissa conversion would be wrong) */
-obj_t exact_slow(obj_t a)
-{
-  if (is_flonum(a)) {
-    double d = flo_val(a), t = trunc(d);
-    if (t == d && t >= -536870912.0 && t <= 536870911.0)
-      return mk_fixnum((int64_t)t);
-  }
-  return a;
-}
-
-/* generic transcendentals (Skint's i.c sin/cos/... instructions):
-   the argument is read as a double whatever its tag, the result is
-   a flonum */
-obj_t sin_slow(obj_t a)  { return mk_flonum(sin(num_f64(a))); }
-obj_t cos_slow(obj_t a)  { return mk_flonum(cos(num_f64(a))); }
-obj_t tan_slow(obj_t a)  { return mk_flonum(tan(num_f64(a))); }
-obj_t asin_slow(obj_t a) { return mk_flonum(asin(num_f64(a))); }
-obj_t acos_slow(obj_t a) { return mk_flonum(acos(num_f64(a))); }
-obj_t atan_slow(obj_t a) { return mk_flonum(atan(num_f64(a))); }
-obj_t exp_slow(obj_t a)  { return mk_flonum(exp(num_f64(a))); }
-obj_t log_slow(obj_t a)  { return mk_flonum(log(num_f64(a))); }
-obj_t sqrt_slow(obj_t a) { return mk_flonum(sqrt(num_f64(a))); }
-obj_t atan2_slow(obj_t a, obj_t b)
-{
-  return mk_flonum(atan2(num_f64(a), num_f64(b)));
-}
+/* what is left of the numeric slow paths: the fx and fl families, */
+/* whose operands name their own representation                    */
 
 obj_t fxgcd_slow(obj_t a, obj_t b)
 {
@@ -571,10 +307,6 @@ obj_t fxexpt_slow(obj_t a, obj_t b)
   return mk_fixnum(0);
 }
 
-obj_t log10_slow(obj_t a) { return mk_flonum(log10(num_f64(a))); }
-obj_t sinh_slow(obj_t a) { return mk_flonum(sinh(num_f64(a))); }
-obj_t cosh_slow(obj_t a) { return mk_flonum(cosh(num_f64(a))); }
-obj_t tanh_slow(obj_t a) { return mk_flonum(tanh(num_f64(a))); }
 obj_t ldexp_slow(obj_t a, obj_t b)
 {
   return mk_flonum(ldexp(num_f64(a), (int)fx_val(b)));
@@ -1018,13 +750,6 @@ void *bvnew_slow_hreserved(void *r, void *hp, obj_t len)
 void *symstr_slow_hreserved(void *r, void *hp, obj_t sym)
 {
   return hreserved_wrap(r, hp, symbol_to_string(sym), string_type());
-}
-
-/* number->string: number and radix (fixnum) objs.  Pre-reserved: 2. */
-void *n2s_slow_hreserved(void *r, void *hp, obj_t num, obj_t radix)
-{
-  return hreserved_wrap(r, hp, number_to_string(num, radix),
-                        string_type());
 }
 
 /* open-input-file / open-output-file.  Pre-reserved: 2. */

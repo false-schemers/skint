@@ -55,6 +55,7 @@
 
 #if defined(__WCPL__)
 #pragma module "scmrt"
+#include "srtm.h"
 #endif
 
 /* this is for MS headers; shouldn't affect others, as skint's s.h does it */
@@ -104,6 +105,9 @@
 #define type_error       scmrt_type_error
 #define arg_error        scmrt_arg_error
 #define error_raise      scmrt_error_raise
+#define domain_error     scmrt_domain_error
+#define rt_is_objptr     scmrt_rt_is_objptr
+#define native_obj       scmrt_native_obj
 #define equal_p          scmrt_equal_p
 #define eqv_p            scmrt_eqv_p
 #define char_is_alpha    scmrt_char_is_alpha
@@ -126,8 +130,19 @@
 #define bytevector_u8_ref  scmrt_bytevector_u8_ref
 #define symbol_to_string   scmrt_symbol_to_string
 #define string_to_symbol   scmrt_string_to_symbol
-#define number_to_string   scmrt_number_to_string
-#define string_to_number   scmrt_string_to_number
+#define pay_charge         scmrt_pay_charge
+#define pay_discharge      scmrt_pay_discharge
+#define str_obj_bytes      scmrt_str_obj_bytes
+#define strpay_from_ascii  scmrt_strpay_from_ascii
+/* $srtm, the swappable math module: the compiler picks which
+ * implementation is linked, so these four names are declared, never
+ * defined, here. */
+#define format_double      srtm_format_double
+#define cstring_to_number  srtm_cstring_to_number
+#define tower_eqv          srtm_tower_eqv
+#define tower_text         srtm_tower_text
+#define literal_number     srtm_literal_number
+#define literal_number_try srtm_literal_number_try
 #define frexp_into_box     scmrt_frexp_into_box
 #define dpow               scmrt_dpow
 #define port_type          scmrt_port_type
@@ -186,6 +201,17 @@
 
 typedef uint64_t obj_t;
 
+#if !defined(__WCPL__)
+/* $srtm services (renamed by the block above) */
+void format_double(char *buf, double d);
+obj_t cstring_to_number(char *s, int32_t radix);
+int32_t tower_eqv(obj_t a, obj_t b);
+int32_t tower_text(obj_t o, char *buf, int32_t cap, int32_t radix);
+obj_t literal_number(const char *text, int32_t radix);
+obj_t literal_number_try(const char *text, int32_t radix);
+#endif
+
+
 /* immediates (see smarv.html SS3) */
 #define SCM_FALSE ((obj_t)0)
 #define SCM_TRUE  ((obj_t)1)
@@ -224,6 +250,22 @@ typedef struct strpay_s { int32_t len; int32_t chars[1]; } strpay_t;
 typedef struct bvpay_s  { int32_t len; uint8_t bytes[1]; } bvpay_t;
 typedef struct hvpay_s  { int32_t tcode; int32_t len; uint8_t data[1]; }
   hvpay_t;
+
+/* A payload's size from its own length, for the two kinds that are
+   charged against the collection trigger.  Both ends of a payload's
+   life know which kind they hold, so neither has to ask.
+
+   Every creator of a payload that a string or bytevector object will
+   own charges it, and the kind's release variant discharges it.  Two
+   families deliberately do neither: a literal's payload, built by
+   rds_sexp_rec into the static area, is immortal and never offered to
+   the collector; and a port's own buffer is the port's to grow and to
+   free, which port_free does without discharging.  The balance
+   reports a discharge it cannot cover, so a creator that forgets is
+   no longer invisible -- that is how the five that had never charged
+   were found. */
+#define STRPAY_BYTES(n) (sizeof(strpay_t) + (size_t)((n) > 0 ? (n) - 1 : 0) * 4)
+#define BVPAY_BYTES(n)  (sizeof(bvpay_t)  + (size_t)((n) > 0 ? (n) - 1 : 0))
 
 /* exported GC globals (see scmrt.mvh) */
 void    *heap_limit;                   /* base of the active semispace */
@@ -269,31 +311,66 @@ static int            rt_active;
 
 #define RT_PAY_FLOOR ((size_t)8 * 1024 * 1024)
 
-static size_t rt_pay_since   = 0;
-static size_t rt_pay_live    = 0;   /* set by each collection */
+static size_t rt_pay_since   = 0;   /* charged since the last collection */
+static size_t rt_pay_live    = 0;   /* charged minus discharged: a balance */
 static size_t rt_pay_trigger = RT_PAY_FLOOR;
+static size_t rt_pay_floor   = RT_PAY_FLOOR;
+static size_t rt_pay_total   = 0;   /* charged, ever (diagnostics) */
+static size_t rt_pay_freed   = 0;   /* discharged, ever (diagnostics) */
+static long   rt_pay_forced  = 0;   /* collections this trigger caused */
+static long   rt_pay_under   = 0;   /* discharges the balance could not cover */
+static int    rt_pay_raised  = 0;   /* heap_limit is raised, awaiting a check */
 
-static void pay_charge(size_t n)
+/* The live figure is kept as a BALANCE rather than measured by a scan.
+   The two ends of a payload's life are the places that know its size:
+   there is no generic "make me a string", only a call that has just
+   computed the length, and no generic release, only the kind's own
+   variant of free.  A scan would have to ask an object its size, which
+   means dispatching on its type -- and a type the runtime does not
+   ship, such as the tower's, it cannot size at all.
+
+   The balance gives up the self-correcting property the scan had, so a
+   discharge that never happens drifts the figure upward and collects
+   LESS often.  rt_pay_under counts the opposite mistake, a discharge
+   the balance cannot cover, which is a genuine double-free of the
+   charge; the stats line reports both ends so the drift is visible. */
+void pay_charge(size_t n)
 {
   rt_pay_since += n;
-  if (rt_pay_since >= rt_pay_trigger && rt_semi[rt_active] != NULL)
+  rt_pay_live  += n;
+  rt_pay_total += n;
+  if (!rt_pay_raised && rt_pay_since >= rt_pay_trigger
+      && rt_semi[rt_active] != NULL) {
+    /* Not a collection: this runs inside a runtime call, where $sp may
+       be stale and a live value may sit unrooted in $ac.  Raising the
+       limit to the top of the semispace makes the next heap check in
+       compiled code -- a safe point, with the roots in place -- fail
+       and collect.  collect takes its from-base from rt_semi[], never
+       from heap_limit, and resets heap_limit when it flips. */
     heap_limit = rt_semi[rt_active] + rt_semi_bytes;
+    rt_pay_raised = 1;
+  }
 }
 
-/* a recorded native's payload size, or 0 for a kind not counted (a
-   port, whose buffer is bounded by what was written to it) */
-static size_t pay_bytes(cxtype_t *t, void *p)
+void pay_discharge(size_t n)
 {
-  if (p == NULL) return 0;
-  if (t == &string_cxtype) {
-    int32_t n = ((strpay_t *)p)->len;
-    return sizeof(strpay_t) + (size_t)(n > 0 ? n - 1 : 0) * 4;
-  }
-  if (t == &bytevector_cxtype) {
-    int32_t n = ((bvpay_t *)p)->len;
-    return sizeof(bvpay_t) + (size_t)(n > 0 ? n - 1 : 0);
-  }
-  return 0;
+  rt_pay_freed += n;
+  if (n <= rt_pay_live) rt_pay_live -= n;
+  else { rt_pay_live = 0; rt_pay_under++; }
+}
+
+/* the kinds' own release variants: each discharges what it charged and
+   then frees.  port_free below is the same shape, and had to be. */
+static void string_payload_free(void *p)
+{
+  if (p != NULL) pay_discharge(STRPAY_BYTES(((strpay_t *)p)->len));
+  free(p);
+}
+
+static void bytevector_payload_free(void *p)
+{
+  if (p != NULL) pay_discharge(BVPAY_BYTES(((bvpay_t *)p)->len));
+  free(p);
 }
 
 static int            rt_ready;
@@ -447,7 +524,11 @@ static obj_t *static_block(obj_t hdr, size_t ncells)
   return w + 1;
 }
 
-static obj_t native_obj(cxtype_t *t, void *payload)
+/* Not file-local: a module that defines a kind of its own builds its
+   LITERALS through this, in the static area, where they are immortal
+   and need no reservation -- which is what makes the deserializer
+   below able to ask $srtm for a number without any heap discipline. */
+obj_t native_obj(cxtype_t *t, void *payload)
 {
   obj_t *cell = static_block((obj_t)(uintptr_t)t, 1);
   cell[0] = (obj_t)(uintptr_t)payload;
@@ -510,6 +591,13 @@ void *init(int32_t init_heap_words, int32_t reg_words,
      sets it ranges from -7%% to +5%%, mostly noise, because they
      reach their working size in a few doublings anyway and a
      bigger region only costs more to allocate and touch. [cco] */
+  { const char *e = getenv("SCMRT_PAY_FLOOR");
+    /* the payload budget a collection starts from, in bytes */
+    if (e != NULL && e[0] != 0) {
+      long v = atol(e);
+      if (v > 0) { rt_pay_floor = (size_t)v; rt_pay_trigger = (size_t)v; }
+    }
+  }
   { const char *e = getenv("SCMRT_HEAP_WORDS");
     if (e) { size_t w = (size_t)atol(e);
              if (w > 256) { semi_words = 256;
@@ -549,9 +637,9 @@ void *init(int32_t init_heap_words, int32_t reg_words,
   hmask          = (int64_t)(0xffff000000000001ULL
                              | ~(uint64_t)(rt_region_bytes - 1));
   rt_roots_init  = reg_words > 0 ? (size_t)reg_words : 64;
-  string_cxtype.free     = &free;
-  bytevector_cxtype.free = &free;
-  hvector_cxtype.free    = &free;
+  string_cxtype.free     = &string_payload_free;
+  bytevector_cxtype.free = &bytevector_payload_free;
+  hvector_cxtype.free    = &free;   /* not charged, so nothing to discharge */
   rt_ready       = 1;
   return rt_semi[0] + rt_semi_bytes;   /* initial $hp: semispace top */
 }
@@ -818,16 +906,15 @@ static void *collect_pass(obj_t *regs, int32_t live, void *hp,
     }
   }
 
-  /* Finalize the natives that were not forwarded, and total up the
-     payload bytes of the ones that were: that is the live payload
-     figure the next payload trigger is set from. [cco] */
-  rt_pay_live = 0;
+  /* Finalize the natives that were not forwarded.  The figure the next
+     trigger is set from is the balance, which each kind's release
+     variant has just brought down, so this loop reads no payload at
+     all -- no random read per object into memory the collector
+     otherwise never visits. [cco] */
   for (k = 0; k < rt_nats_len; k++) {
     if ((*rt_nats[k].hdr_slot & 3) != 2) {
       if (rt_nats[k].type->free != NULL)
         (*rt_nats[k].type->free)(rt_nats[k].payload);
-    } else {
-      rt_pay_live += pay_bytes(rt_nats[k].type, rt_nats[k].payload);
     }
   }
 
@@ -880,6 +967,14 @@ static void rt_gc_stats_report(void)
      heap.  On a 32-bit target that overcommitment is expensive: the
      region is static + two semispaces, and the usable semispace is
      whatever is left. [cco] */
+  fprintf(stderr,
+          "scmrt-pay: charged=%llu freed=%llu live=%llu forced=%ld "
+          "under=%ld floor=%llu\n",
+          (unsigned long long)rt_pay_total,
+          (unsigned long long)rt_pay_freed,
+          (unsigned long long)rt_pay_live,
+          rt_pay_forced, rt_pay_under,
+          (unsigned long long)rt_pay_floor);
   fprintf(stderr,
           "scmrt-gc: collects=%ld grows=%ld forwarded-words=%llu "
           "semi-words=%llu static-bytes=%llu/%llu gc-time=%.3f\n",
@@ -1041,8 +1136,9 @@ void *collect(void *r, int32_t live, void *hp, int32_t needs)
      survived, so at most half the payload bytes in play are
      garbage -- the heap's own policy, applied to malloc. [cco] */
   rt_pay_since = 0;
-  rt_pay_trigger = rt_pay_live > RT_PAY_FLOOR ? rt_pay_live
-                                              : RT_PAY_FLOOR;
+  if (rt_pay_raised) { rt_pay_forced++; rt_pay_raised = 0; }
+  rt_pay_trigger = rt_pay_live > rt_pay_floor ? rt_pay_live
+                                              : rt_pay_floor;
   if (semi_words >= want) {
     rt_gc_time += rt_monotonic() - gc_t0;
     return new_hp;
@@ -1375,6 +1471,31 @@ static obj_t rds_sexp_rec(rds_t *s)
     case 'c': return ((obj_t)(uint32_t)rds_char_tok(s) << 8) | (obj_t)9;
     case 'i': return mk_fixnum(rds_int_tok(s));
     case 'j': return mk_flonum(rds_real_tok(s));
+    case 'x':
+    case 'X': {
+      /* A number this runtime's own arithmetic cannot hold as an
+         immediate: the arithmetic module is asked to build it, since it
+         is the module that knows the kinds.  Skint's reader has the same
+         case under OPT_TOWER (i.c:5077) and reads it in radix 16 too.
+         The towerless $srtm answers zero and says what was asked.
+
+         X is the same tag in radix ten, and it carries exactly one
+         kind of datum: an inexact number off the real axis, whose
+         text has a decimal point that the number parser refuses at
+         any other radix. */
+      size_t n, i;
+      char *buf;
+      obj_t num;
+      int radix = (c == 'X') ? 10 : 16;
+      n = rds_size_tok(s);
+      buf = (char *)malloc(n + 1);
+      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      for (i = 0; i < n; i++) buf[i] = (char)rds_getc(s);
+      buf[n] = 0;
+      num = literal_number(buf, radix);
+      free(buf);
+      return num;
+    }
     case 'p': {
       obj_t a = rds_sexp_rec(s);
       obj_t b;
@@ -1572,7 +1693,17 @@ int32_t eqv_p(obj_t a, obj_t b)
   if (a == b) return 1;
   if (is_flonum(a) && is_flonum(b))
     return flo_val(a) == flo_val(b) ? 1 : 0;
-  return 0;
+  /* Two numbers the arithmetic module holds as native objects are
+     eqv? when they are =, which is R7RS and which only that module
+     can tell: a bignum and a fatnum are pointers here.  Skint does
+     exactly this behind its own OPT_TOWER (n.c:1183, bneq and
+     fneqv), and the towerless $srtm answers 0, so this costs a call
+     and nothing else.  Without it (eqv? (string->number "...") ...)
+     was #f for equal bignums -- and since $memv and $assv test with
+     this entry, memv and assv missed them too, which is how the
+     chudnovsky and pi benchmarks came to compute the right digits
+     and be judged INCORRECT by their own checks. [cco] */
+  return tower_eqv(a, b);
 }
 
 /* Skint's isequal (n.c) does a bounded naive walk first and then a
@@ -1722,6 +1853,8 @@ static int rt_equal_rec(obj_t a, obj_t b, int depth)
           if (ha2->data[i] != hb2->data[i]) return 0;
         return 1;
       }
+      /* numbers by value, as eqv_p does; anything else by identity */
+      if (tower_eqv(a, b)) return 1;
       return pa == pb;                          /* opaque: identity */
     }
     return 0;
@@ -2002,7 +2135,7 @@ void *make_string_payload_raw(int32_t len)
                                    + (len > 0 ? (size_t)(len - 1) * 4 : 0));
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   p->len = len;
-  pay_charge(pay_bytes(&string_cxtype, (void *)p));
+  pay_charge(STRPAY_BYTES(len));
   return (void *)p;
 }
 
@@ -2213,7 +2346,10 @@ static void pr_bars(prsink_t *sk, const char *s)
 
 /* Skint-style shortest-round-trip flonum formatting (defined
    with the S2 helpers below) */
-static void fmt_double(char *buf, double d);
+/* The number formatter and the number parser live in $srtm now, which
+ * is the module the compiler chooses an implementation of: the writer
+ * below and the reader's token scanner are the two places the fixed
+ * runtime needs them.  [cco] */
 
 /* Minimal text-output rendering of the core object graph (fixnums,
    flonums, booleans, chars, strings, pairs, vectors, boxes, null) to
@@ -2363,6 +2499,15 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
         pr_str(sk, "#<port>");
         return;
       }
+      /* a kind the arithmetic module owns -- a tower number -- is
+         spelled by that module, since this one cannot know its shape */
+      {
+        char tb[1200];
+        if (tower_text(o, tb, (int32_t)sizeof(tb), 10) >= 0) {
+          pr_str(sk, tb);
+          return;
+        }
+      }
       pr_str(sk, "#<Native>");
       return;
     }
@@ -2413,7 +2558,7 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
   }
   {                                                    /* flonum */
     char buf[64];
-    fmt_double(buf, flo_val(o));
+    format_double(buf, flo_val(o));
     pr_str(sk, buf);
     return;
   }
@@ -2455,6 +2600,25 @@ void *arg_error(obj_t bad, const char *what)
   return NULL;
 }
 
+/* Is this object a pointer into the collectable heap? The test is two
+   instructions, but it reads the heap globals, so a module that defines
+   a kind of its own asks rather than restating them -- it runs on a slow
+   path, where a call costs nothing. */
+int32_t rt_is_objptr(obj_t o)
+{
+  return is_objptr(o);
+}
+
+/* A domain error from a C string, which is what the tower's covers
+   report: Skint's fail(msg) prints and leaves, and so does this.  The
+   message is a literal in the cover that raised it. */
+void *domain_error(const char *msg)
+{
+  fprintf(stderr, "Error: %s\n", msg);
+  exit(1);
+  return NULL;
+}
+
 /* the (skint) `error` builtin as DS materializes it for libraries
    that import it from (skint): report the message and exit, the
    compiled-code bottom line (no host exception machinery) */
@@ -2483,13 +2647,14 @@ static int64_t fx_val(obj_t o)
                    - 0x20000000);
 }
 
-static strpay_t *strpay_from_ascii(const char *s, size_t n)
+strpay_t *strpay_from_ascii(const char *s, size_t n)
 {
   strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
                                    + (n ? (n - 1) * 4 : 0));
   size_t i;
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   p->len = (int32_t)n;
+  pay_charge(STRPAY_BYTES(p->len));
   for (i = 0; i < n; i++) p->chars[i] = (int32_t)(uint8_t)s[i];
   return p;
 }
@@ -2508,7 +2673,7 @@ void *make_bytevector_payload_raw(int32_t len)
   bvpay_t *p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   p->len = len;
-  pay_charge(pay_bytes(&bytevector_cxtype, (void *)p));
+  pay_charge(BVPAY_BYTES(len));
   return (void *)p;
 }
 
@@ -2518,7 +2683,7 @@ void *make_bytevector_payload(int32_t len)
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   p->len = len;
   memset((char *)(void *)p + 4, 0, (size_t)(len > 0 ? len : 0));
-  pay_charge(pay_bytes(&bytevector_cxtype, (void *)p));
+  pay_charge(BVPAY_BYTES(len));
   return (void *)p;
 }
 
@@ -2572,6 +2737,7 @@ void *symbol_to_string(obj_t o)
                                    + (n ? (n - 1) * 4 : 0));
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   p->len = utf8_decode(name, n, p->chars);
+  pay_charge(STRPAY_BYTES(p->len));
   return (void *)p;
 }
 
@@ -2606,107 +2772,6 @@ obj_t string_to_symbol(obj_t o)
   return s;
 }
 
-/* Skint-style flonum formatting: the shortest decimal that
-   round-trips (found via %.*e at increasing precision), in
-   fixed notation when the decimal exponent is in [-4, 15],
-   scientific (d[.ddd]e<exp>, no '+', no leading zeros)
-   otherwise; integral fixed values get a trailing .0 */
-static void fmt_double(char *buf, double d)
-{
-  char tmp[64], digs[24];
-  int prec, e = 0, nd = 0, neg = 0;
-  char *p;
-  if (d != d) { strcpy(buf, "+nan.0"); return; }
-  if (d == HUGE_VAL) { strcpy(buf, "+inf.0"); return; }
-  if (d == -HUGE_VAL) { strcpy(buf, "-inf.0"); return; }
-  if (d == 0.0) { strcpy(buf, signbit(d) ? "-0.0" : "0.0"); return; }
-  if (d < 0) { neg = 1; d = -d; }
-  for (prec = 1; prec <= 17; prec++) {
-    sprintf(tmp, "%.*e", prec - 1, d);
-    if (strtod(tmp, NULL) == d) break;
-  }
-  /* tmp is like "2.500e+10": collect digits and the exponent */
-  p = tmp;
-  while (*p && *p != 'e') {
-    if (*p >= '0' && *p <= '9') digs[nd++] = *p;
-    p++;
-  }
-  e = atoi(p + 1);
-  digs[nd] = '\0';
-  p = buf;
-  if (neg) *p++ = '-';
-  if (e >= -4 && e <= 15) {
-    if (e >= 0) {
-      int i;
-      for (i = 0; i <= e; i++) *p++ = (i < nd) ? digs[i] : '0';
-      if (nd > e + 1) {
-        *p++ = '.';
-        for (i = e + 1; i < nd; i++) *p++ = digs[i];
-      } else {
-        *p++ = '.'; *p++ = '0';
-      }
-    } else {
-      int i;
-      *p++ = '0'; *p++ = '.';
-      for (i = 0; i < -e - 1; i++) *p++ = '0';
-      for (i = 0; i < nd; i++) *p++ = digs[i];
-    }
-  } else {
-    int i;
-    *p++ = digs[0];
-    if (nd > 1) {
-      *p++ = '.';
-      for (i = 1; i < nd; i++) *p++ = digs[i];
-    }
-    *p++ = 'e';
-    if (e < 0) { *p++ = '-'; e = -e; }
-    sprintf(p, "%d", e);
-    return;
-  }
-  *p = '\0';
-}
-
-static void fmt_radix_int(char *buf, int64_t v, int radix)
-{
-  char tmp[40];
-  uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-  int n = 0, i = 0;
-  if (uv == 0) tmp[n++] = '0';
-  while (uv != 0) {
-    uint32_t d = (uint32_t)(uv % (uint64_t)radix);
-    tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
-    uv /= (uint64_t)radix;
-  }
-  if (v < 0) buf[i++] = '-';
-  while (n > 0) buf[i++] = tmp[--n];
-  buf[i] = '\0';
-}
-
-void *number_to_string(obj_t o, obj_t ro)
-{
-  char buf[1200];
-  int radix = 10;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
-  }
-  buf[0] = '\0';
-  if (is_fixnum(o)) {
-    fmt_radix_int(buf, fx_val(o), radix);
-  } else if (is_flonum(o)) {
-    double d = flo_val(o);
-    if (radix != 10 && d == d && d != HUGE_VAL && d != -HUGE_VAL
-        && d == trunc(d) && fabs(d) <= 9007199254740992.0) {
-      fmt_radix_int(buf, (int64_t)d, radix);
-      strcat(buf, ".0");
-    } else {
-      fmt_double(buf, d);
-    }
-  } else {
-    strcpy(buf, "0");
-  }
-  return (void *)strpay_from_ascii(buf, strlen(buf));
-}
 
 obj_t frexp_into_box(obj_t x, obj_t b)
 {
@@ -2731,7 +2796,7 @@ double dpow(double a, double b)
 
 /* string obj -> malloc'd NUL-terminated UTF-8 bytes (filenames,
    environment names, %system commands) */
-static char *str_obj_bytes(obj_t o)
+char *str_obj_bytes(obj_t o)
 {
   strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
   char *buf = (char *)malloc((size_t)(p->len > 0 ? p->len : 1) * 4 + 1);
@@ -2760,101 +2825,6 @@ static char *str_obj_bytes(obj_t o)
   return buf;
 }
 
-/* string->number (library conversion): integers in the 30-bit
-   fixnum range become fixnums, other numeric values become
-   flonums (this runtime has no bignums), non-numbers become #f.
-   Non-allocating: the result is always an immediate. */
-/* The number parser proper, over a NUL-terminated UTF-8 byte string it
-   TAKES OWNERSHIP of (it frees s before returning).  Split out of
-   string_to_number so the reader's token scanner can reach it without
-   first building a string object on the heap. [cco] */
-static obj_t cstr_to_number(char *s, int radix)
-{
-  const char *p = s;
-  int neg = 0, any = 0, big = 0;
-  int64_t v = 0;
-  double d;
-  obj_t res = (obj_t)0;                 /* #f */
-  if (p[0] == '#' && (p[1] == 'b' || p[1] == 'o' || p[1] == 'd' || p[1] == 'x')) {
-    radix = (p[1] == 'b') ? 2 : (p[1] == 'o') ? 8 : (p[1] == 'd') ? 10 : 16;
-    p += 2;
-  }
-  if (*p == '+') p++;
-  else if (*p == '-') { neg = 1; p++; }
-  {
-    const char *q = p;
-    for (; *q; q++) {
-      int c = (unsigned char)*q, dig;
-      if (c >= '0' && c <= '9') dig = c - '0';
-      else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-      else if (c >= 'A' && c <= 'Z') dig = c - 'A' + 10;
-      else break;
-      if (dig >= radix) break;
-      any = 1;
-      if (!big) {
-        v = v * radix + dig;
-        if (v > 536870911LL) big = 1;   /* beyond fixnum: go double */
-      }
-    }
-    if (any && *q == '\0') {
-      if (big) {
-        double dv = 0;
-        for (; *p; p++) {
-          int c = (unsigned char)*p, dig;
-          if (c >= '0' && c <= '9') dig = c - '0';
-          else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-          else dig = c - 'A' + 10;
-          dv = dv * radix + dig;
-        }
-        res = mk_flonum(neg ? -dv : dv);
-      } else {
-        res = mk_fixnum(neg ? -v : v);
-      }
-      free(s);
-      return res;
-    }
-  }
-  /* A leading-dot decimal -- .5, -.5, +.5, .5e2 -- has no digit before
-     the integer scan breaks, so `any` stayed 0 and the strtod fallback
-     below was skipped and the whole token rejected.  Admit the token
-     when it looks like a Scheme decimal: an optional sign (already
-     consumed), an optional dot, then a digit.  Testing the shape here
-     rather than dropping the guard keeps strtod away from the spellings
-     C accepts and Scheme does not, such as inf, nan and infinity. */
-  {
-    const char *t = p;
-    if (*t == '.') t += 1;
-    if (*t >= '0' && *t <= '9') any = 1;
-  }
-  /* C's strtod also reads the hexadecimal form 0x10, which Scheme does
-     not: (string->number "0x10") is #f.  The integer scan stops at the
-     'x' with a digit already seen, so without this the token would reach
-     strtod and come back as 16.0. */
-  {
-    const char *t = p;
-    for (; *t; t += 1) if (*t == 'x' || *t == 'X') { any = 0; break; }
-  }
-  if (radix == 10 && any) {
-    char *end = NULL;
-    d = strtod(s, &end);
-    if (end && end != s && *end == '\0') res = mk_flonum(d);
-  }
-  if (!strcmp(s, "+inf.0")) res = mk_flonum(HUGE_VAL);
-  else if (!strcmp(s, "-inf.0")) res = mk_flonum(-HUGE_VAL);
-  else if (!strcmp(s, "+nan.0") || !strcmp(s, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
-  free(s);
-  return res;
-}
-
-obj_t string_to_number(obj_t o, obj_t ro)
-{
-  int radix = 10;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
-  }
-  return cstr_to_number(str_obj_bytes(o), radix);
-}
 
 obj_t port_type(void)
 {
@@ -3296,6 +3266,7 @@ void *get_output_bytevector_payload(obj_t o)
                                  + (n > 0 ? (size_t)(n - 1) : 0));
   if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   r->len = n;
+  pay_charge(BVPAY_BYTES(n));
   for (i = 0; i < n; i++) {
     int32_t cp = p->str->chars[i];
     if (cp < 0 || cp > 255) {
@@ -3318,7 +3289,7 @@ void *get_output_string_payload(obj_t o)
   r->len = n;
   memcpy((char *)(void *)r + 4, (char *)(void *)p->str + 4,
          (size_t)n * 4);
-  pay_charge(pay_bytes(&string_cxtype, (void *)r));
+  pay_charge(STRPAY_BYTES(n));
   return (void *)r;
 }
 
@@ -3508,7 +3479,7 @@ void *port_read_line(obj_t o)
                                            ? (size_t)(len - 1) * 4 : 0));
     if (ns) s = ns;
   }
-  pay_charge(pay_bytes(&string_cxtype, (void *)s));
+  pay_charge(STRPAY_BYTES(s->len));
   return (void *)s;
 }
 
@@ -3638,7 +3609,13 @@ obj_t read_ahead(obj_t port, obj_t fold)
     return RA_CHAR(46);
   }
   res = (obj_t)0;
-  if (numeric) res = cstr_to_number(ra_bytes(buf, len), 10);
+  /* A NUMBER THIS ENTRY CANNOT HOLD, which answers immediates and has
+     no reserve from its Scheme caller: $srtm parses it, keeps the
+     parse and answers the pending mark, and the compiled reader's
+     site turns that into the number with a reserve of its own (see
+     RA_PENDING in srt/tower/srtm.c).  Without the tower there is no
+     such number, and the token interns as a symbol. [cco] */
+  if (numeric) res = cstring_to_number(ra_bytes(buf, len), 10);
   if (!res) {
     char *s;
     if (fold) {
@@ -3783,6 +3760,7 @@ static void *utf8_to_payload(const char *v)
                          + (m > 0 ? (size_t)(m - 1) * 4 : 0));
   if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   r->len = m;
+  pay_charge(STRPAY_BYTES(m));
   memcpy((char *)(void *)r + 4, tmp, (size_t)m * 4);
   free(tmp);
   return (void *)r;
@@ -3879,6 +3857,7 @@ obj_t command_line(void)
                              + (m > 0 ? (size_t)(m - 1) * 4 : 0));
     if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
     pay->len = m;
+    pay_charge(STRPAY_BYTES(m));
     memcpy((char *)(void *)pay + 4, tmp, (size_t)m * 4);
     free(tmp);
     str = native_obj(&string_cxtype, (void *)pay);

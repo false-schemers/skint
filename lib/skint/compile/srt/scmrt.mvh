@@ -120,8 +120,7 @@
   (func $bytevector_u8_ref (param $o i64) (param $i i32) (result i32))
   (func $symbol_to_string (param $o i64) (result ptr))
   (func $string_to_symbol (param $o i64) (result i64))
-  (func $number_to_string (param $o i64) (param $r i64) (result ptr))
-  (func $string_to_number (param $o i64) (param $r i64) (result i64))
+  ;; number->string and string->number are $srtm's: see srt/srtm.mvh
   (func $frexp_into_box (param $x i64) (param $b i64) (result i64))
   (func $dpow (param $a f64) (param $b f64) (result f64))
 

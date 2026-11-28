@@ -48,6 +48,15 @@
           (rename (only (skint) make-record record?)
             (make-record %builtin-make-record)
             (record? %builtin-record?))
+          ;; the tower's own operations.  (skint) exports all four;
+          ;; without the tower the branch that uses them is not
+          ;; expanded, so the names are imported and never referenced,
+          ;; which emits nothing. [cco]
+          (rename (only (skint) real? rational? numerator denominator)
+            (real? %builtin-real?)
+            (rational? %builtin-rational?)
+            (numerator %builtin-numerator)
+            (denominator %builtin-denominator))
           (only (scheme cxr) caar cadr cdar cddr)
           (rename (only (skint) zero? write-char display read-line vector string vector? vector-set! vector-ref vector-length truncate-remainder truncate-quotient truncate symbol? symbol->string substring string? string-append string=? string-set! string-ref string-length string->symbol string->number set-cdr! set-car! round reverse remainder read-char quotient procedure? positive? peek-char pair? output-port? output-port-open? open-output-string open-output-bytevector open-input-string open-input-bytevector number? number->string null? not newline negative? modulo min memv memq max make-vector make-string make-list make-bytevector list? list-tail list-ref list->string length integer? integer->char input-port? input-port-open? inexact? inexact get-output-string get-output-bytevector flush-output-port floor-remainder floor-quotient floor expt exact? exact-integer? exact eqv? equal? eq? eof-object? eof-object cons close-output-port close-input-port char? char>? char>=? char=? char<? char<=? char->integer ceiling cdr car bytevector? bytevector-u8-set! bytevector-u8-ref bytevector-length boolean? boolean=? assv assq abs >= > = <= < / - + * values call-with-values)
             (zero? %builtin-zero?)
@@ -902,14 +911,34 @@
 
 (define (square x) (* x x))
 
-(define (exact-integer-sqrt x)
-  (cond [(< x 2) (values x 0)]
-        [else
-         (let loop ([s x])
-           (let ([t (quotient (+ s (quotient x s)) 2)])
-             (if (>= t s)
-                 (values s (- x (* s s)))
-                 (loop t))))]))
+(cond-expand
+  [full-numeric-tower
+   ;; Newton from a guess of the right size: from x itself the
+   ;; iteration costs about log2(x) full-width divisions, thousands of
+   ;; them for a 2000-digit argument, where 10^ceil(d/2) over d
+   ;; decimal digits costs a handful.  The guess is never below the
+   ;; root -- x < 10^d, so sqrt(x) < 10^ceil(d/2) -- which is what the
+   ;; iteration needs: from above it descends to the floor and stops
+   ;; the first time it would rise. [cco]
+   (define (exact-integer-sqrt x)
+     (cond [(< x 2) (values x 0)]
+           [else
+            (let loop ([s (expt 10 (quotient
+                                    (+ (string-length (number->string x)) 1)
+                                    2))])
+              (let ([t (quotient (+ s (quotient x s)) 2)])
+                (if (>= t s)
+                    (values s (- x (* s s)))
+                    (loop t))))]))]
+  [else
+   (define (exact-integer-sqrt x)
+     (cond [(< x 2) (values x 0)]
+           [else
+            (let loop ([s x])
+              (let ([t (quotient (+ s (quotient x s)) 2)])
+                (if (>= t s)
+                    (values s (- x (* s s)))
+                    (loop t))))]))])
 
 (define (%append . args)
   (let loop ([args args])
@@ -1527,29 +1556,45 @@
     (define (even? n) (zero? (modulo n 2)))
     (define (odd? n) (not (zero? (modulo n 2))))
 
-    ;; this runtime has no non-real numbers: every number is
-    ;; complex and real; a number is rational iff it is finite
+    ;; every number is complex, with the tower or without it
     (define (complex? x) (number? x))
-    (define (real? x) (number? x))
-    (define (rational? x)
-      (and (number? x)
-           (or (exact? x)
-               (and (= x x) (< (abs x) (/ 1.0 0.0))))))
+    (cond-expand
+      [full-numeric-tower
+       ;; with the tower a complex number is not real and an exact
+       ;; ratio is rational, and neither can be told from the outside:
+       ;; both are operations
+       (define (real? x) (%builtin-real? x))
+       (define (rational? x) (%builtin-rational? x))]
+      [else
+       ;; without it there are no non-real numbers: every number is
+       ;; real, and a number is rational iff it is finite
+       (define (real? x) (number? x))
+       (define (rational? x)
+         (and (number? x)
+              (or (exact? x)
+                  (and (= x x) (< (abs x) (/ 1.0 0.0))))))])
 
     (define (symbol=? a b . rest)
       (let loop ([a a] [b b] [rest rest])
         (and (eq? a b)
              (or (null? rest) (loop b (car rest) (cdr rest))))))
 
-    ;; exact binary decomposition of a finite flonum: doubling
-    ;; reaches an integer-valued flonum in at most ~1100 steps
-    (define (%num-den q)
-      (let loop ([x q] [d 1.0])
-        (if (= x (truncate x)) (cons x d) (loop (* x 2.0) (* d 2.0)))))
-    (define (numerator q)
-      (if (exact? q) q (car (%num-den q))))
-    (define (denominator q)
-      (if (exact? q) 1 (cdr (%num-den q))))
+    (cond-expand
+      [full-numeric-tower
+       ;; with the tower an exact ratio has a numerator of its own,
+       ;; and the operation answers a flonum's exactly as well
+       (define (numerator q) (%builtin-numerator q))
+       (define (denominator q) (%builtin-denominator q))]
+      [else
+       ;; exact binary decomposition of a finite flonum: doubling
+       ;; reaches an integer-valued flonum in at most ~1100 steps
+       (define (%num-den q)
+         (let loop ([x q] [d 1.0])
+           (if (= x (truncate x)) (cons x d) (loop (* x 2.0) (* d 2.0)))))
+       (define (numerator q)
+         (if (exact? q) q (car (%num-den q))))
+       (define (denominator q)
+         (if (exact? q) 1 (cdr (%num-den q))))])
 
     (define-syntax %cover-read-line
       (syntax-rules ()

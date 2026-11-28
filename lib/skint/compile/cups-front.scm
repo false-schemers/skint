@@ -201,7 +201,7 @@
 (define (cp-splice-features sexps)
   (let walk ([x sexps])
     (cond [(pair? x) (let ([a (walk (car x))]) (cons a (walk (cdr x))))]
-          [(eq? x '%cp-features%) (list 'quote (cp-features))]
+          [(eq? x '%cp-features%) (list 'quote (cp-features-expanded))]
           [else x])))
 
 (define (cp-fetch-library-at listname filepath sld-env)
@@ -320,6 +320,28 @@
         (error "cp-features: not a list of feature identifiers" v))
       v)))
 
+;; The features a program is actually expanded against.  cp-features is
+;; what the caller set; this is that list with what the tower implies.
+;;
+;; A program compiled against the tower has ratios and complex numbers,
+;; a complex can be exact, and its exact arithmetic is closed over the
+;; operations R7RS lets it be closed over.  Skint's own tower build
+;; claims exactly those four beside full-numeric-tower, and they are the
+;; names the cond-expand branches in clib/ test: claiming the tower
+;; alone would leave those branches on their towerless side while the
+;; arithmetic beneath them had changed.  The caller can still add any of
+;; them by hand, and asking twice adds nothing. [cco]
+(define *cp-tower-implies* '(ratios complex exact-complex exact-closed))
+
+(define (cp-features-expanded)
+  (let ([fs (cp-features)])
+    (if (memq 'full-numeric-tower fs)
+        (let loop ([add *cp-tower-implies*] [acc fs])
+          (cond [(null? add) acc]
+                [(memq (car add) acc) (loop (cdr add) acc)]
+                [else (loop (cdr add) (append acc (list (car add))))]))
+        fs)))
+
 ;; library-available? decides (library ...) cond-expand tests.  Skint's
 ;; version answers from the host's world (root registry, then
 ;; find-library-path on disk), which mostly coincides with the
@@ -404,6 +426,6 @@
             [(val-builtin? hval) (emit-core! (xpand #f x env))]
             [else (emit-core! (xpand-call hval (cdr x) env))]))
         (emit-core! (xpand #f x env))))
-  (parameterize ([features (cp-features)])
+  (parameterize ([features (cp-features-expanded)])
     (for-each (lambda (src) (for-each-program-form src expand-top)) ifiles))
   (cons 'begin (reverse cores)))
