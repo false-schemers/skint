@@ -648,9 +648,16 @@ static int ct_is_objptr(obj_t o)
           & (obj_t)(uint64_t)ct_old_hmask) == 0;
 }
 
+/* An object pointer addresses the word AFTER the header, so a block with
+   no payload -- an empty vector is the only one -- has a pointer one word
+   past the space holding it.  The header's address is always inside, so
+   that is what this tests; skint's own collector does the same, masking
+   against cxg_heap_plus1 rather than the heap base (k.c).  The accepted
+   set is then exactly the space's own object pointers, [base+8, base+bytes],
+   which also makes the static, to- and from-space windows disjoint. [cco] */
 static int ct_ptr_in(obj_t o, unsigned char *base, size_t bytes)
 {
-  return (o - (obj_t)(uintptr_t)base) < (obj_t)bytes;
+  return (o - (obj_t)(uintptr_t)base - (obj_t)sizeof(obj_t)) < (obj_t)bytes;
 }
 
 /* Skint terminates the process when a grown heap cannot be allocated */
@@ -683,10 +690,12 @@ static obj_t forward(obj_t o)
       ? (obj_t)((uintptr_t)o
                 + (uintptr_t)(ct_static_to - ct_static_from))
       : o;
-  /* already in to-space (this also defuses forwarding words met as
-     cell values) */
-  if (o - (obj_t)(uintptr_t)ct_to_base
-      < (obj_t)ct_to_bytes + sizeof(obj_t))
+  /* already in to-space (this also defuses forwarding words met as cell
+     values, which arrive with bit 1 set); the hand-written bound used here
+     covered the pointer one word past to-space, but it also accepted
+     to-space's own base, which a from-space empty vector at the top
+     aliases when the semispaces adjoin [cco] */
+  if (ct_ptr_in(o & ~(obj_t)3, ct_to_base, ct_to_bytes))
     return o & ~(obj_t)3;
   /* only the from-space is evacuated; anything else in the region
      (the inactive semispace, padding) is left untouched */
