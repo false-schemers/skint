@@ -440,18 +440,20 @@ obj_t cstring_to_number(char *s, int radix)
 obj_t string_to_number(obj_t o, obj_t ro)
 {
   int radix = 10;
+  obj_t res;
   if (is_fixnum(ro)) {
     int64_t r = fx_val(ro);
     if (r >= 2 && r <= 36) radix = (int)r;
   }
-  {
-    /* this entry answers immediates, so a number the tower kept for
-       the reader is no answer here; $s2n is the allocating route and
-       the one the compiler emits for string->number */
-    obj_t res = cstring_to_number(str_obj_bytes(o), radix);
-    if (res == RA_PENDING) { ra_stash_drop(); res = (obj_t)0; }   /* #f */
-    return res;
-  }
+  /* this entry answers immediates, so a number the tower kept for the
+     reader is no answer here; $s2n is the allocating route and the one
+     the compiler emits for string->number.  The body is not wrapped in a
+     block of its own: WCPL wants the last statement of a non-void
+     function to be an explicit return, and a block ending in one does
+     not count. [cco] */
+  res = cstring_to_number(str_obj_bytes(o), radix);
+  if (res == RA_PENDING) { ra_stash_drop(); res = (obj_t)0; }   /* #f */
+  return res;
 }
 
 /* ------------------------------------------------------------------ */
