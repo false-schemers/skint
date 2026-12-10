@@ -3950,6 +3950,16 @@
     (and (>= (string-length s) 8)
          (string=? (substring s 0 8) "tmpname#"))))
 
+;; A global of the program's or of a library's own namespace --
+;; prog://P?x, lib://L?x -- is one that the expander allocated because
+;; the name was not imported.  The host's builtins arrive unprefixed.
+(define (ds-namespaced-global? gid)
+  (let ([s (symbol->string (id->uname gid))])
+    (let loop ([i 0])
+      (and (<= (+ i 3) (string-length s))
+           (or (string=? (substring s i (+ i 3)) "://")
+               (loop (+ i 1)))))))
+
 (define (ds-synthesize-wrappers! defined-globals)
   (for-each
    (lambda (pr)
@@ -3957,6 +3967,14 @@
        (unless (or (memq gid defined-globals)
                    (ds-generated-global? gid)
                    (assq gid *ds-global-procs*))
+         ;; Nothing defines it and it lives in the user's namespace: the
+         ;; name was used without being imported.  Matching its bare name
+         ;; against the prims instead turned an unbound `display' into a
+         ;; one-argument wrapper of the builtin, and the program was
+         ;; refused for passing it a port.  [skomp debug]
+         (when (ds-namespaced-global? gid)
+           (ds-die "unbound variable (not defined, not imported)"
+                   (ds-global-prim-name gid) (id->uname gid)))
          (let ([name (ds-global-prim-name gid)])
            ;; only genuine prims are materialized here: the values
            ;; protocol, apply-to-list, variadic generic arithmetic,

@@ -204,19 +204,23 @@
           [(eq? x '%cp-features%) (list 'quote (cp-features))]
           [else x])))
 
-(define (cp-fetch-library-at listname filepath sld-env)
+;; splice? is #t for the compiler's own clib/ sources, which carry the
+;; %cp-features% hole, and #f for a library of the user's, where that
+;; name is an ordinary identifier like any other.
+(define (cp-fetch-library-at listname filepath sld-env splice?)
   (with-current-file filepath
     (lambda ()
-      (let ([sexps (cp-splice-features (read-file-sexps filepath #f))])
+      (let ([sexps (let ([s (read-file-sexps filepath #f)])
+                     (if splice? (cp-splice-features s) s))])
         (unless (sexp-match? '((define-library * * ...)) sexps)
-          (error "shadow library: unexpected forms in .sld file"
+          (error "library: unexpected forms in .sld file"
                  listname filepath))
         (let ([core (xpand-define-library (caar sexps) (cdar sexps)
                                           sld-env #t)])
           (unless (and (sexp-match? '(define-library * *) core)
                        (equal? (cadr core) listname)
                        (val-library? (caddr core)))
-            (error "shadow library: internal transformer error"
+            (error "library: internal transformer error"
                    listname filepath))
           (caddr core))))))
 
@@ -245,17 +249,44 @@
     (let ([p (cp-shadow-library-path id)])
       (unless p
         (error "shadow library: no file under clib/ for this name" id))
-      (cp-fetch-library-at id p env)))
+      (cp-fetch-library-at id p env #t)))
+  ;; A library of the user's -- one Skint has not predefined, found on
+  ;; the library path -- is fetched HERE too, against this environment,
+  ;; and not by delegating to base.  base is Skint's own sld environment,
+  ;; and it expands a library it fetches against ITSELF: the library's
+  ;; (import (scheme base)) then reached Skint's predefined (scheme base)
+  ;; instead of clib's, so a name the program would have taken from clib
+  ;; came out of the interpreter -- string->utf8 as the host's global,
+  ;; write-u8 as the host's integrable -- and the back end, which knows
+  ;; neither, refused the program.  Predefined names, (skint) and (skint
+  ;; hidden) among them, have no file and still go to base.  [skomp debug]
+  (define loading '())
+  (define (user-library-path id)
+    (and (listname? id)
+         (not (name-lookup *root-name-registry* id #f))
+         (find-library-path id)))
+  (define (fetch-user id p)
+    (when (member id loading)
+      (error "library: circular import" id))
+    (set! loading (cons id loading))
+    (let ([lib (cp-fetch-library-at id p env #f)])
+      (set! loading (cdr loading))
+      lib))
+  (define (cached id make)
+    (cond [(assoc id cache) => cdr]
+          [else (let ([lib (make)])
+                  (and lib
+                       (let ([loc (make-location lib)])
+                         (set! cache (cons (cons id loc) cache))
+                         loc)))]))
   (define (env id at)
     (cond [(and (memq at '(ref peek)) (member id *dropped-library-names*))
            #f]
           [(and (memq at '(ref peek)) (member id *shadow-library-names*))
-           (cond [(assoc id cache) => cdr]
-                 [else (let ([lib (fetch id)])
-                         (and lib
-                              (let ([loc (make-location lib)])
-                                (set! cache (cons (cons id loc) cache))
-                                loc)))])]
+           (cached id (lambda () (fetch id)))]
+          [(and (eq? at 'ref) (user-library-path id))
+           => (lambda (p) (cached id (lambda () (fetch-user id p))))]
+          [(and (eq? at 'peek) (assoc id cache)) => cdr]
           [else (base id at)]))
   env)
 (define *shadow-sld-environment* (make-shadow-sld-environment))
