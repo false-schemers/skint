@@ -1729,9 +1729,19 @@ void *gabs_slow_hreserved(void *r, void *hp, obj_t a)
   return tower_unary(&fnabs, r, hp, a);
 }
 
+/* Four of the wrappers below may not hand a flonum to libm without looking
+   at it first.  A real argument outside the function's real domain has a
+   COMPLEX value -- a negative's square root and logarithm, an arc sine or
+   arc cosine past one -- and the tower can build it, where libm answers
+   NaN.  The exact-argument path never had this problem, because it goes
+   through tower_unary; it was only the flonum fast path that took itself
+   for a complete answer.  The guards are written so that a NaN argument
+   still takes the fast path, which is what gives NaN back: a diverting
+   condition has to be definitely true, not merely not-false.  [cco] */
 void *sqrt_slow_hreserved(void *r, void *hp, obj_t a)
 {
-  if (is_flonum(a)) { ((obj_t *)r)[0] = sqrt_slow(a); return hp; }
+  if (is_flonum(a) && !(num_f64(a) < 0.0))
+    { ((obj_t *)r)[0] = sqrt_slow(a); return hp; }
   return tower_unary(&fnsqrt, r, hp, a);
 }
 
@@ -1743,7 +1753,8 @@ void *exp_slow_hreserved(void *r, void *hp, obj_t a)
 
 void *log_slow_hreserved(void *r, void *hp, obj_t a)
 {
-  if (is_flonum(a)) { ((obj_t *)r)[0] = log_slow(a); return hp; }
+  if (is_flonum(a) && !(num_f64(a) < 0.0))
+    { ((obj_t *)r)[0] = log_slow(a); return hp; }
   return tower_unary(&fnlog, r, hp, a);
 }
 
@@ -1767,13 +1778,15 @@ void *tan_slow_hreserved(void *r, void *hp, obj_t a)
 
 void *asin_slow_hreserved(void *r, void *hp, obj_t a)
 {
-  if (is_flonum(a)) { ((obj_t *)r)[0] = asin_slow(a); return hp; }
+  if (is_flonum(a) && !(fabs(num_f64(a)) > 1.0))
+    { ((obj_t *)r)[0] = asin_slow(a); return hp; }
   return tower_unary(&fnasin, r, hp, a);
 }
 
 void *acos_slow_hreserved(void *r, void *hp, obj_t a)
 {
-  if (is_flonum(a)) { ((obj_t *)r)[0] = acos_slow(a); return hp; }
+  if (is_flonum(a) && !(fabs(num_f64(a)) > 1.0))
+    { ((obj_t *)r)[0] = acos_slow(a); return hp; }
   return tower_unary(&fnacos, r, hp, a);
 }
 
