@@ -106,7 +106,8 @@
             top-defined-id-lookup xenv-lookup flatten-idslist
             make-controlled-environment make-sld-environment
             ;; names, locations and libraries
-            *root-name-registry* make-location location-val
+            *root-name-registry* name-lookup listname?
+            make-location location-val
             location-set-val! location?
             val-library? val-transformer? val-integrable? val-builtin?
             library-exports library-code library-available?
