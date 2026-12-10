@@ -84,6 +84,7 @@
    and the wide entry points at the OS boundary -- so the include sits here
    with the others.  Nested inside a __WCPL__ test, as WCPL requires. [cco] */
 #include <windows.h>
+#include <io.h>                     /* _get_osfhandle, for fp_is_regular */
 #endif
 #endif
 
@@ -533,7 +534,15 @@ void *init(int32_t init_heap_words, int32_t reg_words,
        to rt_static_bump and a semispace only down to $hp, and a grown
        region's static tail has never been zeroed, so nothing depended
        on it.  static_block clears what it hands out. [cco] */
-    unsigned char *raw = (unsigned char *)malloc(rt_region_bytes);
+    /* one word longer than the region: ct_ptr_in and ct_is_objptr accept
+       base+bytes, where an empty block at the top of a space points, and
+       the Cheney scan below reads a native's malloc'd payload word as a
+       candidate pointer. The semispaces fill the region exactly, so
+       without this word a payload malloc'd right after the region would
+       sit at the top semispace's end address and be evacuated as if it
+       were that empty block. Skint's own collector carries the same spare
+       word for the same reason (k.c, notes.md [10]). [cco] */
+    unsigned char *raw = (unsigned char *)malloc(rt_region_bytes + sizeof(obj_t));
     if (!raw) { fprintf(stderr, "scmrt: cannot allocate heap\n"); abort(); }
     rt_region = raw;
     rt_region_raw = raw;
@@ -1069,7 +1078,7 @@ void *collect(void *r, int32_t live, void *hp, int32_t needs)
   new_semi_bytes   = new_semi_words * sizeof(obj_t);
   new_region_bytes = rt_region_for(new_semi_bytes);
   new_semi_bytes   = rt_semi_for(new_region_bytes);
-  new_raw = (unsigned char *)malloc(new_region_bytes);
+  new_raw = (unsigned char *)malloc(new_region_bytes + sizeof(obj_t)); /* spare word, as above */
   if (!new_raw) grow_out_of_memory(new_semi_words);
   new_region = new_raw;
 
@@ -3376,6 +3385,33 @@ static int port_fill(portpay_t *p)
   return p->ifill > 0;
 }
 
+/* Whether a file port may read ahead: only a regular file may.  ftell
+   answers for a regular file and fails for a terminal or a pipe -- except
+   in the MSVC CRT, whose ftell answers 0 for a pipe, so stdin from a pipe
+   was read ahead in blocks and a program answering line by line over
+   pipes stalled until its input ended.  Windows asks for the file type
+   instead.  Whole definitions at file scope, nested inside a __WCPL__
+   test: WCPL takes no conditional inside a function body. [cco] */
+#ifndef __WCPL__
+#ifdef _WIN32
+static int fp_is_regular(FILE *fp)
+{
+  return fp != NULL
+    && GetFileType((HANDLE)_get_osfhandle(_fileno(fp))) == FILE_TYPE_DISK;
+}
+#else
+static int fp_is_regular(FILE *fp)
+{
+  return fp != NULL && ftell(fp) >= 0;
+}
+#endif
+#else
+static int fp_is_regular(FILE *fp)
+{
+  return fp != NULL && ftell(fp) >= 0;
+}
+#endif
+
 static int32_t port_getc(portpay_t *p)
 {
   if (p->has_peek) {
@@ -3393,10 +3429,10 @@ static int32_t port_getc(portpay_t *p)
     if (p->ibufok == 0) {
       /* A terminal or a pipe must not be read ahead: fread waits for
          the whole block, so an interactive program would stall until
-         its input ended.  ftell answers for a regular file and fails
-         for everything else, and a regular file is where the programs
-         that read character by character spend their time. [cco] */
-      p->ibufok = (p->fp != NULL && ftell(p->fp) >= 0) ? 1 : 2;
+         its input ended.  A regular file is where the programs that
+         read character by character spend their time, and the only
+         kind fp_is_regular lets read ahead. [cco] */
+      p->ibufok = fp_is_regular(p->fp) ? 1 : 2;
     }
     if (p->ibufok == 2) {
       int c0 = fgetc(p->fp);

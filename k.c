@@ -172,11 +172,20 @@ obj *cxm_hgc(obj *regs, obj *regp, obj *hp, size_t needs)
   if (hs < needs) {
     size_t s = HEAP_SIZE; while (s < needs) s *= 2;
     m2 = 1 | ~((cxoint_t)s*sizeof(obj)-1);
-    if (!(h = realloc(h1, s*sizeof(obj)))) { perror("alloc[h]"); exit(2); }
+    /* Each space is allocated one word longer than it is used. The in-heap
+       test accepts h+s, which is where an empty block at the very top of the
+       space points, and the scan in relocate() also reads the raw C pointer a
+       typed object keeps as its payload. Without the spare word malloc could
+       place such a payload at h+s, where it was taken for that empty block,
+       copied, and replaced by a to-space address that finalize() then handed
+       to free(). The spare word keeps every foreign block clear of h+s, and
+       nothing else changes: hs, the masks and every test still speak of s.
+       See notes.md [10]. [cco] */
+    if (!(h = realloc(h1, (s+1)*sizeof(obj)))) { perror("alloc[h]"); exit(2); }
     h1 = h2; h2 = h; he2 = h2 + s; he1 = 0; /* no finalize flag */
     if (h1) hp = relocate(pr, regs, regp, he2, he1, hp, h1, m1, h2, m2);
     else hp = h2 + s;
-    if (!(h = realloc(h1, s*sizeof(obj)))) { perror("alloc[h]"); exit(2); }
+    if (!(h = realloc(h1, (s+1)*sizeof(obj)))) { perror("alloc[h]"); exit(2); }
     hs = s; m1 = m2; ++cxg_bumpcount;
   }
   h1 = h2; h2 = h;

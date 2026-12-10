@@ -267,3 +267,66 @@ handed to `fseek`, which would fail it with code `1`. It is the one out-of-range
 position that can be named without asking the stream: a relative one only turns out
 to be out of range when `fseek` says so. The bytevector ports answer `2` for the same
 mistake, so the two kinds of port agree.
+
+### [10] What a from-space header word can be
+
+`k.c`, `toheap2` and `finalize`.
+
+A block header word is read as one of three things during a collection. An immediate
+carries the block's size and microtag. A pointer into the other semispace is a
+forwarding word, written when the block was copied. Any other pointer is a type
+descriptor, which marks a block holding a malloc'd payload, and `finalize` calls its
+`free` for a block that was not copied. The three are told apart by their values
+alone: nothing in the block says which it is.
+
+Two of the three are pointers, so the only thing separating them is the heap window
+test, `(o - (h + 1 word)) & hmask`. It is masked against the word after the base
+rather than the base itself because an object pointer addresses the word after its
+header, so a block with no payload -- an empty vector is the only one -- has a
+pointer one word past the space holding it. The accepted set is then exactly the
+space's own object pointers, from the base plus one word up to and including the word
+after the last one.
+
+That top end is the one address the test cannot place. It is where a zero-payload
+block at the very top of the space points, and it is also the address of the first
+word after the space, so a pointer to whatever is allocated there is accepted as
+well. The spaces and the malloc'd payloads come from the same allocator, and every
+word of a space is scanned, payload pointers included, so the value can arrive from
+outside. Whether it can arrive depends on the allocator. glibc puts a chunk header in
+front of every payload, so the word after one allocation is never the start of
+another; an allocator that keeps its metadata out of line can place two payloads end
+to end.
+
+It does arrive. On macOS a compile of a program that imports a user library aborted
+in `free()` during a collection, often enough to see in a few dozen runs. An
+instrumented collector caught it: a live string's payload pointer had been rewritten
+to a heap address, the value it held before being rewritten was exactly the end of
+from-space, and the next collection passed the heap address to `free()`, which the
+allocator refused. An AddressSanitizer build never reproduced it, because its
+redzones stop anything from being adjacent to the space in the first place.
+
+So each space is now allocated one word longer than it is used, and the top accepted
+address is inside the space's own allocation. Only the two `realloc` calls in
+`cxm_hgc` change, since `he1`, `he2` and `needs` are all computed from `hs`.
+
+`srt/scmrt.c` needed the same word for the same reason, and for a while did not have
+it. Its region is one allocation holding the static area and both semispaces, and
+the semispaces fill it exactly, so the top semispace's end is the region's end; its
+Cheney scan reads a native's payload word as a candidate pointer, and says so in its
+own comment. While its in-space test excluded the end address the question did not
+arise, but excluding it also meant an empty block at the top of a space was never
+forwarded. Making that test inclusive, which is what Skint's does, moved the defect
+rather than removing it; the region now carries the spare word too.
+
+Checks for all of this are kept out of this file, in `work/gc-check.patch`, which adds
+them back under `-D GC_CHECK` when a heap fault next wants them. They walk a space's
+headers at every collection entry, where nothing is forwarded yet and every header must
+therefore be a block header or one of the descriptors, and they refuse to call `free`
+through a word that is not a descriptor. A report names the word, its neighbours, both
+spaces' bounds and the collection number, and then aborts. They also look for the
+ambiguous address in the registers, the globals and the space itself, in the case where
+the top block is not zero-payload, since a live reference cannot carry that value then.
+A word that does is either foreign or left over from an earlier cycle in a block that is
+now dead, and the dump distinguishes the two by showing where it sits. The cost is a
+second pass over the space at every collection, which is why they are a separate build
+and not part of the collector.
