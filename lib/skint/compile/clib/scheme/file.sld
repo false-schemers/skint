@@ -18,7 +18,8 @@
 
 (define-library (scheme file)
   (import (only (scheme base)
-            define lambda define-syntax syntax-rules if or apply error
+            define lambda define-syntax syntax-rules if or quote
+            raise error-object
             call-with-port current-input-port current-output-port
             parameterize _ ...)
           (only (skint hidden)
@@ -45,7 +46,7 @@
     ;; the s.scm definitions call %open-input-file & friends; those
     ;; names are bound by the (skint hidden) import above.
 
-    (define (file-error msg . args) (apply error msg args))
+    (define (file-error msg . args) (raise (error-object 'file msg args)))
 
 (define (with-input-from-port port thunk) ; +
   (parameterize ([current-input-port port]) (thunk)))

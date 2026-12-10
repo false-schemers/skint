@@ -396,6 +396,10 @@
     error-object?
     error-object-message
     error-object-irritants
+    ;; not R7RS, and exported for clib's own use: (scheme file) and
+    ;; (scheme read) raise an error object whose kind their predicate
+    ;; tests, and the record type is defined here.
+    error-object
     (rename %cover-values values)
     (rename %cover-call-with-values call-with-values)
     features
