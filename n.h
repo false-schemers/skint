@@ -389,7 +389,7 @@ extern cxtype_t *STRING_NTAG;
 #else /* ascii representation block */
 #define sdatachars(d) ((char*)((d)+1))
 #define sdatacspan(d) ((d)[0])
-#define sdataget(d, i) (sdatachars(d)[i])
+#define sdataget(d, i) ((unsigned char)sdatachars(d)[i])
 #define sdataput(d, i, c) (sdatachars(d)[i] = (c), d)
 extern int *newsdata(const char *s);
 extern int *newsdatan(const char *s, int n);
@@ -413,9 +413,13 @@ extern int *stringr(int sc, obj pso[]);
 extern int *stringrcat(int sc, obj pso[]);
 /* basic parsing/unparsing */
 #define uencode(buf, c) (buf[0] = (c), 1)
-#define udecode(cpp) (*(*cpp)++)
-#define unextc(cp) (*(cp)++)
-#define unextc_check(cp) (*(cp)++)
+/* [cco] a byte of the payload is a character code, so it is read unsigned:
+ * plain char is signed on the usual targets, and a sign-extended 0xC3 became
+ * the character 0xFFFFC3, which then indexed the ctype table out of bounds.
+ * string_get above casts for the same reason. */
+#define udecode(cpp) ((unsigned char)*(*cpp)++)
+#define unextc(cp) ((unsigned char)*(cp)++)
+#define unextc_check(cp) ((unsigned char)*(cp)++)
 #define udistance(sp, ep) ((ep) - (sp))
 #define uadvance(sp, n) ((sp) + (n))
 #define umemchr memchr

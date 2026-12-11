@@ -39,6 +39,8 @@ extern void *open_input_file(uint64_t o);
 extern void *open_output_file(uint64_t o);
 extern void *try_open_input_file(uint64_t o);
 extern void *try_open_output_file(uint64_t o);
+extern void *try_open_binary_input_file(uint64_t o);
+extern void *try_open_binary_output_file(uint64_t o);
 /* scmi.c declares this one for itself in its native block but the
    header had never carried it, so under WCPL -- where the header is
    the only source of these declarations -- it was an undefined

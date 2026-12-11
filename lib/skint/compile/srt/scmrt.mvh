@@ -142,6 +142,8 @@
   (func $open_output_file (param $o i64) (result ptr))
   (func $try_open_input_file (param $o i64) (result ptr))
   (func $try_open_output_file (param $o i64) (result ptr))
+  (func $try_open_binary_input_file (param $o i64) (result ptr))
+  (func $try_open_binary_output_file (param $o i64) (result ptr))
   (func $make_input_string_port (param $o i64) (result ptr))
   (func $make_output_string_port (result ptr))
   (func $get_output_string_payload (param $o i64) (result ptr))

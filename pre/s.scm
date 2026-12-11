@@ -214,8 +214,13 @@
 
 (define promise? box?)
 
-(define (make-promise o) (box (cons #t o)))
+; [cco] R7RS 4.2.5: make-promise returns its argument when that argument is
+; already a promise, so the exported procedure tests before it wraps, and
+; delay uses the private constructor.  See doc/internals/notes.md, note 14.
+(define (make-eager-promise o) (box (cons #t o)))
 (define (make-lazy-promise o) (box (cons #f o)))
+
+(define (make-promise o) (if (box? o) o (make-eager-promise o)))
 
 (define (force p)
   (let ([pc (unbox p)])
@@ -232,7 +237,7 @@
   (syntax-rules () [(_ x) (make-lazy-promise (lambda () x))]))
 
 (define-syntax delay
-  (syntax-rules () [(_ x) (delay-force (make-promise x))]))
+  (syntax-rules () [(_ x) (delay-force (make-eager-promise x))]))
 
 
 ;---------------------------------------------------------------------------------------------
@@ -1108,13 +1113,13 @@
   (let loop ([l l] [r '()])
     (if (pair? l) 
         (loop (cdr l) (cons (p (car l)) r)) 
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map2 p l1 l2)
   (let loop ([l1 l1] [l2 l2] [r '()])
     (if (and (pair? l1) (pair? l2))
         (loop (cdr l1) (cdr l2) (cons (p (car l1) (car l2)) r))
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map p l . l*)
   (cond [(null? l*) (%map1 p l)]
@@ -1124,7 +1129,7 @@
            (if (let lp ([l* l*]) 
                  (or (null? l*) (and (pair? (car l*)) (lp (cdr l*)))))
                (loop (%map1 cdr l*) (cons (apply p (%map1 car l*)) r))
-               (reverse! r)))]))
+               (reverse r)))]))
 
 (define-syntax map
   (syntax-rules ()
@@ -1161,17 +1166,24 @@
     [(_ . args) (%for-each . args)]
     [_ %for-each]))
 
+; [cco] R7RS 6.7 and 6.8 say of string-map and vector-map, in the same words
+; as of map, that if multiple returns occur from them the values returned by
+; earlier returns are not mutated.  So the filled buffer may not BE the result:
+; a continuation captured inside p re-enters the loop and writes over what the
+; first return already handed back.  substring and vector-append each copy in
+; one builtin, which is what makes the rule cheap to keep here; see
+; doc/internals/notes.md, note 20.
 (define (string-map p s . s*)
   (if (null? s*)
       (let* ([len (string-length s)] [res (make-string len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (substring res 0 len)]
            (string-set! res i (p (string-ref s i)))))
       (list->string (apply map p (map string->list (cons s s*))))))
 
 (define (vector-map p v . v*)
   (if (null? v*)
       (let* ([len (vector-length v)] [res (make-vector len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (vector-append res)]
           (vector-set! res i (p (vector-ref v i)))))
       (list->vector (apply map p (map vector->list (cons v v*))))))
 
@@ -1756,8 +1768,14 @@
           (and (>= scalar-value 65) (<= scalar-value 70))
           (and (>= scalar-value 97) (<= scalar-value 102)))))
 
+  ;; End of input ends a token, so it counts as a delimiter.  Without this,
+  ;; #\x as the last thing in a port handed the eof object to char=? below:
+  ;; reading #\x peeks at what follows to tell the character x from the start
+  ;; of a hex escape, and at end of input there is nothing to peek at.  The
+  ;; shadow reader in clib/scheme/read.sld already tests this first. [cco]
   (define (char-delimiter? c)
-    (or (char-whitespace? c)
+    (or (eof-object? c)
+        (char-whitespace? c)
         (char=? c #\)) (char=? c #\()
         (char=? c #\]) (char=? c #\[)
         (char=? c #\") (char=? c #\|)
@@ -2094,7 +2112,7 @@
 ; integrables:
 ;
 ; (file-exists? s)
-; (delete-file s)
+; (%delete-file s) +
 ; (rename-file sold snew) +
 ; (%argv-ref i) +
 ; (get-environment-variable s)
@@ -2135,7 +2153,7 @@
     (let ([arg (%argv-ref i)])
       (if arg 
           (loop (cons arg r) (fx+ i 1))
-          (reverse! r)))))
+          (reverse r)))))
 
 (define command-line (make-parameter (%command-line))) ; can be changed later in (main)
 
@@ -2172,7 +2190,14 @@
                        [key (if p (substring kvs 0 p) kvs)]
                        [val (if p (substring kvs (fx+ p 1) (string-length kvs)) "")])
                   (loop (cons (cons key val) r) (fx+ i 1)))
-                (begin (set! evl (reverse! r)) evl))))))))
+                (begin (set! evl (reverse r)) evl))))))))
+
+; [cco] R7RS 6.14: delete-file signals an error satisfying file-error? when
+; the file does not exist or cannot be deleted.  The builtin answers a boolean,
+; as %open-input-file and its relatives do, and the wrapper raises.
+(define (delete-file fn)
+  (or (%delete-file fn)
+      (file-error "cannot delete file" fn)))
 
 (define (emergency-exit . ?obj)
   (if (null? ?obj) (%exit) (%exit (car ?obj))))

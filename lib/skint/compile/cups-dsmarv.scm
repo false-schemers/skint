@@ -2893,8 +2893,8 @@
                         [(open-output-file) "openout"]
                         [(%open-input-file) "openin2"]
                         [(%open-output-file) "openout2"]
-                        [(%open-binary-input-file) "openin2"]
-                        [(%open-binary-output-file) "openout2"]
+                        [(%open-binary-input-file) "openinb"]
+                        [(%open-binary-output-file) "openoutb"]
                         [(open-input-string) "sinport"]
                         [(get-output-string) "getostr"]
                         [(open-input-bytevector) "binport"]
@@ -2979,7 +2979,7 @@
      [(eq? name 'jiffies-per-second)
       ;; scmrt jiffies are milliseconds (see ds-jps-unit)
       (ds-e (list 'const 'ac 4003))]
-     [(memq name '(file-exists? delete-file))
+     [(memq name '(file-exists? %delete-file))
       (ds-gen-value (car rands) scope)
       (ds-e (list 'set "$ac"
                   (list 'rep 'bool_obj
@@ -3912,7 +3912,7 @@
                       get-environment-variable
                       close-input-port close-output-port close-port
                       flush-output-port read-char peek-char read-line
-                      file-exists? delete-file %system
+                      file-exists? %delete-file %system
                       make-string number->string %string->list1
                       string->number)) 1]
         [(memq name '(cons set-box!)) 2]

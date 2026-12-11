@@ -204,6 +204,28 @@ after one. Case folding applies to the datum being read in that call and is not
 a property of the port, and it folds the ASCII letters only: under
 `#!fold-case` any other letter is read as written.
 
+Number syntax is where a compiled program is stricter than Skint. Skint accepts a
+radix point and an exponent in a radix other than 10, and a `p` binary exponent, as
+an extension: `#x1.8` reads as 1.5 there. Here they are not numbers. `string->number`
+answers `#f`, and `read` reports an invalid token rather than making a symbol, the
+token beginning with `#`. R7RS has no `<decimal R>` for any R but 10, so `#f` is the
+standard's answer and the extension is Skint's; a program that uses it does not carry
+between the two.
+
+#### Characters and strings
+
+`string-upcase`, `string-downcase` and `string-foldcase` apply the simple
+character mappings, one character in and one character out, so the result
+always has the length of the argument. R7RS specifies the full Unicode
+algorithms, under which it may not: the full uppercasing of a sharp s is `SS`
+and of the fi ligature is `FI`. `string-ci=?` and its relatives follow, being
+defined over `string-foldcase`. Skint behaves the same way, whether or not it
+was built with Unicode support, so the interpreter remains the oracle here.
+
+The one part of that section R7RS does not require is the final sigma: a
+`string-downcase` may map an upper-case sigma to the ordinary lower-case form
+in every position, which is what happens here.
+
 #### Errors
 
 A compiled program reports a non-recoverable error and exits with a non-zero

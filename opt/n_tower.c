@@ -447,7 +447,16 @@ static char *skip_decimal(const char *s, int radix, int *pflags)
     if (*e == '+' || *e == '-') ++e;
     t = skip_uinteger(e, radix);
     if (t > e) s = t;
-  } else if (radix < 25 && tolower(*s) == 'p') {
+  } else if ((radix == 2 || radix == 4 || radix == 8 || radix == 16)
+             && tolower(*s) == 'p') {
+    /* [cco] 'p' scales by a power of two, which po2b_atod (n.c) does for the
+     * power-of-two radices.  Radix 10 converts through C strtod, which knows
+     * 'p' only inside a hex literal, so it stopped at the marker and the
+     * exponent was DROPPED: "1p3" read as 1.0 rather than 8.0 or #f.  Doing
+     * it properly in radix 10 needs the full tower, and a floating-point
+     * syntax that depends on whether the tower is built in is the wrong
+     * trade, so 'p' after a decimal is an error -- which is what a towerless
+     * build has always answered. */
     flags = CNF_DOTEXP|CNF_NONR7;
     e = s + 1;
     if (*e == '+' || *e == '-') ++e;

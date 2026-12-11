@@ -129,6 +129,8 @@
 #define openout_slow_hreserved scmi_openout_slow_hreserved
 #define openin2_slow_hreserved scmi_openin2_slow_hreserved
 #define openout2_slow_hreserved scmi_openout2_slow_hreserved
+#define openinb_slow_hreserved scmi_openinb_slow_hreserved
+#define openoutb_slow_hreserved scmi_openoutb_slow_hreserved
 #define sinport_slow_hreserved scmi_sinport_slow_hreserved
 #define soutport_slow_hreserved scmi_soutport_slow_hreserved
 #define getostr_slow_hreserved scmi_getostr_slow_hreserved
@@ -154,6 +156,8 @@
 #define open_output_file scmrt_open_output_file
 #define try_open_input_file scmrt_try_open_input_file
 #define try_open_output_file scmrt_try_open_output_file
+#define try_open_binary_input_file scmrt_try_open_binary_input_file
+#define try_open_binary_output_file scmrt_try_open_binary_output_file
 #define make_input_string_port scmrt_make_input_string_port
 #define make_output_string_port scmrt_make_output_string_port
 #define get_output_string_payload scmrt_get_output_string_payload
@@ -209,6 +213,8 @@ void *open_input_file(obj_t o);
 void *open_output_file(obj_t o);
 void *try_open_input_file(obj_t o);
 void *try_open_output_file(obj_t o);
+void *try_open_binary_input_file(obj_t o);
+void *try_open_binary_output_file(obj_t o);
 void *arg_error(obj_t bad, const char *what);
 void *make_input_string_port(obj_t o);
 void *make_output_string_port(void);
@@ -1050,6 +1056,22 @@ void *openin2_slow_hreserved(void *r, void *hp, obj_t name)
 void *openout2_slow_hreserved(void *r, void *hp, obj_t name)
 {
   void *p = try_open_output_file(name);
+  if (!p) { ((obj_t *)r)[0] = SCM_FALSE; return hp; }
+  return hreserved_wrap(r, hp, p, port_type());
+}
+
+/* %open-binary-input-file / %open-binary-output-file: as the two above,
+   but the stream is opened in binary mode and the port says so. */
+void *openinb_slow_hreserved(void *r, void *hp, obj_t name)
+{
+  void *p = try_open_binary_input_file(name);
+  if (!p) { ((obj_t *)r)[0] = SCM_FALSE; return hp; }
+  return hreserved_wrap(r, hp, p, port_type());
+}
+
+void *openoutb_slow_hreserved(void *r, void *hp, obj_t name)
+{
+  void *p = try_open_binary_output_file(name);
   if (!p) { ((obj_t *)r)[0] = SCM_FALSE; return hp; }
   return hreserved_wrap(r, hp, p, port_type());
 }

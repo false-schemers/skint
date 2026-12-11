@@ -1122,13 +1122,13 @@
   (let loop ([l l] [r '()])
     (if (pair? l) 
         (loop (cdr l) (cons (p (car l)) r)) 
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map2 p l1 l2)
   (let loop ([l1 l1] [l2 l2] [r '()])
     (if (and (pair? l1) (pair? l2))
         (loop (cdr l1) (cdr l2) (cons (p (car l1) (car l2)) r))
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map p l . l*)
   (cond [(null? l*) (%map1 p l)]
@@ -1138,7 +1138,7 @@
            (if (let lp ([l* l*]) 
                  (or (null? l*) (and (pair? (car l*)) (lp (cdr l*)))))
                (loop (%map1 cdr l*) (cons (apply p (%map1 car l*)) r))
-               (reverse! r)))]))
+               (reverse r)))]))
 
 (define (%for-each1 p l)
   (let loop ([l l]) 
@@ -1161,17 +1161,22 @@
                  (or (null? l*) (and (pair? (car l*)) (lp (cdr l*)))))
                (begin (apply p (map car l*)) (loop (map cdr l*)))))]))
 
+; [cco] R7RS 6.7 and 6.8: if multiple returns occur from string-map or
+; vector-map, the values returned by earlier returns are not mutated.  So the
+; filled buffer may not BE the result.  Same as Skint's pre/s.scm; substring is
+; a builtin here, vector-append an ordinary definition above, so the vector
+; copy costs a pass where Skint's costs one runtime call.
 (define (string-map p s . s*)
   (if (null? s*)
       (let* ([len (string-length s)] [res (make-string len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (substring res 0 len)]
            (string-set! res i (p (string-ref s i)))))
       (list->string (apply map p (map string->list (cons s s*))))))
 
 (define (vector-map p v . v*)
   (if (null? v*)
       (let* ([len (vector-length v)] [res (make-vector len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (vector-append res)]
           (vector-set! res i (p (vector-ref v i)))))
       (list->vector (apply map p (map vector->list (cons v v*))))))
 
@@ -1574,8 +1579,10 @@
         (if (pair? args) (%builtin-read-line (car args)) (%builtin-read-line))))
     (define-syntax read-line %cover-read-line)
 
-    ;; byte io over the character ports: on bytevector ports and
-    ;; (for ASCII) on text ports a byte is a char below 256
+    ;; byte io over the character ports: a bytevector port stores code
+    ;; points, and a BINARY file port reads and writes raw bytes rather
+    ;; than their UTF-8, so a byte is a char below 256 on both.  On a
+    ;; textual file port these are only right for ASCII. [cco]
     (define (read-u8 . args)
       (let ([c (read-char (if (pair? args) (car args)
                               (current-input-port)))])

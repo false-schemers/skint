@@ -144,6 +144,8 @@
 #define open_output_file   scmrt_open_output_file
 #define try_open_input_file scmrt_try_open_input_file
 #define try_open_output_file scmrt_try_open_output_file
+#define try_open_binary_input_file scmrt_try_open_binary_input_file
+#define try_open_binary_output_file scmrt_try_open_binary_output_file
 #define make_input_string_port scmrt_make_input_string_port
 #define make_output_string_port scmrt_make_output_string_port
 #define get_output_string_payload scmrt_get_output_string_payload
@@ -2106,6 +2108,14 @@ typedef struct portpay_s {
      input-port-open?, and the object goes on being an input port. [cco] */
   int32_t okind;
   FILE *fp;
+  /* 1 when this file port was opened as a BINARY file port.  Skint marks
+     binary with a flag on the port type (SPT_BINARY in n.c's table) rather
+     than with a separate dispatch, and a flag here keeps every existing
+     PORT_FIN/PORT_FOUT path -- port_free included -- working unchanged.
+     Without it the representation did not record the mode, so binary-port?
+     had nothing truthful to answer and the stream stayed in TEXT mode: on
+     Windows that translates CRLF and stops at byte 26. [cco] */
+  int32_t bin;
   strpay_t *str;
   int32_t pos;
   int32_t cap;
@@ -2131,8 +2141,10 @@ static void port_free(void *vp)
 {
   portpay_t *p = (portpay_t *)vp;
   if (!p) return;
-  if (p->fp && p->kind == PORT_FIN) fclose(p->fp);
-  if (p->fp && p->kind == PORT_FOUT) fclose(p->fp);
+  /* as Skint's ffree (n.c): a collected port closes its stream, but never
+     one of the three the process did not open. [cco] */
+  if (p->fp && p->fp != stdin && p->fp != stdout && p->fp != stderr
+      && (p->kind == PORT_FIN || p->kind == PORT_FOUT)) fclose(p->fp);
   if (p->str && (p->kind == PORT_SIN || p->kind == PORT_SOUT
                  || p->kind == PORT_BIN
                  || p->kind == PORT_BOUT)) free(p->str);
@@ -2193,10 +2205,31 @@ static void pr_cp(prsink_t *sk, int32_t cp)
   else utf8_fputc(sk->fp, (uint32_t)cp);
 }
 
+/* [cco] one UTF-8 character of s starting at *pi, advancing *pi past it.
+   The same decoding utf8_decode does over a whole buffer, a character at a
+   time so that the printer needs no buffer of its own. */
+static int32_t utf8_at(const char *s, int32_t *pi)
+{
+  int32_t i = *pi, k = 1, j;
+  uint32_t c = (uint8_t)s[i];
+  if (c >= 0xf0)      { c &= 7;  k = 4; }
+  else if (c >= 0xe0) { c &= 15; k = 3; }
+  else if (c >= 0xc0) { c &= 31; k = 2; }
+  for (j = 1; j < k && s[i + j]; j++) c = (c << 6) | ((uint8_t)s[i + j] & 63);
+  *pi = i + j;
+  return (int32_t)c;
+}
+
 static void pr_str(prsink_t *sk, const char *s)
 {
   if (sk->sp) {
-    while (*s) spush_cp(sk->sp, (int32_t)(uint8_t)*s++);
+    /* [cco] a string port stores CODE POINTS and a symbol's name here is
+       UTF-8, so pushing bytes turned a non-ASCII name into one code point per
+       byte: (display (string->symbol "\\x3bb;")) to a string port gave 206 and
+       187 in place of 955.  To a FILE port the bytes were already right, which
+       is why only the string-port case showed it. */
+    int32_t i = 0;
+    while (s[i]) spush_cp(sk->sp, utf8_at(s, &i));
   } else {
     fputs(s, sk->fp);
   }
@@ -2206,11 +2239,13 @@ static void pr_str(prsink_t *sk, const char *s)
    Skint's cleansymname: every character must be one a symbol may
    contain, and the first must be one a symbol may START with, or else
    the name could read back as a number (1, +5, -.5) or as nothing at
-   all (the empty name, a lone dot).  One deliberate difference: a byte
-   above ASCII counts as a starting character here, because this
-   runtime's reader accepts a non-ASCII identifier -- Skint's does so
-   only when it is built for Unicode, and a build without it bars the
-   name instead. [cco] */
+   all (the empty name, a lone dot).  sym_class says what this runtime's
+   READER accepts, and it accepts a non-ASCII identifier, so a byte above
+   ASCII starts a symbol there.  The printer may not follow it: R7RS 6.13.3
+   says "Symbols that contain non-ASCII characters are escaped with vertical
+   lines", so sym_is_ascii below is tested beside sym_is_clean at the one
+   place the bars are decided.  Skint splits it the same way and for the same
+   reason -- its cleansymname answers for its reader too. [cco] */
 
 /* 1 = may start a symbol, 2 = may only continue one, 0 = neither */
 static int sym_class(unsigned char c)
@@ -2262,17 +2297,26 @@ static int sym_is_clean(const char *s)
   return (n >= 2 && s[0] == '.' && !sym_digit((unsigned char)s[1]));
 }
 
-/* the name between vertical bars, byte by byte like pr_str (the name is
-   UTF-8, and no byte of a multi-byte character can be | or a backslash) */
+/* R7RS 6.13.3: a name with a byte above ASCII is barred whatever
+   sym_is_clean says of it. */
+static int sym_is_ascii(const char *s)
+{
+  for (; *s; s++) if ((unsigned char)*s >= 128) return 0;
+  return 1;
+}
+
+/* the name between vertical bars, a character at a time: pr_cp puts a code
+   point into either sink correctly, and only | and a backslash are escaped --
+   R7RS 7.1.1 lets a <symbol element> be any other character, so the rest goes
+   through as it is. */
 static void pr_bars(prsink_t *sk, const char *s)
 {
-  char one[2];
-  one[1] = 0;
+  int32_t i = 0;
   pr_str(sk, "|");
-  for (; *s; s++) {
-    if (*s == '|' || *s == 92) pr_str(sk, "\\");
-    one[0] = *s;
-    pr_str(sk, one);
+  while (s[i]) {
+    int32_t cp = utf8_at(s, &i);
+    if (cp == '|' || cp == 92) pr_str(sk, "\\");
+    pr_cp(sk, cp);
   }
   pr_str(sk, "|");
 }
@@ -2356,7 +2400,9 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
     if (itag == 4) {                                   /* symbol */
       size_t idx = (size_t)(o >> 8);
       if (idx >= rt_syms_len) pr_str(sk, "#<symbol>");
-      else if (writep && !sym_is_clean(rt_syms[idx])) pr_bars(sk, rt_syms[idx]);
+      else if (writep && !(sym_is_clean(rt_syms[idx])
+                           && sym_is_ascii(rt_syms[idx])))
+        pr_bars(sk, rt_syms[idx]);
       else pr_str(sk, rt_syms[idx]);
       return;
     }
@@ -3375,6 +3421,40 @@ void *try_open_output_file(obj_t o)
   return (void *)p;
 }
 
+/* %open-binary-input-file / %open-binary-output-file.  The mode matters:
+   a stream opened without "b" is a TEXT stream, and on Windows that means
+   CRLF translation on the way in and out and byte 26 read as end of file,
+   so read-bytevector of 10 13 26 128 came back as 10 13.  Skint opens these
+   with "rb" and "wb" (i.c) and gives them their own port types; here the
+   bin flag carries what those types carry, and nothing else changes --
+   read-u8 and write-u8 already work on a file port, and read-char on a
+   binary port is an error. [cco] */
+void *try_open_binary_input_file(obj_t o)
+{
+  char *name = str_obj_bytes(o);
+  FILE *fp = os_fopen(name, "rb");
+  portpay_t *p;
+  free(name);
+  if (!fp) return NULL;
+  p = new_portpay(PORT_FIN);
+  p->fp = fp;
+  p->bin = 1;
+  return (void *)p;
+}
+
+void *try_open_binary_output_file(obj_t o)
+{
+  char *name = str_obj_bytes(o);
+  FILE *fp = os_fopen(name, "wb");
+  portpay_t *p;
+  free(name);
+  if (!fp) return NULL;
+  p = new_portpay(PORT_FOUT);
+  p->fp = fp;
+  p->bin = 1;
+  return (void *)p;
+}
+
 /* The port OWNS its characters.  Borrowing the string's payload, which is
    what this did, left the port pointing at memory the collector frees when
    the string dies: a port over a literal survived, because that payload is
@@ -3428,9 +3508,9 @@ void *make_output_bytevector_port(void)
 /* %port?: the flag bits the shadow (scheme base) expects, or -1 for a
    value that is not a port.  Bit 1 is input, bit 2 is output, bit 4 is
    binary; port? tests that the answer is a fixnum at all, and
-   textual-port? and binary-port? test bit 4.  A file port reports
-   textual because the representation does not record which mode it was
-   opened in, so there is nothing truthful to report.
+   textual-port? and binary-port? test bit 4.  A file port answers from the
+   bin flag the opening set, so a port from open-binary-input-file reports
+   binary and one from open-input-file reports textual.
 
    The kind read here is okind, the one the port was made with, because all
    three of those predicates ask what the port IS.  Reading the live kind
@@ -3446,10 +3526,10 @@ int32_t port_flags(obj_t o)
     return -1;
   p = port_of(o);
   switch (p->okind) {
-    case PORT_FIN:  return 1;
+    case PORT_FIN:  return p->bin ? (1 | 4) : 1;
     case PORT_SIN:  return 1;
     case PORT_BIN:  return 1 | 4;
-    case PORT_FOUT: return 2;
+    case PORT_FOUT: return p->bin ? (2 | 4) : 2;
     case PORT_SOUT: return 2;
     case PORT_BOUT: return 2 | 4;
     default:        return 0;
@@ -3599,6 +3679,21 @@ static int32_t port_getc(portpay_t *p)
     int32_t c;
     uint32_t cp;
     int n;
+    /* A BINARY file port answers raw bytes.  read-u8 in the shadow
+       (scheme base) is read-char plus char->integer, so without this a
+       byte over 0x7F came back decoded: the file held the UTF-8 of the
+       byte rather than the byte, and reading 0xCE 0xBB gave one char
+       0x3BB instead of two bytes.  read-char on a binary port is an
+       error in R7RS, so answering a byte here costs nothing. [cco] */
+    if (p->bin) {
+      if (p->ibufok == 0) p->ibufok = fp_is_regular(p->fp) ? 1 : 2;
+      if (p->ibufok == 2) {
+        int c0 = fgetc(p->fp);
+        return c0 == EOF ? -1 : (int32_t)c0;
+      }
+      if (p->inext >= p->ifill && !port_fill(p)) return -1;
+      return (int32_t)p->ibuf[p->inext++];
+    }
     if (p->ibufok == 0) {
       /* A terminal or a pipe must not be read ahead: fread waits for
          the whole block, so an interactive program would stall until
@@ -3879,7 +3974,13 @@ void port_write_char(obj_t o, int32_t cp)
     spush_cp(p, cp);
     return;
   }
-  if (p->kind == PORT_FOUT) { utf8_fputc(p->fp, (uint32_t)cp); return; }
+  if (p->kind == PORT_FOUT) {
+    /* write-u8 is write-char of that code point, so a binary port writes
+       the byte and a textual one its UTF-8. [cco] */
+    if (p->bin) { fputc((int)(cp & 0xFF), p->fp); return; }
+    utf8_fputc(p->fp, (uint32_t)cp);
+    return;
+  }
   fprintf(stderr, "scmrt: write to a non-output port\n");
   abort();
 }

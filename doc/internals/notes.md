@@ -421,3 +421,294 @@ The cost is one cout instruction per no-port call, which is what Skint already
 pays.  Nothing else defaults a port wrongly: write-u8, write-bytevector and the
 whole input side -- read-char, peek-char, read-line, read-string, read-u8, peek-u8,
 char-ready?, u8-ready? and read -- were all verified to honour the parameter.
+
+### [14] What make-promise returns for a promise
+
+R7RS 4.2.5 says of make-promise that if its argument is already a promise, that
+promise is returned.  Skint's definition always wrapped, so (make-promise p) was
+a fresh promise whose value was p: eq? said the two were different, and forcing
+the outer one handed back the inner promise rather than the value it stood for.
+The fix is the test the standard describes, and the whole of it is one branch.
+
+The part that needed thought is delay.  Skint derives it from the other two,
+(delay x) expanding to (delay-force (make-promise x)), so putting the test in
+make-promise would change delay too.  Forcing a promise whose thunk returns
+another promise does not stop there: force copies the inner promise's state
+into the outer box and goes round again, so an absorbed promise is forced
+rather than returned.  (delay (delay 2)) would then force to 2, and any
+expression under delay that happens to evaluate to a promise would lose a level.
+Chibi, Gauche and Foment all return the inner promise there, so delay now calls
+make-eager-promise, which is private, and only the exported procedure tests its
+argument.  Chibi draws the same line, its delay using an internal constructor
+rather than make-promise.
+
+make-lazy-promise was already private in exactly this way, so the two internal
+constructors now sit together and the exported name is the only one that
+interprets what it is given.  The change is in pre/s.scm, which s.c is generated
+from, and in the clib copy at lib/skint/compile/clib/scheme/lazy.sld; the two
+implementations of (scheme lazy) carried the same definition and so the same
+defect.
+
+### [15] A payload byte is unsigned
+
+The ascii block of n.h and n.c read a string or port byte with plain char,
+which is signed on every target skint is built for.  The places that did it:
+unextc and unextc_check, which the port read and peek paths go through;
+udecode and sdataget, which have no caller there; mapsdata, which string-upcase
+and its relatives map a ctype function over; sdatacmp_ci; and sdatahash.
+string_get had the cast already, which is why string-ref was right and
+read-char was not.
+
+The visible failure was a crash, and the amplification is worth knowing.
+read-char of a byte over 0x7F produced -61 for 0xC3, and char_obj masks its
+argument to 24 bits, so the character was 0xFFFFC3 -- 16777155.  Nothing
+checks that, and the next char predicate indexed the ctype table with it:
+#\x followed by any non-ASCII byte segfaulted in char-alphabetic?, from source
+or from a string port.  A negative value on its own would have stayed inside
+glibc's table, which defines indices -128 to -1 as mirrors of 128 to 255; it
+was the mask that turned a small negative number into a wild one.
+
+That mirroring also hid the second half.  tolower of -61 is -61 on MSVC and
+195 on glibc, so sdatacmp_ci ordered the high bytes before the ASCII ones on
+one toolchain and not the other: (string-ci<? "e-acute" "z") answered #t under
+MSVC while (string<? "e-acute" "z") answered #f, string<? going through memcmp
+and therefore being unsigned all along.  The C standard says a ctype function
+takes a value representable as unsigned char, or EOF, and nothing else; glibc
+accepting more than that is an extension, and building on it meant the defect
+was only reproducible on the toolchain the project actually ships with.
+
+sdatahash was wrong in the same way and harmless, equal strings still hashing
+equally.  It is cast too, so that no reader has to work out which of them
+mattered.  The unicode build is unaffected throughout: opt/n_unicode.c has its
+own definitions for all of these and decodes UTF-8 with explicit masks.
+
+### [16] Why map may not reverse its accumulator in place
+
+R7RS says of map, string-map and vector-map, in the same words each time, that
+if multiple returns occur from the procedure then the values returned by
+earlier returns are not mutated.  A continuation captured inside the mapped
+procedure and invoked after map has returned is such a multiple return.
+
+%map1, %map2 and %map built the result by consing onto an accumulator and
+finishing with reverse!.  The accumulator is fresh, so a single return is fine.
+A second return re-enters the loop at the element the continuation was captured
+at, where the accumulator still holds the pairs of the first pass -- and
+reverse! has already rewired them.  The earlier result is mutated, and the
+second pass then walks the rewired structure, so the answers come out tangled
+rather than merely stale: three returns of a three-element map produced
+((10 200 30) (30 20 10 200 30) (30 100 10 200 30)).
+
+The fix is reverse, and the cost is one more list's worth of pairs per call.
+The shape that would avoid it, building the result on the way back out of a
+non-tail recursion, allocates exactly the pairs of the result and allocates
+them afresh on each return, so it conforms -- but skint's non-tail recursion
+runs out between 50,000 and 100,000 frames, while map today handles a list of
+a million.  Trading a factor of twenty in the length map accepts for one list
+of pairs is not a trade worth making.  Chibi reaches the same conclusion from
+the other direction: its map has exactly this accumulator shape and spells the
+last step reverse.
+
+The same change was made in the clib copy in clib/scheme/base.sld, which left
+the reverse! defined there with no caller.  The reader's own reverse! calls,
+in both implementations, are not affected: they pass the list straight to
+list->string or string->symbol, and no user code runs inside the reader that
+could capture a continuation across them.
+
+What this does not fix is the single-sequence path of string-map and
+vector-map.  Those allocate the result first and fill it with string-set! or
+vector-set!, so a second return writes over the object the first return already
+handed back; the test sees the same string three times.  Their multi-sequence
+paths go through map and are now correct, which is why vector-map over two
+vectors passes while vector-map over one does not.
+
+### [17] delete-file has to signal
+
+R7RS 6.14 says delete-file deletes the named file if it exists and can be
+deleted, and that if it does not exist or cannot be deleted, an error that
+satisfies file-error? is signaled.  The builtin answered a boolean and nothing
+looked at it.
+
+The shape to copy was already in the file: %open-input-file and its three
+relatives are hidden builtins that answer #f, and open-input-file and its
+relatives are ordinary definitions in pre/s.scm that raise through file-error.
+So the F1 instruction is renamed %delete-file in i.h and delete-file becomes
+such a definition.  A hidden builtin needs no entry in pre/t.scm -- it belongs
+to no library and is reached only through (skint hidden) -- so t.c does not
+move.  rename-file is left alone: it is not in R7RS, and a boolean is the right
+answer for it.
+
+Renaming an integrable costs TWO bootstrap generations rather than one.  The
+first regeneration is done by a binary that does not yet know %delete-file, so
+the call comes out as a global reference; the rebuilt binary knows it and emits
+the F1 opcode inline.  Generation two is the fixpoint.  A check that stops at
+the first generation reports a spurious failure here.
+
+The compiled side needs the same name in four more places: the clib's
+(scheme file) imports %delete-file from (skint hidden) and carries the same
+wrapper, and the primitive tables in cups-base.scm and cups-dsmarv.scm key on
+the integrable's name, so each of them spells %delete-file now.
+
+What the change made visible, on Windows only, is that a dropped port holds its
+OS handle.  Windows refuses to delete a file another handle has open, so a
+delete that used to return #f now raises.  Escaping out of with-input-from-file
+or call-with-port by invoking a continuation leaves the port open in both
+implementations -- R7RS has call-with-port close the port when the procedure
+returns, and says nothing about an escape -- but skint then closes it when the
+collector reaches it, and a probe shows exactly that: the delete raises before
+(%gc) and succeeds after.  The compiled runtime does not close a collected
+port, so the handle is held for the life of the program, and the conformance
+parcel's own teardown aborts there.  That is a runtime defect of its own, not
+part of this one, and nothing outside Windows will show it.
+
+### [18] A binary file port in a compiled program
+
+%open-binary-input-file and %open-binary-output-file both compiled to openin2
+and openout2, the ordinary text-file openers, so a compiled program had no
+binary file ports at all.  Three things followed from that, and only the first
+was documented.
+
+binary-port? answered #f and textual-port? answered #t, because port_flags
+reads the port's kind and the kind did not record the mode.  The comment there
+said as much: there was nothing truthful to report.
+
+The stream was a TEXT stream.  On Windows that means CRLF translation in both
+directions and byte 26 read as end of file, which is why read-bytevector of
+10 13 26 128 came back as 10 13.  Skint opens these with "rb" and "wb" (i.c).
+
+And read-u8 is read-char plus char->integer in the shadow (scheme base), so a
+byte went through the UTF-8 coder: write-u8 of 206 put two bytes in the file,
+and reading a file holding 0xCE 0xBB gave one character 0x3BB rather than two
+bytes.  The round trip looked right -- the test for byte 255 passed -- because
+both directions were wrong in the same way.  What was on disk was not what the
+program wrote.
+
+The fix is a bin flag on portpay_t rather than two new port kinds.  Skint marks
+binary the same way, with SPT_BINARY in the port-type table rather than with a
+separate dispatch, and a flag keeps every path that tests PORT_FIN or PORT_FOUT
+working untouched -- port_free among them, which closes exactly those two kinds,
+so a new kind would have leaked the handle of every binary port.  port_getc and
+port_write_char answer raw bytes when the flag is set, which costs one test on
+a path that already branches on the kind.  read-char and write-char on a binary
+port are an error in R7RS, so there is no contract to break by making them
+byte-faithful.
+
+Adding a runtime entry point touches five files, and leaving any one out fails
+late: the function and its name in scmrt.c's rename block, its declaration in
+scmrt.h -- which is the module interface wcpl reads, and the one a C-only build
+does not need, so the cl target linked and the wasm target did not -- the
+slow-path wrapper and ITS rename in scmi.c, the two declarations in the .mvh
+files, the MARV macro pair in scmi.mvh, and the name the back end emits in
+cups-dsmarv.scm.
+
+### [19] Where 'p' belongs, and where the case tables live
+
+Two syntaxes for a flonum outside radix 10 are accepted here and neither is in
+R7RS, which has no <decimal R> for any R but 10 (7.1.1) and therefore asks for
+#f: a radix point with an exponent after 'e', whose digits are read in the
+radix in force, and an exponent after 'p', whose digits are decimal and which
+scales by a power of two.  po2b_atod in n.c implements both, for radix 2, 4, 8
+and 16; strtognum then passes only 2, 8, 10 and 16, so radix 4 is reachable at
+the conversion layer and refused above it.
+
+skip_decimal in opt/n_tower.c accepted 'p' for any radix under 25, radix 10
+included, while radix 10 converts through C strtod, which knows 'p' only inside
+a hex literal.  So strtod stopped at the marker, nothing checked that the token
+was consumed, and the exponent was DROPPED: "1p3" read as 1.0 rather than 8.0
+or #f.  A towerless build has always answered #f, because its strtonum4 (n.c)
+requires the whole string when endp is NULL and the tower's does not.  The
+towerless answer is the intended one: doing 'p' properly in radix 10 needs the
+full tower, and a floating-point syntax that depends on whether the tower is
+built in is the wrong trade.  So the scanner now takes 'p' for the power-of-two
+radices only, and the two builds agree.  Nothing prints a decimal 'p': dntostr
+emits it only from the case 2/4/8/16 branch, where mode 'a' is the hex variant
+of 'e'.
+
+The compiled library carries Skint's case tables, not its own: uprops, utolc,
+utouc and ufold in srt/scmrt.c are word-for-word the arrays in
+opt/n_unicode.c, and ucase_to and uprop are the same binary search over them.
+The only differences are out of reach -- above U+10FFFF Skint answers -1 and
+the runtime answers the character -- and utotc is left out because nothing in
+the compiled library set reaches titlecase.  A digest of char-upcase,
+char-downcase, char-foldcase, char-alphabetic?, char-numeric?,
+char-whitespace?, char-upper-case?, char-lower-case? and digit-value over
+every code point, surrogates aside, is identical in the interpreter and in a
+compiled program.  That digest is the cheap way to check it again: nine
+fixnum-sized numbers from one pass, in place of a million lines to diff.
+
+Both makefiles now list the opt/ sources among the object dependencies.  They
+are #included by i.c and n.c rather than compiled on their own, so an edit to
+one of them left every object stale, and an incremental build silently kept
+the old behaviour -- which cost two false readings of the change above, once
+under make and once under nmake.
+
+### [20] The filled buffer may not be the result
+
+string-map and vector-map each carry the sentence map carries, in the same
+words: if multiple returns occur from them, the values returned by earlier
+returns are not mutated.  The obvious implementation breaks it.  Allocate the
+result, fill it with vector-set!, return it -- and a continuation captured
+inside proc, invoked after the call has returned, re-enters the loop and writes
+over the very object the first return handed back.  Three returns of a
+three-element vector-map gave the same vector three times.
+
+The three implementations to hand all avoid it, and none of them by accident:
+chibi's vector-map walks the vector backwards consing a list and ends in
+list->vector; gauche's goes through vector-tabulate, which conses a list and
+ends in reverse-list->vector; foment's is a non-tail recursion building a list,
+also ending in list->vector.  Each pays a list to get a result that cannot be
+written again.  gauche keeps the in-place loop under the name vector-map!,
+which is what that shape is for.
+
+Here the buffer is kept and COPIED at the return instead, which is cheaper than
+any of those because the copy is one instruction: substring for the string and
+vector-append of one vector for the vector, both of which allocate and copy in
+C.  Measured on a 1000-element vector, 3000 calls, paired in one run and twice
+over: the old wrong loop 58 and 52 ms, vector-append 61 and 57, vector-copy 114
+and 105, going through map 130 and 127.  So the rule costs about a tenth here
+where the usual answer costs a factor of two.  vector-copy is slow for this
+because it reaches subvector-copy!, an interpreted do loop; vector-append is a
+single vapp instruction (i.c), which allocates the whole result and objcpys
+into it, for one argument as for any other.
+
+What the copy must not be is a flag that copies only after the first escape:
+the re-entered pass writes into the buffer BEFORE it reaches the return, so by
+then the damage is done.  The copy has to happen on the way out, every time.
+
+The multi-sequence paths needed nothing: they already go through map, which
+note 16 fixed.  That is why vector-map over two vectors was right while
+vector-map over one was not.  The clib copy in clib/scheme/base.sld takes the
+same two expressions, where substring is a builtin and vector-append an
+ordinary definition, so the vector copy costs a pass there.
+
+### [21] A non-ASCII symbol is written between bars
+
+R7RS 6.13.3 of write: "Symbols that contain non-ASCII characters are escaped
+with vertical lines."  Of display, in the next entry: "Symbols are not
+escaped."  Both are flat statements about what the procedures do, so there is
+nothing here for an implementation to choose.
+
+Skint printed such a name bare, and the reason is worth knowing because it says
+where the fix may NOT go.  cleansymname decides whether a name needs bars, and
+in a unicode build it reaches isnumsym, which consults uprop and calls a letter
+of any script an identifier character -- the reader's extension, deliberately
+so, and an ascii build has nothing of the sort because inisub_map is 0 from
+0x80 up.  But cleansymname has a second caller: the reader itself, at the
+in_numsym site, where a name it calls unclean is handed to strtonum4 instead.
+Putting the rule there would have made a bare non-ASCII identifier an error on
+input.  So asciisymname sits beside cleansymname at the one place the bars are
+decided, and the reader goes on accepting what it accepted.
+
+The compiled library needed the same split, and sym_class there carries the
+same `c >= 128` for the same reason.  It also had a second defect underneath,
+which only the string-port case showed: pr_str pushed the name's BYTES into a
+string port, which stores code points, so a displayed non-ASCII symbol came out
+as one code point per byte -- 206 and 187 in place of 955.  To a file port the
+bytes were already right, fputs doing no interpretation, which is why writing
+to stdout looked correct throughout.  pr_str and pr_bars now decode, through
+one utf8_at that answers a character at a time so the printer needs no buffer
+of its own, and pr_bars hands whole code points to pr_cp, which already serves
+both sinks.
+
+What goes between the bars is the character itself: R7RS 7.1.1 makes a
+<symbol element> any character other than a vertical line or a backslash, so
+only those two are escaped, plus the control characters skint already spelled.

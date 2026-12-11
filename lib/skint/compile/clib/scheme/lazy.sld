@@ -25,9 +25,14 @@
   (begin
 (define promise? box?)
 
-(define (make-promise o) (box (cons #t o)))
+; [cco] R7RS 4.2.5: make-promise returns its argument when that argument is
+; already a promise, so the exported procedure tests before it wraps, and
+; delay uses the private constructor.  See doc/internals/notes.md, note 14.
+(define (make-eager-promise o) (box (cons #t o)))
 
 (define (make-lazy-promise o) (box (cons #f o)))
+
+(define (make-promise o) (if (box? o) o (make-eager-promise o)))
 
 (define (force p)
   (let ([pc (unbox p)])
@@ -44,6 +49,6 @@
   (syntax-rules () [(_ x) (make-lazy-promise (lambda () x))]))
 
 (define-syntax delay
-  (syntax-rules () [(_ x) (delay-force (make-promise x))]))
+  (syntax-rules () [(_ x) (delay-force (make-eager-promise x))]))
 
 ))

@@ -227,6 +227,10 @@
                                 (param $name i64) (result ptr))
   (func $openout2_slow_hreserved (param $r ptr) (param $hp ptr)
                                  (param $name i64) (result ptr))
+  (func $openinb_slow_hreserved (param $r ptr) (param $hp ptr)
+                                (param $name i64) (result ptr))
+  (func $openoutb_slow_hreserved (param $r ptr) (param $hp ptr)
+                                 (param $name i64) (result ptr))
   (func $sinport_slow_hreserved (param $r ptr) (param $hp ptr)
                                 (param $s i64) (result ptr))
   (func $soutport_slow_hreserved (param $r ptr) (param $hp ptr)
@@ -2618,6 +2622,34 @@
   (effect () -> ())
   (seq
     ($scmi:openout2_to (ref.data $scmi:ac_scratch))
+    (local.set $ac (i64.load offset 0 (ref.data $scmi:ac_scratch)))))
+
+  ;; %open-binary-input-file / %open-binary-output-file: the same, with
+  ;; the stream opened in binary mode
+    (macro $openinb_to ($dst)
+  (effect () -> ())
+  (seq
+    (local.set $hp (call $scmi:openinb_slow_hreserved
+                         $dst (local.get $hp) (local.get $ac)))
+))
+
+  (macro $openinb ()
+  (effect () -> ())
+  (seq
+    ($scmi:openinb_to (ref.data $scmi:ac_scratch))
+    (local.set $ac (i64.load offset 0 (ref.data $scmi:ac_scratch)))))
+
+    (macro $openoutb_to ($dst)
+  (effect () -> ())
+  (seq
+    (local.set $hp (call $scmi:openoutb_slow_hreserved
+                         $dst (local.get $hp) (local.get $ac)))
+))
+
+  (macro $openoutb ()
+  (effect () -> ())
+  (seq
+    ($scmi:openoutb_to (ref.data $scmi:ac_scratch))
     (local.set $ac (i64.load offset 0 (ref.data $scmi:ac_scratch)))))
 
   ;; open-input-string: $ac is the string

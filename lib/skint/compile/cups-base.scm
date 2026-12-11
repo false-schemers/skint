@@ -355,7 +355,7 @@
   (read-u8 ? !) (peek-u8 ? !) (u8-ready? ? !) (eof-object?)
   (eof-object) (write-char ? !) (write-u8 ? !) (display ? !)
   (write ? !) (newline ? !) (write-shared ? !)
-  (write-simple ? !) (file-exists? ?) (delete-file ? !)
+  (write-simple ? !) (file-exists? ?) (%delete-file ? !)
   (rename-file ? !) (get-environment-variable * ?)
   (current-jiffy * !) (jiffies-per-second *)
   (current-second *) (directory-separator) (immediate-hash)

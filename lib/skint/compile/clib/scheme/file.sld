@@ -24,15 +24,15 @@
             parameterize _ ...)
           (only (skint hidden)
             %open-input-file %open-output-file
-            %open-binary-input-file %open-binary-output-file)
+            %open-binary-input-file %open-binary-output-file
+            %delete-file)
           (rename (only (skint) apply) (apply %builtin-apply))
-          (rename (only (skint) file-exists? delete-file)
-            (file-exists? %builtin-file-exists?)
-            (delete-file %builtin-delete-file)))
+          (rename (only (skint) file-exists?)
+            (file-exists? %builtin-file-exists?)))
 
   (export
     (rename %cover-file-exists? file-exists?)
-    (rename %cover-delete-file delete-file)
+    delete-file
     open-input-file
     open-output-file
     open-binary-input-file
@@ -70,6 +70,10 @@
   (or (%open-binary-output-file fn)
       (file-error "cannot open binary output file" fn)))
 
+(define (delete-file fn)
+  (or (%delete-file fn)
+      (file-error "cannot delete file" fn)))
+
 (define (call-with-input-file fname proc)
   (call-with-port (open-input-file fname) proc))
 
@@ -88,10 +92,4 @@
         [_ %residual-file-exists?]))
     (define %residual-file-exists? (lambda (a0) (%builtin-file-exists? a0)))
     (define-syntax file-exists? %cover-file-exists?)
-    (define-syntax %cover-delete-file
-      (syntax-rules ()
-        [(_ . args) (%builtin-delete-file . args)]
-        [_ %residual-delete-file]))
-    (define %residual-delete-file (lambda (a0) (%builtin-delete-file a0)))
-    (define-syntax delete-file %cover-delete-file)
 ))
