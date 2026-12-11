@@ -445,7 +445,17 @@ static cxtype_t cxt_bytevector = { "bytevector", free };
 
 cxtype_t *BYTEVECTOR_NTAG = &cxt_bytevector;
 
-#define mallocbvdata(n) cxm_cknull(calloc(2*sizeof(int)+(n), 1), "malloc(bytevector)")
+/* One byte more than the data.  The branch-free decoder reads the byte
+ * after the character it has just decoded: its masks are zero outside the
+ * sequence but the reads are not conditional, so anything that decodes a
+ * bytevector in place touches one byte past the last.  String payloads
+ * have carried a terminator for this reason all along (newsdatan writes
+ * str[bc] = 0); bytevectors did not, so utf8->string of one read off the
+ * end of the block -- caught as a 1-byte heap-buffer-overflow 0 bytes
+ * after the region, and seen on macOS as a segfault in about one run in
+ * three, when that byte fell on a page boundary.  calloc zeroes the
+ * sentinel and nothing ever writes there. [cco] */
+#define mallocbvdata(n) cxm_cknull(calloc(2*sizeof(int)+(n)+1, 1), "malloc(bytevector)")
 
 #ifndef NDEBUG
 unsigned char* bytevector_refp(obj o, int i) {

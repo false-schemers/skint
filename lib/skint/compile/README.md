@@ -195,10 +195,14 @@ is reached.
 #### Reading
 
 `(scheme read)` is a real reader, with these differences. Only `#u8(...)`
-constructs a typed vector; the other typed-vector syntaxes and the `#e` and
-`#i` exactness prefixes are an error, there being no object to construct.
-Rational and complex literals read back as symbols. Case folding applies to the
-datum being read in that call and is not a property of the port.
+constructs a typed vector; the other typed-vector syntaxes are an error, there
+being no object to construct. Rational and complex literals read back as
+symbols. An exactness prefix is read, and `#e` applied to a value that is not
+an integer yields the inexact value, there being no exact rational to return.
+An exactness prefix may come before a radix prefix, as in `#e#x10`, but not
+after one. Case folding applies to the datum being read in that call and is not
+a property of the port, and it folds the ASCII letters only: under
+`#!fold-case` any other letter is read as written.
 
 #### Errors
 

@@ -330,3 +330,94 @@ A word that does is either foreign or left over from an earlier cycle in a block
 now dead, and the dump distinguishes the two by showing where it sits. The cost is a
 second pass over the space at every collection, which is why they are a separate build
 and not part of the collector.
+
+### [11] The one fixnum that cannot be negated
+
+Fixnums are 30 bits wide, so their range is asymmetric: FIXNUM_MIN is -536870912
+and FIXNUM_MAX is 536870911, and -FIXNUM_MIN is therefore not a fixnum.  Every
+operation that can produce it has to say what it does instead, and there are three
+different answers in the tree.
+
+The fixnum-specific instructions -- ineg, iabs, igcd and the rest, which is what
+(skint fx) and the fx integrables compile to -- wrap.  That is their contract: the
+operands and the result must be fixnums, and what happens when they are not is
+unspecified.  The ASSERT calls in their n.c bodies record the contract rather than
+check it, because ASSERT expands to nothing (n.h:227).
+
+The generic instructions have to answer with a number.  In a tower build they leave
+the fast path and go through tower_unary or tower_binary to the fatnum covers, which
+return a bignum; that is what add already did by computing in int64_t and testing
+the result against the fixnum range.  In a towerless build there is no bignum, and
+the convention add established is a flonum: (+ 536870911 1) is 536870912.0, not a
+wrapped fixnum.
+
+Four generic instructions had neither test and wrapped: neg, abs, gcd and the
+tower's magn.  The towerless magn needs no fix of its own because it is goi(abs).
+The cases that reach the boundary are narrow -- gcd only overflows when the answer
+is exactly -FIXNUM_MIN, which needs one operand to be FIXNUM_MIN and the other to
+be zero or itself -- so the guard routes any FIXNUM_MIN operand off the fast path
+rather than testing the result.  lcm has no instruction of its own and was wrong
+only through abs and gcd.
+
+### [12] One argument is not the identity function
+
+The integrables of class 'p' -- +, *, gcd, bitwise-and/ior/xor and the fx and fl
+versions of them -- take any number of arguments, and both the compiler and the
+runtime used to turn a one-argument call into the argument itself.  The compiler
+did it by applying the operation (length args) - 1 times, which is zero times for
+one argument; the runtime's fold did it by seeding its accumulator with the first
+argument and walking the rest.
+
+For + and * that gives the right value, which is why it stood for so long, but it
+is wrong twice.  (gcd -4) must be 4, because a gcd is never negative, and (+ "a")
+must be an error, because nothing had looked at the argument at all.  The same held
+for (bitwise-and "x") and for (bitwise-ior 1.5), which needs an exact integer.
+
+Every operation in the class has an identity element, and the table already carries
+it as the second field of enc -- '0 for + and gcd, '1 for *, '(i-1) for the ands,
+'(j+inf.0) for flmin -- because the zero-argument call needs it.  So one argument is
+now folded against that element.  (gcd x) becomes gcd(x, 0), which is the absolute
+value; (+ x) becomes x + 0, which type-checks x and leaves its value alone.  The
+identity is what makes this safe for every member at once rather than needing a rule
+per operation.
+
+Two places had to change, which is why a one-argument call was wrong whether it was
+inlined, applied, or reached through a variable: the #\p clause of the codegen in
+pre/t.scm, and the 'p' lcode that rds_intgtab builds in i.c.  The lcode is hand-
+written VM code, and the edit keeps the same two pushes before the box, so the frame
+is unchanged; what moved is only which values they are.  Changing pre/t.scm means
+regenerating t.c, and the generation reaches a fixpoint in one step.
+
+min and max are class 'x' and were right already: one argument is the answer for
+them.  - and / are class 'm', which has its own one-argument form, negation and
+reciprocal.  lcm is not an integrable at all.
+
+### [13] Where the default output port comes from
+
+R7RS lets display, write, write-simple, write-shared, write-char and newline be
+called without a port, in which case they write to the current output port.  In a
+compiled program they wrote to stdout instead, so a parameterized
+current-output-port was ignored and with-output-to-file put its text on the
+terminal.  write-string was right, which is what made the shape of the defect
+visible: it is an ordinary definition in clib/scheme/base.sld whose no-port case
+passes (current-output-port) by hand, while the six wrong ones are cover macros
+that forward whatever arguments they were given straight to the builtin.  A
+builtin called with one argument reaches the runtime's stdout-only writer.
+
+The runtime does hold a current output port -- %current-output-port and
+%set-current-output-port! in (skint hidden) -- and clib's current-output-port is a
+cover over that pair, which is how parameterize moves it.  So the cell was there
+all along and the no-port call simply never consulted it.
+
+Skint answers this one layer down.  Its i.h gives each of these instructions a
+second enc field of "Po", which is the cout instruction, and the codegen emits that
+as the default operand: a one-argument display compiles to a two-argument one whose
+port is the current output port.  The interpreter therefore has no such bug.  For a
+compiled program the cover macro is that same call-site layer, so the fix is the
+same fix in the same place: the one-argument clause of each cover, and the no-port
+branch of each residual lambda, now pass (%current-output-port).
+
+The cost is one cout instruction per no-port call, which is what Skint already
+pays.  Nothing else defaults a port wrongly: write-u8, write-bytevector and the
+whole input side -- read-char, peek-char, read-line, read-string, read-u8, peek-u8,
+char-ready?, u8-ready? and read -- were all verified to honour the parameter.

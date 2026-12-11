@@ -1672,16 +1672,27 @@
                (unless (null? (cdr args)) (write-char #\, port)))
              (write-string igc0 port)]
             [(#\p) ; (length args) >= 0
-             (if (null? args)
-                 (let ([igc1 (integrable-code ig 1)])
-                   (write-string igc1 port))
-                 (let ([opc (fx- (length args) 1)])
-                   (do ([args (reverse args) (cdr args)] [l l (cons #f l)]) 
-                     [(null? args)]
-                     (codegen (car args) l f s g #f port)
-                     (unless (null? (cdr args)) (write-char #\, port)))
-                   (do ([i 0 (fx+ i 1)]) [(fx>=? i opc)]
-                     (write-string igc0 port))))]
+             ;; No arguments gives the identity element, and one argument gives
+             ;; that element folded with the argument: (gcd x) is the absolute
+             ;; value of x, and (+ x) has to reject a non-number.  Emitting the
+             ;; lone argument by itself, which is what applying the operation
+             ;; (length args) - 1 times does, got both of those wrong. [cco]
+             (cond
+               [(null? args)
+                (write-string (integrable-code ig 1) port)]
+               [(null? (cdr args))
+                (write-string (integrable-code ig 1) port)
+                (write-char #\, port)
+                (codegen (car args) (cons #f l) f s g #f port)
+                (write-string igc0 port)]
+               [else
+                (let ([opc (fx- (length args) 1)])
+                  (do ([args (reverse args) (cdr args)] [l l (cons #f l)])
+                    [(null? args)]
+                    (codegen (car args) l f s g #f port)
+                    (unless (null? (cdr args)) (write-char #\, port)))
+                  (do ([i 0 (fx+ i 1)]) [(fx>=? i opc)]
+                    (write-string igc0 port)))])]
             [(#\m) ; (length args) >= 1
              (if (null? (cdr args))
                  (let ([igc1 (integrable-code ig 1)])

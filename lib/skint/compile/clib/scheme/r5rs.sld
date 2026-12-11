@@ -138,6 +138,7 @@
             complex?
             close-output-port
             close-input-port
+            char?
             char>?
             char>=?
             char=?
@@ -369,6 +370,7 @@
     complex?
     close-output-port
     close-input-port
+    char?
     char>?
     char>=?
     char=?

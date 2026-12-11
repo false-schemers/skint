@@ -18,6 +18,10 @@
 
 (define-library (scheme write)
   (import (only (skint) define lambda define-syntax syntax-rules if _ ...)
+          ;; the current output port a no-port call defaults to: a Skint
+          ;; instruction (cout) that (skint) does not export.  See notes.md
+          ;; [13] for why the default belongs here. [cco]
+          (only (skint hidden) %current-output-port)
           (rename (only (skint) apply) (apply %builtin-apply))
           (only (scheme base) pair? car)
           (rename (only (skint) write-simple write-shared write display)
@@ -35,34 +39,38 @@
   (begin
     (define-syntax %cover-write-simple
       (syntax-rules ()
+        [(_ a0) (%builtin-write-simple a0 (%current-output-port))]
         [(_ . args) (%builtin-write-simple . args)]
         [_ %residual-write-simple]))
     (define %residual-write-simple
       (lambda (a0 . args)
-        (if (pair? args) (%builtin-write-simple a0 (car args)) (%builtin-write-simple a0))))
+        (if (pair? args) (%builtin-write-simple a0 (car args)) (%builtin-write-simple a0 (%current-output-port)))))
     (define-syntax write-simple %cover-write-simple)
     (define-syntax %cover-write-shared
       (syntax-rules ()
+        [(_ a0) (%builtin-write-shared a0 (%current-output-port))]
         [(_ . args) (%builtin-write-shared . args)]
         [_ %residual-write-shared]))
     (define %residual-write-shared
       (lambda (a0 . args)
-        (if (pair? args) (%builtin-write-shared a0 (car args)) (%builtin-write-shared a0))))
+        (if (pair? args) (%builtin-write-shared a0 (car args)) (%builtin-write-shared a0 (%current-output-port)))))
     (define-syntax write-shared %cover-write-shared)
     (define-syntax %cover-write
       (syntax-rules ()
+        [(_ a0) (%builtin-write a0 (%current-output-port))]
         [(_ . args) (%builtin-write . args)]
         [_ %residual-write]))
     (define %residual-write
       (lambda (a0 . args)
-        (if (pair? args) (%builtin-write a0 (car args)) (%builtin-write a0))))
+        (if (pair? args) (%builtin-write a0 (car args)) (%builtin-write a0 (%current-output-port)))))
     (define-syntax write %cover-write)
     (define-syntax %cover-display
       (syntax-rules ()
+        [(_ a0) (%builtin-display a0 (%current-output-port))]
         [(_ . args) (%builtin-display . args)]
         [_ %residual-display]))
     (define %residual-display
       (lambda (a0 . args)
-        (if (pair? args) (%builtin-display a0 (car args)) (%builtin-display a0))))
+        (if (pair? args) (%builtin-display a0 (car args)) (%builtin-display a0 (%current-output-port)))))
     (define-syntax display %cover-display)
 ))

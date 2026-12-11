@@ -46,7 +46,7 @@
           (only (skint) fixnum? flonum? fx+ fx<=?)
           (only (scheme base)
             let let* letrec begin cond case else when unless and or quote set!
-            define-record-type apply raise error-object
+            define-record-type apply raise %error-object
             car cdr cons list pair? null? not eq? eqv? memv assoc
             set-car! set-cdr! vector-length vector-ref vector-set!
             list->vector list->string string-length string-ref
@@ -64,7 +64,7 @@
   (begin
 
     ;; -- read errors: raise a base error object (see header note).
-    (define (read-error p msg . args) (raise (error-object 'read msg args)))
+    (define (read-error p msg . args) (raise (%error-object 'read msg args)))
     (define-syntax r-error
       (syntax-rules () [(_ p msg a ...) (read-error p msg a ...)]))
 
@@ -276,11 +276,13 @@
         (define (sub-read-exactness-marker ec)
           (let ([t (get-token (read-char p))])
             (unless (string? t) (r-error p "random token after number prefix --" t))
-            (let* ([radix (case ec [(#\b) 2] [(#\o) 8] [(#\d) 10] [(#\x) 16] [else #f])]
+            (let* ([radix (case ec
+                            [(#\b #\B) 2] [(#\o #\O) 8]
+                            [(#\d #\D) 10] [(#\x #\X) 16] [else #f])]
                    [n (string->number t radix)])
               (cond [(not n) (r-error p "invalid number syntax" t)]
-                    [(char=? ec #\e) (if (flonum? n) (exact n) n)]
-                    [(char=? ec #\i) (if (fixnum? n) (inexact n) n)]
+                    [(memv ec '(#\e #\E)) (if (flonum? n) (exact n) n)]
+                    [(memv ec '(#\i #\I)) (if (fixnum? n) (inexact n) n)]
                     [else n]))))
 
         (define (sub-read-datum-label)
@@ -330,8 +332,14 @@
                        (begin (read-char p) (list 'unsyntax-splicing (sub-read-carefully)))
                        (list 'unsyntax (sub-read-carefully)))]
                   [(char=? c #\&) (read-char p) (box (sub-read-carefully))]
-                  [(or (char=? c #\e) (char=? c #\i) (char=? c #\b)
-                       (char=? c #\o) (char=? c #\d) (char=? c #\x))
+                  ;; Case is not significant in a number prefix (R7RS 7.1.1,
+                  ;; "#x1A and #X1a are equivalent"), and an upper-case one
+                  ;; used to fall through to the symbol branch and be
+                  ;; rejected as unknown # syntax.  The marker below accepts
+                  ;; either case too, so nothing needs folding here -- and
+                  ;; char-downcase is not among this library's imports. [cco]
+                  [(memv c '(#\e #\i #\b #\o #\d #\x
+                             #\E #\I #\B #\O #\D #\X))
                    (read-char p) (sub-read-exactness-marker c)]
                   [(char-numeric? c) (sub-read-datum-label)]
                   [else

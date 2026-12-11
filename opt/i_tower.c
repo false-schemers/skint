@@ -581,7 +581,10 @@ define_instruction(max) {
 
 define_instruction(neg) {
   if (likely(is_fixnum(ac))) {
-    ac = fixnum_obj(-get_fixnum(ac));
+    long lx = get_fixnum(ac);
+    /* -FIXNUM_MIN is not a fixnum: notes.md [11] */
+    if (likely(lx != FIXNUM_MIN)) ac = fixnum_obj(-lx);
+    else { spush(ac); ac = (obj)&fnneg; goih(tower_unary); }
   } else if (likely(is_flonum(ac))) {
     ac = hp_flonum_obj(-get_flonum(ac));
   } else { spush(ac); ac = (obj)&fnneg; goih(tower_unary); }
@@ -590,7 +593,9 @@ define_instruction(neg) {
 
 define_instruction(abs) {
   if (likely(is_fixnum(ac))) {
-    ac = fixnum_obj(fxabs(get_fixnum(ac)));
+    long lx = get_fixnum(ac);
+    if (likely(lx != FIXNUM_MIN)) ac = fixnum_obj(fxabs(lx));
+    else { spush(ac); ac = (obj)&fnabs; goih(tower_unary); }
   } else if (likely(is_flonum(ac))) {
     ac = hp_flonum_obj(fabs(get_flonum(ac)));
   } else { spush(ac); ac = (obj)&fnabs; goih(tower_unary); }
@@ -600,7 +605,9 @@ define_instruction(abs) {
 define_instruction(gcd) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
-    ac = fixnum_obj(fxgcd(get_fixnum(x), get_fixnum(y)));
+    long lx = get_fixnum(x), ly = get_fixnum(y);
+    if (likely(lx != FIXNUM_MIN && ly != FIXNUM_MIN)) ac = fixnum_obj(fxgcd(lx, ly));
+    else { spush(x); spush(y); ac = (obj)&fngcd; goih(tower_binary); }
   } else {
     double dx, dy;
     if (likely(is_flonum(x))) dx = get_flonum(x);
@@ -847,7 +854,11 @@ define_instruction(ipart) {
 }
 
 define_instruction(magn) { 
-  if (likely(is_fixnum(ac))) { ac = fixnum_obj(fxabs(get_fixnum(ac))); gonexti(); } 
+  if (likely(is_fixnum(ac))) { 
+    long lx = get_fixnum(ac);
+    if (likely(lx != FIXNUM_MIN)) { ac = fixnum_obj(fxabs(lx)); gonexti(); }
+    else { spush(ac); ac = (obj)&fnmagn; goih(tower_unary); }
+  } 
   else if (likely(is_flonum(ac))) { ac = hp_flonum_obj(fabs(get_flonum(ac))); gonexti(); } 
   else if (likely(is_bignum(ac))) { ac = hp_bignum_obj(bnabs(get_bignum(ac))); gonexti(); } 
   else { spush(ac); ac = (obj)&fnmagn; goih(tower_unary); }

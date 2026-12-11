@@ -1682,69 +1682,111 @@ static int eq_seen(obj_t a, obj_t b)
   return 0;
 }
 
-static int rt_equal_rec(obj_t a, obj_t b, int depth)
+/* One native pair compared in full: 1 equal, 0 not.  Lifted out of the walk
+   below so that the walk can be a plain loop. */
+static int eq_natives(obj_t ha, obj_t hb, void *pa, void *pb)
 {
-  if (depth > 1000000) return 0;
-  for (;;) {
-    obj_t ha, hb;
-    if (a == b) return 1;
-    if (!is_objptr(a) || !is_objptr(b)) return eqv_p(a, b);
-    ha = ((obj_t *)(uintptr_t)a)[-1];
-    hb = ((obj_t *)(uintptr_t)b)[-1];
-    if ((ha & 1) && (hb & 1)) {
-      size_t n, j;
-      if (ha != hb) return 0;
-      if (eq_seen(a, b)) return 1;
-      n = (size_t)(ha >> 3);
-      if (((ha >> 1) & 3) == MTAG_PACKED && n == 2) {   /* pair spine */
-        obj_t *ca = (obj_t *)(uintptr_t)a;
-        obj_t *cb = (obj_t *)(uintptr_t)b;
-        if (!rt_equal_rec(ca[0], cb[0], depth + 1)) return 0;
-        a = ca[1];
-        b = cb[1];
-        continue;
-      }
-      j = ((ha >> 1) & 3) == MTAG_CLOSURE ? 1 : 0;
-      for (; j < n; j++)
-        if (!rt_equal_rec(((obj_t *)(uintptr_t)a)[j],
-                          ((obj_t *)(uintptr_t)b)[j], depth + 1))
-          return 0;
-      return 1;
-    }
-    if (!(ha & 1) && !(hb & 1)) {                        /* natives */
-      void *pa = (void *)(uintptr_t)((obj_t *)(uintptr_t)a)[0];
-      void *pb = (void *)(uintptr_t)((obj_t *)(uintptr_t)b)[0];
-      if (ha != hb) return 0;                            /* diff. type */
-      if (ha == (obj_t)(uintptr_t)&string_cxtype) {
-        strpay_t *sa = (strpay_t *)pa, *sb = (strpay_t *)pb;
-        int32_t i;
-        if (sa->len != sb->len) return 0;
-        for (i = 0; i < sa->len; i++)
-          if (sa->chars[i] != sb->chars[i]) return 0;
-        return 1;
-      }
-      if (ha == (obj_t)(uintptr_t)&bytevector_cxtype) {
-        bvpay_t *ba = (bvpay_t *)pa, *bb = (bvpay_t *)pb;
-        int32_t i;
-        if (ba->len != bb->len) return 0;
-        for (i = 0; i < ba->len; i++)
-          if (ba->bytes[i] != bb->bytes[i]) return 0;
-        return 1;
-      }
-      if (ha == (obj_t)(uintptr_t)&hvector_cxtype) {
-        hvpay_t *ha2 = (hvpay_t *)pa, *hb2 = (hvpay_t *)pb;
-        size_t bytes, i;
-        if (ha2->tcode != hb2->tcode || ha2->len != hb2->len) return 0;
-        bytes = (size_t)ha2->len * hvector_esz(ha2->tcode);
-        for (i = 0; i < bytes; i++)
-          if (ha2->data[i] != hb2->data[i]) return 0;
-        return 1;
-      }
-      return pa == pb;                          /* opaque: identity */
-    }
-    return 0;
+  if (ha != hb) return 0;                            /* diff. type */
+  if (ha == (obj_t)(uintptr_t)&string_cxtype) {
+    strpay_t *sa = (strpay_t *)pa, *sb = (strpay_t *)pb;
+    int32_t i;
+    if (sa->len != sb->len) return 0;
+    for (i = 0; i < sa->len; i++)
+      if (sa->chars[i] != sb->chars[i]) return 0;
+    return 1;
   }
-  return 0;
+  if (ha == (obj_t)(uintptr_t)&bytevector_cxtype) {
+    bvpay_t *ba = (bvpay_t *)pa, *bb = (bvpay_t *)pb;
+    int32_t i;
+    if (ba->len != bb->len) return 0;
+    for (i = 0; i < ba->len; i++)
+      if (ba->bytes[i] != bb->bytes[i]) return 0;
+    return 1;
+  }
+  if (ha == (obj_t)(uintptr_t)&hvector_cxtype) {
+    hvpay_t *ha2 = (hvpay_t *)pa, *hb2 = (hvpay_t *)pb;
+    size_t bytes, i;
+    if (ha2->tcode != hb2->tcode || ha2->len != hb2->len) return 0;
+    bytes = (size_t)ha2->len * hvector_esz(ha2->tcode);
+    for (i = 0; i < bytes; i++)
+      if (ha2->data[i] != hb2->data[i]) return 0;
+    return 1;
+  }
+  return pa == pb;                                   /* opaque: identity */
+}
+
+/* The work still to do, as pairs of objects: what used to be the C stack.
+   The cdr direction was always a loop here, which is why a long flat list
+   was never the problem; the CAR direction recursed, and a structure nested
+   about 130,000 deep took the process down with SIGSEGV -- no message, and
+   out of reach of --stack-pages, which sizes the Scheme stack and not this
+   one.  There was a depth guard, at 1,000,000, but the C stack died first so
+   it never fired; and had it fired it would have answered #f for data that
+   is equal, which is worse than the crash.  An explicit list removes the
+   limit instead of moving it. [cco] */
+static obj_t *eq_work;
+static size_t eq_work_len, eq_work_cap;
+
+static void eq_work_push(obj_t a, obj_t b)
+{
+  if (eq_work_len + 2 > eq_work_cap) {
+    size_t c = eq_work_cap ? eq_work_cap * 2 : 256;
+    obj_t *t = (obj_t *)realloc(eq_work, c * sizeof(obj_t));
+    if (!t) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    eq_work = t;
+    eq_work_cap = c;
+  }
+  eq_work[eq_work_len++] = a;
+  eq_work[eq_work_len++] = b;
+}
+
+static int rt_equal_rec(obj_t a, obj_t b)
+{
+  size_t base = eq_work_len;      /* leave anything a caller left alone */
+  int verdict = -1;               /* -1 still working, 0 unequal, 1 equal */
+  while (verdict < 0) {
+    int done = 0;                 /* this pair settled: take the next */
+    obj_t ha, hb;
+    if (a == b) done = 1;
+    else if (!is_objptr(a) || !is_objptr(b)) {
+      if (eqv_p(a, b)) done = 1; else verdict = 0;
+    } else {
+      ha = ((obj_t *)(uintptr_t)a)[-1];
+      hb = ((obj_t *)(uintptr_t)b)[-1];
+      if ((ha & 1) && (hb & 1)) {
+        if (ha != hb) verdict = 0;
+        else if (eq_seen(a, b)) done = 1;
+        else {
+          size_t n = (size_t)(ha >> 3), j;
+          if (((ha >> 1) & 3) == MTAG_PACKED && n == 2) {   /* pair spine */
+            obj_t *ca = (obj_t *)(uintptr_t)a;
+            obj_t *cb = (obj_t *)(uintptr_t)b;
+            eq_work_push(ca[0], cb[0]);          /* the car, for later */
+            a = ca[1];                           /* the cdr, now */
+            b = cb[1];
+          } else {
+            j = ((ha >> 1) & 3) == MTAG_CLOSURE ? 1 : 0;
+            for (; j < n; j++)
+              eq_work_push(((obj_t *)(uintptr_t)a)[j],
+                           ((obj_t *)(uintptr_t)b)[j]);
+            done = 1;
+          }
+        }
+      } else if (!(ha & 1) && !(hb & 1)) {               /* natives */
+        if (eq_natives(ha, hb,
+                       (void *)(uintptr_t)((obj_t *)(uintptr_t)a)[0],
+                       (void *)(uintptr_t)((obj_t *)(uintptr_t)b)[0]))
+          done = 1;
+        else verdict = 0;
+      } else verdict = 0;
+    }
+    if (verdict < 0 && done) {
+      if (eq_work_len == base) verdict = 1;
+      else { b = eq_work[--eq_work_len]; a = eq_work[--eq_work_len]; }
+    }
+  }
+  if (verdict == 0) eq_work_len = base;
+  return verdict;
 }
 
 int32_t equal_p(obj_t a, obj_t b)
@@ -1757,7 +1799,7 @@ int32_t equal_p(obj_t a, obj_t b)
   eq_len = 0;
   eq_gen = eq_gen + 1;
   if (eq_gen == 0) eq_gen = 1;
-  return rt_equal_rec(a, b, 0);
+  return rt_equal_rec(a, b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2058,6 +2100,11 @@ void *make_string_payload(int32_t len, int32_t fill)
 
 typedef struct portpay_s {
   int32_t kind;
+  /* The kind the port was made with, which closing does not touch.  kind
+     becomes PORT_CLOSED and answers whether the port is open; this answers
+     what the port IS.  R7RS 6.13.1 separates the two: close-port changes
+     input-port-open?, and the object goes on being an input port. [cco] */
+  int32_t okind;
   FILE *fp;
   strpay_t *str;
   int32_t pos;
@@ -2086,7 +2133,8 @@ static void port_free(void *vp)
   if (!p) return;
   if (p->fp && p->kind == PORT_FIN) fclose(p->fp);
   if (p->fp && p->kind == PORT_FOUT) fclose(p->fp);
-  if (p->str && (p->kind == PORT_SOUT || p->kind == PORT_BIN
+  if (p->str && (p->kind == PORT_SIN || p->kind == PORT_SOUT
+                 || p->kind == PORT_BIN
                  || p->kind == PORT_BOUT)) free(p->str);
   if (p->ibuf) free(p->ibuf);
   free(p);
@@ -2236,7 +2284,39 @@ static void fmt_double(char *buf, double d);
 /* Minimal text-output rendering of the core object graph (fixnums,
    flonums, booleans, chars, strings, pairs, vectors, boxes, null) to
    stdout.  writep selects write-style (quoted strings, #\chars). */
-static void pr_sink(prsink_t *sk, obj_t o, int writep)
+/* The printer walks a datum on the C stack: the body below recurses at a
+   record's fields, a list's car and its cdr, a vector's elements and a
+   box's contents.  A datum nested about 14,159 deep exhausted an 8 MB C
+   stack and the process died of SIGSEGV with nothing said -- and
+   --stack-pages could not reach it, because that sizes the Scheme stack
+   and not this one.
+
+   Rewriting the walk with an explicit stack means a resume state at each
+   of those five places, which is its own piece of work.  Until then the
+   depth is counted, and a datum past the limit is refused the way the
+   Scheme stack's overflow is refused: a message that names the cause, and
+   status 1, rather than a signal and no output.
+
+   10000 leaves most of an 8 MB stack spare.  It is narrower than the host
+   interpreter, which prints at 20000 and dies at 100000, and that is the
+   price of not guessing high; a wasm stack is far smaller than 8 MB, so a
+   program built for that target may still run out before the count does.
+   One number, not a -D override: WCPL has no general #ifndef. [cco] */
+#define PR_MAX_DEPTH 10000
+static int pr_depth;
+
+static void pr_sink(prsink_t *sk, obj_t o, int writep);
+
+static void pr_too_deep(void)
+{
+  fflush(stdout);
+  fprintf(stderr,
+          "scmrt: datum nested deeper than %d while printing;"
+          " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH);
+  exit(1);
+}
+
+static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
 {
   if (o == SCM_FALSE) { pr_str(sk, "#f"); return; }
   if (o == SCM_TRUE)  { pr_str(sk, "#t"); return; }
@@ -2435,6 +2515,15 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
     pr_str(sk, buf);
     return;
   }
+}
+
+/* Every call, the walk's own five included, comes through here. */
+static void pr_sink(prsink_t *sk, obj_t o, int writep)
+{
+  pr_depth = pr_depth + 1;
+  if (pr_depth > PR_MAX_DEPTH) pr_too_deep();
+  pr_sink_1(sk, o, writep);
+  pr_depth = pr_depth - 1;
 }
 
 void display_obj(obj_t o)
@@ -2786,17 +2875,45 @@ static char *str_obj_bytes(obj_t o)
    TAKES OWNERSHIP of (it frees s before returning).  Split out of
    string_to_number so the reader's token scanner can reach it without
    first building a string object on the heap. [cco] */
+/* Case is not significant in Scheme number syntax (R7RS 7.1.1), so the
+   radix prefixes and the infinities have to be matched either way.  Neither
+   strcasecmp nor _stricmp is available in all three compilers this file is
+   built with, and tolower would pull in <ctype.h> for one comparison, so the
+   fold is done here.  `lower' must be a lower-case literal. [cco] */
+static int num_ci_eq(const char *s, const char *lower)
+{
+  int i = 0;
+  for (; lower[i]; i++) {
+    int c = (unsigned char)s[i];
+    if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+    if (c != (unsigned char)lower[i]) return 0;
+  }
+  return s[i] == '\0';
+}
+
 static obj_t cstr_to_number(char *s, int radix)
 {
   const char *p = s;
+  const char *ps;                       /* after the prefix, sign kept */
   int neg = 0, any = 0, big = 0;
   int64_t v = 0;
+  uint64_t uv = 0;                      /* the digits, exactly, while one fits */
+  int ovf = 0;                          /* ... and whether one still does */
   double d;
   obj_t res = (obj_t)0;                 /* #f */
-  if (p[0] == '#' && (p[1] == 'b' || p[1] == 'o' || p[1] == 'd' || p[1] == 'x')) {
-    radix = (p[1] == 'b') ? 2 : (p[1] == 'o') ? 8 : (p[1] == 'd') ? 10 : 16;
-    p += 2;
+  if (p[0] == '#') {
+    int c = (unsigned char)p[1];
+    if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+    if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
+      radix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
+      p += 2;
+    }
   }
+  /* What strtod and the infinity names below must be shown: the sign is
+     part of the number, the prefix is not, and handing strtod the whole
+     token made every #d-prefixed decimal -- #d1.5, #d.5, #d1e2 -- come
+     back as #f. [cco] */
+  ps = p;
   if (*p == '+') p++;
   else if (*p == '-') { neg = 1; p++; }
   {
@@ -2813,18 +2930,45 @@ static obj_t cstr_to_number(char *s, int radix)
         v = v * radix + dig;
         if (v > 536870911LL) big = 1;   /* beyond fixnum: go double */
       }
+      /* 2^59 leaves room for one more digit at any radix up to 16 */
+      if (!ovf) {
+        if (uv > ((uint64_t)1 << 59)) ovf = 1;
+        else uv = uv * (uint64_t)radix + (uint64_t)dig;
+      }
     }
     if (any && *q == '\0') {
       if (big) {
+        /* Accumulating the value in a double rounds at every step once it
+           passes 2^53, and the error accumulates: 9354774461490524468284
+           came out an ulp away from the nearest double, so it was not equal
+           to the same digits written with a .0.  Radix ten is handed to
+           strtod, which rounds once, correctly; the other radices use the
+           exact integer when one fits, which also rounds once.  Only a token
+           too long for that -- past 2^59, so 15 hex digits or 20 decimal --
+           still walks the digits in a double. [cco] */
         double dv = 0;
-        for (; *p; p++) {
-          int c = (unsigned char)*p, dig;
-          if (c >= '0' && c <= '9') dig = c - '0';
-          else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-          else dig = c - 'A' + 10;
-          dv = dv * radix + dig;
+        int have = 0;
+        if (radix == 10) {
+          char *e10 = NULL;
+          dv = strtod(ps, &e10);        /* ps carries the sign */
+          if (e10 && e10 != ps && *e10 == '\0') have = 1;
+          else dv = 0;
         }
-        res = mk_flonum(neg ? -dv : dv);
+        if (!have) {
+          if (!ovf) {
+            dv = (double)uv;
+          } else {
+            for (; *p; p++) {
+              int c = (unsigned char)*p, dig;
+              if (c >= '0' && c <= '9') dig = c - '0';
+              else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
+              else dig = c - 'A' + 10;
+              dv = dv * radix + dig;
+            }
+          }
+          if (neg) dv = -dv;
+        }
+        res = mk_flonum(dv);
       } else {
         res = mk_fixnum(neg ? -v : v);
       }
@@ -2854,12 +2998,12 @@ static obj_t cstr_to_number(char *s, int radix)
   }
   if (radix == 10 && any) {
     char *end = NULL;
-    d = strtod(s, &end);
-    if (end && end != s && *end == '\0') res = mk_flonum(d);
+    d = strtod(ps, &end);
+    if (end && end != ps && *end == '\0') res = mk_flonum(d);
   }
-  if (!strcmp(s, "+inf.0")) res = mk_flonum(HUGE_VAL);
-  else if (!strcmp(s, "-inf.0")) res = mk_flonum(-HUGE_VAL);
-  else if (!strcmp(s, "+nan.0") || !strcmp(s, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (num_ci_eq(ps, "+inf.0")) res = mk_flonum(HUGE_VAL);
+  else if (num_ci_eq(ps, "-inf.0")) res = mk_flonum(-HUGE_VAL);
+  else if (num_ci_eq(ps, "+nan.0") || num_ci_eq(ps, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
   free(s);
   return res;
 }
@@ -2885,6 +3029,7 @@ static portpay_t *new_portpay(int32_t kind)
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   port_cxtype.free = &port_free;
   p->kind = kind;
+  p->okind = kind;
   p->peek = -1;
   return p;
 }
@@ -2961,26 +3106,32 @@ void set_current_input_port(obj_t p)  { port_slots()[RT_PORT_IN] = p; }
 void set_current_output_port(obj_t p) { port_slots()[RT_PORT_OUT] = p; }
 void set_current_error_port(obj_t p)  { port_slots()[RT_PORT_ERR] = p; }
 
-static int32_t port_kind_p(obj_t o, int32_t a, int32_t b)
+/* input-port? / output-port?.  These ask what the object is, so they read
+   okind: a closed port is still a port of its direction, and reading the
+   live kind answered #f for every closed port because close_port puts
+   PORT_CLOSED there.  Skint keeps the same split -- closing swaps the port's
+   vtable for a CLOSED sentinel that is still non-NULL, so its is_iport stays
+   true while input-port-open? compares against the sentinel. [cco] */
+static int32_t port_made_kind_p(obj_t o, int32_t a, int32_t b)
 {
   int32_t k;
   if (!is_objptr(o)) return 0;
   if (((obj_t *)(uintptr_t)o)[-1] != (obj_t)(uintptr_t)&port_cxtype)
     return 0;
-  k = port_of(o)->kind;
+  k = port_of(o)->okind;
   return k == a || k == b;
 }
 
 int32_t is_input_port(obj_t o)
 {
-  return port_kind_p(o, PORT_FIN, PORT_SIN)
-         || port_kind_p(o, PORT_BIN, PORT_BIN);
+  return port_made_kind_p(o, PORT_FIN, PORT_SIN)
+         || port_made_kind_p(o, PORT_BIN, PORT_BIN);
 }
 
 int32_t is_output_port(obj_t o)
 {
-  return port_kind_p(o, PORT_FOUT, PORT_SOUT)
-         || port_kind_p(o, PORT_BOUT, PORT_BOUT);
+  return port_made_kind_p(o, PORT_FOUT, PORT_SOUT)
+         || port_made_kind_p(o, PORT_BOUT, PORT_BOUT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3224,10 +3375,25 @@ void *try_open_output_file(obj_t o)
   return (void *)p;
 }
 
+/* The port OWNS its characters.  Borrowing the string's payload, which is
+   what this did, left the port pointing at memory the collector frees when
+   the string dies: a port over a literal survived, because that payload is
+   static, and a port over a computed string went on to read eof or another
+   object's bytes with no error at all.  Copying also makes this agree with
+   the interpreter, whose string port does not see a later string-set! on
+   the string either.  pay_bytes gives the exact size, and the copy is NOT
+   charged to the payload accounting: pay_bytes answers 0 for a port on
+   purpose, so a charge here would have no discharge and the collection
+   trigger would drift upwards.  The bytevector port below copies for its
+   own reason and port_free releases both. [cco] */
 void *make_input_string_port(obj_t o)
 {
+  strpay_t *src = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  size_t n = pay_bytes(&string_cxtype, (void *)src);
   portpay_t *p = new_portpay(PORT_SIN);
-  p->str = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  p->str = (strpay_t *)malloc(n);
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  memcpy((void *)p->str, (void *)src, n);
   p->pos = 0;
   return (void *)p;
 }
@@ -3264,7 +3430,14 @@ void *make_output_bytevector_port(void)
    binary; port? tests that the answer is a fixnum at all, and
    textual-port? and binary-port? test bit 4.  A file port reports
    textual because the representation does not record which mode it was
-   opened in, so there is nothing truthful to report.  [cco] */
+   opened in, so there is nothing truthful to report.
+
+   The kind read here is okind, the one the port was made with, because all
+   three of those predicates ask what the port IS.  Reading the live kind
+   reported 0 for a closed port -- neither input nor output, and with bit 4
+   clear -- so a closed bytevector port called itself textual.  A closed
+   string port happened to answer textual correctly, which is why only the
+   bytevector case shows it. [cco] */
 int32_t port_flags(obj_t o)
 {
   portpay_t *p;
@@ -3272,7 +3445,7 @@ int32_t port_flags(obj_t o)
   if (((obj_t *)(uintptr_t)o)[-1] != (obj_t)(uintptr_t)&port_cxtype)
     return -1;
   p = port_of(o);
-  switch (p->kind) {
+  switch (p->okind) {
     case PORT_FIN:  return 1;
     case PORT_SIN:  return 1;
     case PORT_BIN:  return 1 | 4;
@@ -3736,7 +3909,9 @@ void write_obj_port(obj_t po, obj_t o)
   pr_sink(&sk, o, 1);
 }
 
-/* input-port-open? / output-port-open?.  A closed port has kind
+/* input-port-open? / output-port-open?.  These ask whether the port is open,
+   so they read the live kind, which is what input-port? above does not do.
+   A closed port has kind
    PORT_CLOSED, so the direction test alone answers both halves of
    the R7RS question: a port that has been closed, and a port of the
    other direction, are each #f.  The three kinds are tested one at a
