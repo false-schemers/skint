@@ -1548,8 +1548,29 @@
                                               (vector-ref src i))
                                  (loop2 (+ i 1))])))]))))
 
+    ;; [cco] R7RS 6.4 sets no space bound on list-copy, so the recursive copy
+    ;; this replaced -- (cons (car l) (list-copy (cdr l))) -- was conforming.
+    ;; It is a frame per element all the same, and a compiled program's root
+    ;; stack is a fixed segment: 1.2e6 elements
+    ;; exhausted the default 8388608 words at six and a half words each, where
+    ;; map, append, reverse, list->vector and string->list all take 3e6.
+    ;; Copying forward and closing each cell with set-cdr! over the pairs this
+    ;; loop has just allocated costs no stack and keeps the whole contract --
+    ;; the cars are shared, an improper tail arrives as itself, a non-list is
+    ;; returned unchanged.  Nothing in the loop calls user code, so there is
+    ;; no re-entry to guard against, which is what made the copy-at-the-return
+    ;; in string-map necessary and is not needed here.
+    ;; See doc/internals/notes.md, note 27.
     (define (list-copy l)
-      (if (pair? l) (cons (car l) (list-copy (cdr l))) l))
+      (if (pair? l)
+          (let ([head (cons (car l) '())])
+            (let loop ([src (cdr l)] [last head])
+              (if (pair? src)
+                  (let ([p (cons (car src) '())])
+                    (set-cdr! last p)
+                    (loop (cdr src) p))
+                  (begin (set-cdr! last src) head))))
+          l))
 
     (define (list-set! l k obj)
       (set-car! (list-tail l k) obj))

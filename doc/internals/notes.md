@@ -932,3 +932,195 @@ correctly, so the change would alter the oracle's output for every program
 carrying an empty begin in order to fix nothing of its own.  What stays
 different afterwards is the empty file in expression position: the interpreter
 answers the accumulator and a compiled program answers the void.
+
+### [27] list-copy without a frame per element
+
+R7RS 6.4 asks of list-copy that the result be newly allocated, that only the
+pairs be copied so the cars stay the same in the sense of eqv?, that an improper
+list give an improper result whose final cdr is the same in the sense of eqv?,
+and that an obj which is not a list be returned unchanged.  It sets no bound on
+space, so the recursive copy the clib had -- (cons (car l) (list-copy (cdr l))),
+which is also what Skint's pre/s.scm has -- was conforming.
+
+It is still a frame per element, and a compiled program's root stack is one
+static segment:
+
+  scmrt: stack overflow: 8387580 words of a 8388608-word stack
+
+at 1.2e6 elements, which is 6.5 words of stack each.  map, append, reverse,
+list->vector, string->list and apply all take 3e6 and more, so list-copy was the
+one member of the family with a limit, and a low one.
+
+The loop copies forward and closes each cell with set-cdr! over a pair it has
+just allocated itself.  That keeps every part of the contract, and the improper
+case is worth checking with a tail that eqv? can distinguish -- a string, not
+the 3 in '(1 2 . 3), which is eqv? to any other 3.  Nothing inside the loop
+calls user code, so there is no re-entry to guard against: this is the opposite
+of string-map in note 20, where the buffer had to be copied at the return
+precisely because the procedure being mapped can capture a continuation.
+
+What the change does is deterministic, and the clock could not see it.  Forty
+copies of a 1e6-element list, under SCMRT_GC_STATS:
+
+                        recursive        iterative
+  root-stack words      6 532 692       30
+  semispace words      33 550 336       16 773 120
+  collections                   8       16
+  forwarded words      48 712 938       115 788 868
+  gc time                  1.73 s       2.55 s
+  wall                4.87-5.16 s       4.97-5.36 s
+
+The first row is the fix.  The rest follows from it: the sizing policy reads a
+live set that no longer includes six and a half million words of stack, so it
+picks a semispace half the size, collects twice as often and forwards more in
+total.  Half the memory for more collector work is the trade, and it was not
+chosen, it is what the existing policy does with a smaller live set.  The wall
+times are two rounds of three on mains and the spread within one binary is as
+wide as the gap between them, which is this laptop's noise floor doing what it
+always does; the counters are the evidence, not the clock.
+
+No write barrier is involved.  block_set in scmn.mvh is a plain i64.store --
+this collector is not generational -- so a set-cdr! is one store past the pair
+check the instruction does anyway.
+
+A correction belongs here, because the first version of this note said the
+interpreter has the same recursion and reaches 8e6 on it.  It does not.
+list-copy is an instruction -- lcpy, i.h -- so a call in call position never
+goes near the Scheme definition, and the 8e6 figure was the C loop.  The
+Scheme definition is the RESIDUAL, reached only when the name is referenced
+rather than called, and it overflowed between 50,000 and 100,000 elements:
+worse than the clib managed, and invisible because the common path skips it.
+It is iterative now too, along with list-head and list-diff, which have no
+instruction behind them at all.  See note 28.  An integrable and its residual
+are two implementations of one name, and measuring the fast one says nothing
+about the other.
+
+One behaviour changes, on an input R7RS calls an error: a circular list.  The
+recursion used to exhaust the stack and report in about a second; the loop runs
+forever.  That is what length and reverse already do on a circular list, in the
+interpreter and in a compiled program alike, so list-copy now fails the way the
+rest of the family fails rather than in a way of its own.  list? was checked at
+the same time, because a hang there would have been a real defect -- R7RS gives
+(let ((x (list 'a))) (set-cdr! x x) (list? x)) => #f as an example, not as an
+error case -- and both the interpreter and a compiled program answer #f, for a
+list that is circular from its first pair and for one with a tail that loops.
+
+### [28] Reading and expanding a long flat list
+
+A list of 5e5 elements that write had just produced could not be read back, and
+a program carrying a quoted literal of 90,000 elements could not be compiled.
+R7RS requires neither: read is "a parser for the non-terminal <datum>" with no
+bound on its space, and nothing in 6.13.3 says write's output must be readable
+at any size -- 3.3 only says the two "together provide an elegant and powerful
+input/output facility", which is a rationale.  Both limits were low enough to
+be worth removing anyway, and they turned out to be four separate places, each
+one hidden behind the one before it.
+
+The reader.  sub-read-list, in Skint's pre/s.scm and in the clib's own copy at
+clib/scheme/read.sld, built the list as (cons form (recur (sub-read p))): a
+frame per element, about twenty words of a compiled program's root stack each.
+Both now accumulate forward through a header cell and close each cell with
+set-cdr! over a pair the loop allocated itself, so the empty list and the
+dotted tail both fall out of the header.  sub-read-numerical-list had the same
+shape and the same fix.  nmr, the datum-label fixup in the clib reader, was
+already written this way -- it walks the spine iteratively and recurses only
+into the cars -- which is a fair sign the shape was known and sub-read-list had
+simply not been done.
+
+The expander.  Fixing the reader did not move the literal limit at all, because
+xpand-sexp->datum had the same shape one layer up: (cons (conv (car sexp))
+(conv (cdr sexp))).  A quoted literal reaches it as a datum like any other.  It
+now walks the spine iteratively and recurses only into the cars, so what is
+still bounded by the C stack is nesting depth, which is what the recursion is
+for.
+
+The decoder.  With those two fixed, a literal of 262,144 elements SEGFAULTED.
+rds_sexp's 'l' and 'v' cases in i.c pushed every element onto the root stack as
+a GC root before building the pairs, and nothing on that path checks the stack:
+VM_STACK_LEN is 256000 words, so a literal that long ran off the end of the
+register file.  Nothing could reach that while the reader could not read such a
+list, which is why it had sat there.  Both cases now allocate the spine (or the
+vector) first with null cells -- null rather than whatever is in the heap,
+because a collection inside rds_elt will scan them -- root it in a stack slot,
+and store each element as it arrives.  The cursor lives in a stack slot and not
+in a C local, because every rds_elt can collect and a collection moves the
+pairs it is walking: that is the rule in note on GC liveness, and this is the
+third place it has mattered.
+
+And one that was not on the list.  The residual list-copy in pre/s.scm --
+reached when the name is referenced rather than called, since a call in call
+position becomes the lcpy instruction, which is iterative C -- overflowed
+between 50,000 and 100,000 elements.  That is worse than the compiled clib
+managed before note 27 fixed it, and it was invisible because the common path
+never goes through it.  The same shape was in list-head and list-diff, two
+Skint extensions with no instruction behind them at all, and all three are now
+iterative.  The lesson is the one the earlier claim got wrong: "Skint has the
+same recursion and gets away with it" was half true and the half that was false
+hid a worse defect than the one being fixed.  An integrable and its residual
+are two implementations, and only one of them is on the fast path.
+
+What is left recursive, deliberately: nesting depth, everywhere.  A list nested
+a million deep still overflows, which is note 20's and the report's stress-5
+and stress-6 territory, and is a different problem from length.
+
+### [29] Where a machine-generated program spends its compile
+
+The report has four items on compile time: thousands of top-level definitions,
+a cond or case of thousands of clauses, an expression nested thousands deep, and
+a procedure of two thousand parameters.  None is a conformance question -- no
+limit is imposed on any of them -- and no program a person writes comes near
+these shapes.  What follows is where the time actually goes, measured on this
+laptop with the front end only (skomp -S), because the report's attribution is
+wrong in two places and the right answer turns out to be one procedure.
+
+Per pass, in milliseconds, on N top-level definitions of the brief's mixed
+shape.  The N=1 column is the libraries and is a fixed cost; subtract it to see
+the growth.
+
+  pass                     N=1    500   1000   2000
+  expand-program-files     216    266    243    262
+  remove-assignments       550    608    811   2238
+  analyze-globals          787    928   1780   5400
+  beta-substitute          691    812   1401   4478
+  name-init-chain-lets     481    491    666   2048
+  flatten-begin            497    615    880   2276
+  ds-compile-program        32    131    276   1182
+  ds-build-module          238   1227   3829  19336
+
+ds-build-module is more than half the marginal cost, and essentially all of it
+is ds-canon-map: 1150 of 1227 ms at N=500, and the same proportion above.  The
+report attributed this program's cost to five front-end passes and attributed
+ds-canon-map only to the cond case.  The passes are superlinear, four of them at
+roughly 4x per doubling, but the dedup is the bigger half.
+
+Inside ds-canon-map, two things are quadratic and one is a surprise.  It lowers
+every unit and compares the lowered tree against every group it has so far with
+equal?, which is O(units^2) with a whole tree per comparison; the name lookup
+inside the renaming is an assq over all the units, which is another.  The
+surprise is the iteration count.  The loop stops at a fixpoint or after seven
+passes, and on these programs it never reaches a fixpoint -- the group count at
+N=500 goes 1427, 1159, 1113, 1069, 1027, 992, 983 and is still falling when the
+cap cuts it off.  So the dedup is paying seven times over AND leaving work
+undone.  Both facts were invisible without counting.
+
+For the cond shape the dedup is the whole story: 1200 clauses take 27.6 s with
+it and 5.8 s without, and without it the remaining cost is linear.  For the case
+shape it is not: with the dedup off, 300/600/1200 clauses spend 373/1540/6062 ms
+in ds-compile-program, which is quadratic, while the four passes above stay flat
+-- a case compiles into one large procedure rather than into many top-level
+forms, so it never touches the passes that walk the top-level spine.
+
+What was done about it is one line: cp-optimize level 0 now skips the dedup.
+That was the level the comment above cp-optimize was holding open for something
+worth attaching, and this is it.  The 5000-clause cond goes from over 300 s to
+33 s and the 5000-definition program from over 300 s to 196 s, for a module
+about 1.6 times the size; the 5000-clause case is still 367 s, because its cost
+is ds-compile-program and not the dedup.  The default is untouched, so every
+module compiled before this is byte-identical after it.
+
+What was deliberately not done: indexing the two lookups in ds-canon-map.  That
+is the real fix and it would keep the dedup, but the keys are lowered trees
+rather than strings, so it needs a structural hash and a hash table this library
+does not have -- and the shapes that would benefit are generated, not written.
+The measurement is here so the decision can be made on numbers rather than
+again from scratch.

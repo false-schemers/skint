@@ -699,11 +699,39 @@
     [(_ . args) (%assoc . args)]
     [_ %assoc]))
 
+; [cco] This is the RESIDUAL list-copy: a call in call position becomes the
+; lcpy instruction, which is iterative C, so the recursion here was reached
+; only through a reference -- (map list-copy ls), (apply list-copy ...), or
+; binding the name to a variable.  It still overflowed between 50,000 and
+; 100,000 elements, which is worse than the compiled clib managed, and it was
+; invisible precisely because the common path never goes through it.  Copy
+; forward and close each cell with set-cdr! over a pair this loop allocated
+; itself: no stack, and the contract is unchanged -- the cars are shared, an
+; improper tail arrives as itself, a non-list comes back as it was.
+; See doc/internals/notes.md, note 27.
 (define (list-copy obj)
-  (let loop ([obj obj])
-    (if (pair? obj)
-        (cons (car obj) (loop (cdr obj)))
-        obj)))
+  (if (pair? obj)
+      (let ([head (cons (car obj) '())])
+        (let loop ([src (cdr obj)] [last head])
+          (if (pair? src)
+              (let ([cell (cons (car src) '())])
+                (set-cdr! last cell)
+                (loop (cdr src) cell))
+              (begin (set-cdr! last src) head))))
+      obj))
+
+; [cco] iterative for the reason list-copy above is: the index is a count,
+; so a caller may legitimately ask for a long prefix
+(define (list-head list index) ; +
+  (if (zero? index)
+      '()
+      (let ([head (cons (car list) '())])
+        (let loop ([src (cdr list)] [index (- index 1)] [last head])
+          (if (zero? index)
+              head
+              (let ([cell (cons (car src) '())])
+                (set-cdr! last cell)
+                (loop (cdr src) (- index 1) cell)))))))
 
 (define (%list* x . l)
   (let loop ([x x] [l l])
@@ -719,16 +747,17 @@
 
 (define-syntax cons* list*)
 
+; [cco] iterative, as list-copy and list-head above
 (define (list-diff l t) ; +
   (if (or (null? l) (eq? l t))
       '()
-      (cons (car l) (list-diff (cdr l) t))))
-
-(define (list-head list index) ; +
-  (let loop ([list list] [index index])
-    (if (zero? index)
-        '()
-        (cons (car list) (loop (cdr list) (- index 1))))))
+      (let ([head (cons (car l) '())])
+        (let loop ([src (cdr l)] [last head])
+          (if (or (null? src) (eq? src t))
+              head
+              (let ([cell (cons (car src) '())])
+                (set-cdr! last cell)
+                (loop (cdr src) cell)))))))
 
 (define (andmap p l) ; +
   (if (pair? l) (and (p (car l)) (andmap p (cdr l))) #t))
@@ -1955,35 +1984,50 @@
                      [else (r-error p "unknown # syntax" c)]))]
             [else (r-error p "illegal character read" c)])))
 
+  ; [cco] Forward accumulation, not (cons form (recur (sub-read p))).  The
+  ; recursion was a frame per element, so neither the reader nor anything
+  ; built on it could take a long flat list: reading back a 5e5-element list
+  ; that write had just produced overflowed the stack, and so did compiling a
+  ; program with a quoted literal of 90,000 elements, which is this reader
+  ; reading the program.  The cells the loop closes with set-cdr! are its own,
+  ; allocated one ahead of the reader, so no half-built list is reachable from
+  ; anywhere else.  The empty list and the dotted tail both fall out of the
+  ; header cell.  See doc/internals/notes.md, note 28.
   (define (sub-read-list c p close-token dot?)
     (let ([form (sub-read p)])
       (if (eq? form dot)
           (r-error p "missing car -- ( immediately followed by .") ;)
-          (let recur ([form form])
-            (cond [(eof-object? form)
-                   (r-error p "eof inside list -- unbalanced parentheses")]
-                  [(eq? form close-token) '()]
-                  [(eq? form dot)
-                   (if dot?
-                       (let* ([last-form (sub-read-carefully p)]
-                              [another-form (sub-read p)])
-                         (if (eq? another-form close-token)
-                             last-form
-                             (r-error p "randomness after form after dot" another-form)))
-                       (r-error p "dot in #(...)"))]
-                  [(reader-token? form)
-                   (r-error p "error inside list --" (cdr form))]
-                  [else (cons form (recur (sub-read p)))])))))
+          (let ([head (cons '() '())])
+            (let loop ([form form] [last head])
+              (cond [(eof-object? form)
+                     (r-error p "eof inside list -- unbalanced parentheses")]
+                    [(eq? form close-token) (cdr head)]
+                    [(eq? form dot)
+                     (if dot?
+                         (let* ([last-form (sub-read-carefully p)]
+                                [another-form (sub-read p)])
+                           (if (eq? another-form close-token)
+                               (begin (set-cdr! last last-form) (cdr head))
+                               (r-error p "randomness after form after dot" another-form)))
+                         (r-error p "dot in #(...)"))]
+                    [(reader-token? form)
+                     (r-error p "error inside list --" (cdr form))]
+                    [else
+                     (let ([cell (cons form '())])
+                       (set-cdr! last cell)
+                       (loop (sub-read p) cell))]))))))
 
   (define (sub-read-numerical-list p ts)
     (when (and (memq ts '(u32 s32 u64 s64 c64 c128)) (not opt-tower))
       (r-error p "unsupported numerical vector type" name))
     (unless (eq? (read-char p) #\()
       (r-error p (format "invalid ~avector syntax" ts)))
-    (let recur ([form (sub-read p)])
+    ;; [cco] iterative for the reason sub-read-list above is
+    (let ([head (cons '() '())])
+     (let loop ([form (sub-read p)] [last head])
       (cond [(eof-object? form)
              (r-error p (format "eof inside ~avector" ts))]
-            [(eq? form close-paren) '()]
+            [(eq? form close-paren) (cdr head)]
             [(reader-token? form)
              (r-error p (format "error inside ~avector --" ts) (cdr form))]
             [(or (and (eq? ts 'u8)  (fixnum? form) (fx<=? 0 form 255))
@@ -1998,8 +2042,10 @@
                  (and (eq? ts 'f64) (flonum? form))
                  (and (eq? ts 'c64) (number? form) (inexact? form))
                  (and (eq? ts 'c128) (number? form) (inexact? form)))
-             (cons form (recur (sub-read p)))]
-            [else (r-error p (format "invalid ~a inside ~avector --" ts ts) form)])))
+             (let ([cell (cons form '())])
+               (set-cdr! last cell)
+               (loop (sub-read p) cell))]
+            [else (r-error p (format "invalid ~a inside ~avector --" ts ts) form)]))))
 
   (define (sub-read-strsym-char-escape p what)
     (let ([c (read-char p)])

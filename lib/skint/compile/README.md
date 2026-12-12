@@ -52,8 +52,13 @@ module carries into the next.
 `(cp-optimize)` → *exact integer*
 
 The optimization level, an exact integer from 0 to 3. The default is 1 and is
-what the compiler does. The other levels are accepted and validated, and are
-not yet interpreted. It is an error to set the parameter to anything else.
+what the compiler does. Level 0 skips the unit dedup: identical MARV funcs are
+not collapsed, so the module is around 1.6 times the size, and a program with
+thousands of machine-generated top-level forms or `cond` clauses compiles in a
+fraction of the time -- a 5000-clause `cond` in 33 s rather than over 300. Hand
+written programs do not reach the sizes where this shows. Levels 2 and 3 are
+accepted and validated, and are not yet interpreted. It is an error to set the
+parameter to anything else.
 
 `(cp-stack-pages)` → *exact integer*
 

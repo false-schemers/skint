@@ -4508,7 +4508,26 @@
 
 (define (ds-build-module modname)
   (let* ([units (reverse *ds-units*)]
-         [cmap (if *ds-dedup?* (ds-canon-map units)
+         ;; [cco] The dedup is a SIZE optimization -- identical units collapse
+         ;; into one func -- and it is also, on a machine-generated program,
+         ;; most of the compile.  Measured with the front end only: a cond of
+         ;; 1200 clauses spends 16.3 s of its 27.6 s in ds-canon-map, and
+         ;; 5287 units from 2000 top-level definitions spend 19.3 s of 41.6 s
+         ;; there.  The reason is in ds-canon-map: up to seven passes, each
+         ;; lowering every unit and then comparing the lowered tree against
+         ;; every group it has so far with equal?, with a name lookup that is
+         ;; an assq over all the units inside that.  Nothing here is wrong,
+         ;; and nothing a person writes reaches the sizes where it shows.
+         ;;
+         ;; So level 0 means "do not dedup", which is the first meaning any
+         ;; optimization level has been given, and it is the one that was
+         ;; actually needed: the 5000-clause cond goes from over 300 s to
+         ;; 33 s, and the 5000-definition program from over 300 s to 196 s,
+         ;; for a module about 1.6 times the size.  The default is unchanged,
+         ;; so the output of every program compiled before this is too.
+         ;; See doc/internals/notes.md, note 29.
+         [cmap (if (and *ds-dedup?* (> (cp-optimize) 0))
+                   (ds-canon-map units)
                    (map (lambda (u) (cons (car u) (car u))) units))]
          [canon (lambda (nm)
                   (cond [(assoc nm cmap) => cdr] [else nm]))]
@@ -4591,8 +4610,10 @@
 
 ;; Optimization level, an exact integer 0..3.  Level 1 is the default
 ;; and means what the compiler does today, so that packaging changed no
-;; behaviour; the other levels are accepted and validated but not yet
-;; interpreted.  Do not invent meanings for them before there is
+;; behaviour.  Level 0 skips the unit dedup, which is where a
+;; machine-generated program spends most of its compile; see the comment
+;; in ds-build-module.  Levels 2 and 3 are accepted and validated but
+;; not yet interpreted.  Do not invent meanings for them before there is
 ;; something to attach. [cco]
 (define cp-optimize
   (make-parameter 1

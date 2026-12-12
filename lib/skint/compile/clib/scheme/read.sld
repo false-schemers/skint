@@ -236,38 +236,56 @@
                            [else (r-error p "unknown #\\ name" name)])))]
                   [else (read-char p) c])))
 
+        ;; [cco] Forward accumulation, not (cons form (recur (sub-read #f))).
+        ;; The recursion was a frame per element, and a compiled program's
+        ;; root stack is one static segment: a flat list of 5e5 elements that
+        ;; write had just produced could not be read back, at about twenty
+        ;; words of stack each.  Vectors come through here too.  The cells
+        ;; this loop closes with set-cdr! are its own, allocated one ahead of
+        ;; the reader, so nothing outside can see a half-built list; nmr
+        ;; below walks the spine iteratively for the same reason.  The empty
+        ;; list and the dotted tail both fall out of the header cell.
+        ;; See doc/internals/notes.md, note 28.
         (define (sub-read-list c close-token dot?)
           (let ([form (sub-read #f)])
             (if (eq? form dot)
                 (r-error p "missing car -- ( immediately followed by .")
-                (let recur ([form form])
-                  (cond [(eof-object? form)
-                         (r-error p "eof inside list -- unbalanced parentheses")]
-                        [(eq? form close-token) '()]
-                        [(eq? form dot)
-                         (if dot?
-                             (let* ([last-form (sub-read-carefully)]
-                                    [another-form (sub-read #f)])
-                               (if (eq? another-form close-token)
-                                   last-form
-                                   (r-error p "randomness after form after dot" another-form)))
-                             (r-error p "dot in #(...)"))]
-                        [(reader-token? form)
-                         (r-error p "error inside list --" (cdr form))]
-                        [else (cons form (recur (sub-read #f)))])))))
+                (let ([head (cons '() '())])
+                  (let loop ([form form] [last head])
+                    (cond [(eof-object? form)
+                           (r-error p "eof inside list -- unbalanced parentheses")]
+                          [(eq? form close-token) (cdr head)]
+                          [(eq? form dot)
+                           (if dot?
+                               (let* ([last-form (sub-read-carefully)]
+                                      [another-form (sub-read #f)])
+                                 (if (eq? another-form close-token)
+                                     (begin (set-cdr! last last-form) (cdr head))
+                                     (r-error p "randomness after form after dot" another-form)))
+                               (r-error p "dot in #(...)"))]
+                          [(reader-token? form)
+                           (r-error p "error inside list --" (cdr form))]
+                          [else
+                           (let ([cell (cons form '())])
+                             (set-cdr! last cell)
+                             (loop (sub-read #f) cell))]))))))
 
         (define (sub-read-numerical-list ts)
           (unless (eq? ts 'u8)
             (r-error p "unsupported numerical vector type in compiled programs" ts))
           (unless (eq? (read-char p) #\()
             (r-error p (string-append "invalid " (symbol->string ts) "vector syntax")))
-          (let recur ([form (sub-read #f)])
-            (cond [(eof-object? form) (r-error p "eof inside #u8 vector")]
-                  [(eq? form close-paren) '()]
-                  [(reader-token? form) (r-error p "error inside #u8 vector --" (cdr form))]
-                  [(and (fixnum? form) (fx<=? 0 form) (fx<=? form 255))
-                   (cons form (recur (sub-read #f)))]
-                  [else (r-error p "invalid element inside #u8 vector --" form)])))
+          ;; [cco] iterative for the reason sub-read-list above is
+          (let ([head (cons '() '())])
+            (let loop ([form (sub-read #f)] [last head])
+              (cond [(eof-object? form) (r-error p "eof inside #u8 vector")]
+                    [(eq? form close-paren) (cdr head)]
+                    [(reader-token? form) (r-error p "error inside #u8 vector --" (cdr form))]
+                    [(and (fixnum? form) (fx<=? 0 form) (fx<=? form 255))
+                     (let ([cell (cons form '())])
+                       (set-cdr! last cell)
+                       (loop (sub-read #f) cell))]
+                    [else (r-error p "invalid element inside #u8 vector --" form)]))))
 
         (define (list->numvector lst ts)
           (if (eq? ts 'u8) (apply bytevector lst)
