@@ -4728,7 +4728,24 @@ int realeq(numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
   assert(NUMT_IS_REALNUM(xt));  /* non-real number */
   assert(NUMT_IS_REALNUM(yt));  /* non-real number */
   if (isfix(xt) && isfix(yt)) return getfix(xp) == getfix(yp);
-  if (isflo(xt) || isflo(yt)) return realtod(xt, xp) == realtod(yt, yp);
+  if (isflo(xt) && isflo(yt)) return getflo(xp) == getflo(yp);
+  if (isflo(xt) || isflo(yt)) {
+    /* [cco] = reaches this, so the rule gnumcmp explains applies here too:
+     * mixed exactness converts the INEXACT side to exact, never the other
+     * way, or the predicate is not transitive.  Two exact integers that
+     * round to the same double would both be = to it and not to each other.
+     * A NaN is equal to nothing and an infinity is equal to no exact
+     * number, and neither has an exact value to convert. */
+    double d = isflo(xt) ? getflo(xp) : getflo(yp);
+    nump_t tp[2]; numt_t tt; int r;
+    if (d != d) return 0;
+    if (d <= -HUGE_VAL || d >= HUGE_VAL) return 0;
+    tt = dtorat(tp, d);
+    if (tt == NUMT_NONE) return (errno = EDOM), 0;
+    r = isflo(xt) ? rateq(tt, tp, yt, yp) : rateq(xt, xp, tt, tp);
+    numfini(tt, tp);
+    return r;
+  }
   return rateq(xt, xp, yt, yp);
 }
 
@@ -4884,8 +4901,10 @@ int gnumcmp(numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp, ncmp_t c)
   assert(NUMT_IS_VALID(xt));  /* unsupported number type */
   assert(NUMT_IS_VALID(yt));  /* unsupported number type */
   if (!isreal(xt) || !isreal(yt)) return -1;
-  if (isflo(xt) || isflo(yt)) {
-    /* every comparison with a NaN is false, which falls out of this */
+  if (isflo(xt) && isflo(yt)) {
+    /* both inexact: the doubles are the numbers, so comparing them is the
+     * only comparison there is.  Every comparison with a NaN is false,
+     * which falls out of this. */
     dx = realtod(xt, xp), dy = realtod(yt, yp);
     switch (c) {
       case NCMP_LT: return dx < dy;
@@ -4893,6 +4912,41 @@ int gnumcmp(numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp, ncmp_t c)
       case NCMP_EQ: return dx == dy;
       case NCMP_GE: return dx >= dy;
       case NCMP_GT: return dx > dy;
+      default: assert(0); return 0;
+    }
+  }
+  if (isflo(xt) || isflo(yt)) {
+    /* [cco] Mixed exactness, and the one place that must not round the
+     * exact side.  R7RS 6.2.6 requires =, <, >, <= and >= to be transitive,
+     * and names the obvious implementation -- convert everything to inexact
+     * when any argument is inexact -- as the one that is not, with this
+     * example: for big = (expt 2 1000), both (= (- big 1) (inexact big))
+     * and (= (inexact big) (+ big 1)) come out true while
+     * (= (- big 1) (+ big 1)) is false, because those two bignums round to
+     * the same double.  Converting the INEXACT side to exact is what the
+     * report prescribes instead, and a finite flonum is a dyadic rational,
+     * so dtorat loses nothing and the comparison below is exact.
+     *
+     * A NaN has no exact value and answers false for every predicate.  An
+     * infinity has none either, and lies beyond every exact number, so its
+     * own sign settles the comparison. */
+    double d = isflo(xt) ? realtod(xt, xp) : realtod(yt, yp);
+    if (d != d) return 0;                        /* a NaN compares with nothing */
+    if (d <= -HUGE_VAL || d >= HUGE_VAL) {
+      cmp = (d > 0) ? 1 : -1;                    /* the infinity decides */
+      if (!isflo(xt)) cmp = -cmp;                /* ... and it was y */
+    } else {
+      nump_t tp[2]; numt_t tt = dtorat(tp, d);   /* the flonum, exactly */
+      if (tt == NUMT_NONE) return (errno = EDOM), 0;
+      cmp = isflo(xt) ? ratcmp(tt, tp, yt, yp) : ratcmp(xt, xp, tt, tp);
+      numfini(tt, tp);
+    }
+    switch (c) {
+      case NCMP_LT: return cmp < 0;
+      case NCMP_LE: return cmp <= 0;
+      case NCMP_EQ: return cmp == 0;
+      case NCMP_GE: return cmp >= 0;
+      case NCMP_GT: return cmp > 0;
       default: assert(0); return 0;
     }
   }

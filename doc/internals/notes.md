@@ -1124,3 +1124,62 @@ rather than strings, so it needs a structural hash and a hash table this library
 does not have -- and the shapes that would benefit are generated, not written.
 The measurement is here so the decision can be made on numbers rather than
 again from scratch.
+
+### [30] Mixed exactness in a comparison, and the transitivity requirement
+
+R7RS 6.2.6 is unusually specific about this one.  After specifying =, <, >, <=
+and >= it says "These predicates are required to be transitive", and then names
+the obvious implementation as the one that is not:
+
+  Note: The implementation approach of converting all arguments to inexact
+  numbers if any argument is inexact is not transitive.  For example, let big
+  be (expt 2 1000), and assume that big is exact and that inexact numbers are
+  represented by 64-bit IEEE binary floating point numbers.  Then
+  (= (- big 1) (inexact big)) and (= (inexact big) (+ big 1)) would both be
+  true with this approach ... whereas (= (- big 1) (+ big 1)) is false.
+  Converting inexact values to exact numbers that are the same (in the sense
+  of =) to them will avoid this problem, though special care must be taken
+  with infinities.
+
+The tower did the first thing.  gnumcmp converted both sides with realtod and
+compared doubles whenever either side was a flonum, and realeq -- which is what
+= reaches, through gnumeqn -- did the same in one line of its own.  The
+report's own example reproduced exactly as written:
+
+                                 before      after    interpreter
+  (= (- big 1) (inexact big))      #t         #f          #f
+  (= (inexact big) (+ big 1))      #t         #f          #f
+  (= (- big 1) (+ big 1))          #f         #f          #f
+
+Two things are worth recording about how this was found and fixed.
+
+The first is that fixing gnumcmp alone fixes <, <=, > and >= and leaves =
+broken, because = does not go through it.  The harness made that visible --
+do_geqn calls gnumeqn while do_glt and its three siblings call gnumcmp -- and
+without looking it would have been easy to patch the comparison everyone talks
+about and miss the one the example uses.
+
+The second is which sites must NOT be changed.  Eleven places in the tower ask
+isflo(xt) || isflo(yt).  Two are the predicates above.  The other nine are
+gcd, lcm, the four quotient/remainder pairs, make-rectangular, and min and max,
+and all of those are arithmetic, where R7RS makes inexactness contagious on
+purpose: min and max are specified to return an inexact result if any argument
+is inexact, so coercing is the correct behaviour there and converting to exact
+would be the bug.  The rule is about predicates, not about operations.
+
+The fix converts the inexact side with dtorat, which is exact -- a finite
+flonum is a dyadic rational -- and compares with ratcmp or rateq.  A NaN has no
+exact value and answers false for every predicate; an infinity has none either
+and lies beyond every exact number, so its sign settles an ordering and makes
+an equality false.  Negative zero needs nothing: dtorat sends -0.0 to exact 0,
+and R7RS says these predicates do not distinguish inexact zero from inexact
+negative zero.
+
+Nothing in the eight existing utower suites covered a mixed-exactness
+comparison -- all eight passed before and after -- so the cases are now
+mx-in.txt, 38 lines over the bignum gap at 2^60, ratnums against flonums, both
+zeros, NaN against each predicate, and infinities on both sides.  It fails six
+times on the unfixed tower and passes clean on the fixed one.
+
+The same code is in two places, lib/skint/compile/srt/tower/utower.c for
+compiled programs and work/utower/tower.c standalone, and both carry the fix.
