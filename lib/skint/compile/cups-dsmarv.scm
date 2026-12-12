@@ -3092,8 +3092,8 @@
                         [(open-output-file) "openout"]
                         [(%open-input-file) "openin2"]
                         [(%open-output-file) "openout2"]
-                        [(%open-binary-input-file) "openin2"]
-                        [(%open-binary-output-file) "openout2"]
+                        [(%open-binary-input-file) "openinb"]
+                        [(%open-binary-output-file) "openoutb"]
                         [(open-input-string) "sinport"]
                         [(get-output-string) "getostr"]
                         [(open-input-bytevector) "binport"]
@@ -3205,7 +3205,7 @@
      [(eq? name 'jiffies-per-second)
       ;; scmrt jiffies are milliseconds (see ds-jps-unit)
       (ds-e (list 'const 'ac 4003))]
-     [(memq name '(file-exists? delete-file))
+     [(memq name '(file-exists? %delete-file))
       (ds-gen-value (car rands) scope)
       (ds-e (list 'set "$ac"
                   (list 'rep 'bool_obj
@@ -3300,7 +3300,8 @@
              (when (and (memq name '(< <= > >= = eq? eqv? equal?
                                      fx=? fx<? fx<=? fx>? fx>=? fx!=?
                                      fl=? fl<? fl<=? fl>? fl>=? fl!=?
-                                     char=? char<? char>? char<=? char>=? boolean=?))
+                                     char=? char<? char>? char<=? char>=? boolean=?
+                                     string=?))
                         (not (= (length ss) 2)))
                ;; n-ary comparison: pairwise chain, ANDed
                (cond [(< (length ss) 2) (ds-e (list 'const 'ac 1))]
@@ -3330,7 +3331,8 @@
              (unless (and (memq name '(< <= > >= = eq? eqv? equal?
                                        fx=? fx<? fx<=? fx>? fx>=? fx!=?
                                        fl=? fl<? fl<=? fl>? fl>=? fl!=?
-                                       char=? char<? char>? char<=? char>=? boolean=?))
+                                       char=? char<? char>? char<=? char>=? boolean=?
+                                       string=?))
                           (not (= (length ss) 2)))
                (cond [(and (memq name '(/ fl/)) (= (length ss) 1))
                       ;; one-argument / and fl/ are reciprocals:
@@ -4177,7 +4179,7 @@
                       get-environment-variable
                       close-input-port close-output-port close-port
                       flush-output-port read-char peek-char read-line
-                      file-exists? delete-file %system
+                      file-exists? %delete-file %system
                       make-string number->string %string->list1
                       string->number)) 1]
         [(memq name '(cons set-box!)) 2]
@@ -4417,26 +4419,19 @@
       (unless (memq g kept-gids)
         (set! kept-gids (cons g kept-gids))
         (when (memq g all-define-gids) (set! defined (cons g defined)))
+        ;; [cco] A gid can have BOTH a lambda definition, and so a proc, and a
+        ;; later non-lambda defining form: (define (f x) x) then (set! f car).
+        ;; These two were arms of one cond, so the proc won and the
+        ;; assignment's free globals -- car here -- were never kept.  Nothing
+        ;; downstream then made car's wrapper or its alias to the shadow
+        ;; library's definition, its slot stayed #f, and the assignment stored
+        ;; that: (set! f car) left f holding #f, and calling it reported
+        ;; "argument is not a procedure: #f".  Mentioning car anywhere else in
+        ;; the program hid it, that reference keeping the gid by itself.  So
+        ;; the nonlambda-defs step is now taken as well as the proc one, not
+        ;; instead of it.
         (cond [(assq g *ds-global-procs*) =>
-               (lambda (pr)
-                 (keep-proc! (cdr pr))
-                 (cond [(assq (cdr pr) twin-of-gidproc) =>
-                        (lambda (tp) (keep-proc! (cdr tp)))]))]
-              [(assq g nonlambda-defs) =>
-               (lambda (pr)
-                 ;; a gid may be defined by several forms (a
-                 ;; library body and its included polyfill can
-                 ;; both define it; the later store wins at
-                 ;; runtime) -- keep the lambda nodes and free
-                 ;; globals of every defining form, not just the
-                 ;; first in the alist
-                 (for-each
-                  (lambda (d)
-                    (when (eq? (car d) g)
-                      (for-each keep-gid! (ds-free-globals (cdr d)))
-                      (for-each keep-node!
-                                (ds-lambda-nodes (cdr d)))))
-                  nonlambda-defs))]
+               (lambda (pr) (keep-proc! (cdr pr)))]
               ;; an undefined Skint-auxiliary global (%map1 &c)
               ;; with a same-named shadow definition: keep that
               ;; definition so the aliasing pass in
@@ -4448,7 +4443,29 @@
                                   (ds-global-prim-name g))
                              (car gs)]
                             [else (loop (cdr gs))])))
-               => keep-gid!])))
+               => keep-gid!])
+        ;; [cco] And a gid may have SEVERAL lambda defining forms, each of
+        ;; which main compiles into a closure of its own and stores.  Keeping
+        ;; one of them -- the twin the gid proc is paired with -- left the
+        ;; others unnamed, and the closure allocation for one of those asked
+        ;; ds-label for an entry that was #f: "not a label" #f, which is what
+        ;; calling f in (define (f x) x) (set! f (lambda (x) (* x 3))) (f 4)
+        ;; reported.  Every such form is reachable once the gid is kept, so
+        ;; every one of their node procs is kept, as the nonlambda step below
+        ;; does for the non-lambda defining forms.
+        (for-each (lambda (ng) (when (eq? (cdr ng) g) (keep-node! (car ng))))
+                  node->gid)
+        ;; a gid may be defined by several forms (a library body and its
+        ;; included polyfill can both define it; the later store wins at
+        ;; runtime) -- keep the lambda nodes and free globals of every
+        ;; defining form, not just the first in the alist
+        (when (assq g nonlambda-defs)
+          (for-each
+           (lambda (d)
+             (when (eq? (car d) g)
+               (for-each keep-gid! (ds-free-globals (cdr d)))
+               (for-each keep-node! (ds-lambda-nodes (cdr d)))))
+           nonlambda-defs))))
     (define (scan-body! p)
       (for-each keep-gid! (ds-free-globals (proc-body p)))
       (unless (assq p twin-of-gidproc)
@@ -4537,8 +4554,26 @@
     (let ([mscope (list mfr)])
       (for-each
        (lambda (f)
+         ;; [cco] Only the FIRST top-level store of a lambda to a global is its
+         ;; definition.  A second one -- another define of the same name, or
+         ;; (set! f (lambda ...)) -- used to come here too and register a
+         ;; second proc under the same key in *ds-global-procs*, where assq
+         ;; then answered whichever was registered last.  The other was left
+         ;; out of the shakedown while main still stored a closure for its
+         ;; form, so the closure allocation asked ds-label for an entry the
+         ;; naming pass had never set: "not a label" #f.
+         ;; R7RS 5.3.1 makes a top-level define "essentially
+         ;; the same effect as the assignment expression (set! ...)" once the
+         ;; variable is bound, so a repeat goes to the else arm below: it is
+         ;; scanned as a plain assignment, which marks the global assigned and
+         ;; builds the lambda as an ordinary node.  The wrapping idiom
+         ;; (set! f (let ((old f)) (lambda ...))) always took that path, its
+         ;; right-hand side not being a bare lambda, so this fault never
+         ;; reached it -- it failed on the keep-gid! one instead, the let being
+         ;; a non-lambda defining form.
          (cond [(and (varassign-exp? f) (global-id? (varassign-exp->id f))
-                     (lambda-exp? (varassign-exp->exp f)))
+                     (lambda-exp? (varassign-exp->exp f))
+                     (not (assq (varassign-exp->id f) *ds-global-procs*)))
                 (ds-scan-lambda (varassign-exp->exp f)
                                 (lambda-exp->ids (varassign-exp->exp f)) #f
                                 (lambda-exp->body (varassign-exp->exp f))
@@ -4546,7 +4581,8 @@
                 ;; the store itself is generated as a statement
                 (ds-scan-exp (varassign-exp->exp f) mscope)]
                [(and (varassign-exp? f) (global-id? (varassign-exp->id f))
-                     (ilambda-exp? (varassign-exp->exp f)))
+                     (ilambda-exp? (varassign-exp->exp f))
+                     (not (assq (varassign-exp->id f) *ds-global-procs*)))
                 (ds-scan-lambda (varassign-exp->exp f)
                                 (ilambda-exp->ids (varassign-exp->exp f))
                                 (ilambda-exp->id (varassign-exp->exp f))
@@ -4737,7 +4773,26 @@
 
 (define (ds-build-module modname)
   (let* ([units (reverse *ds-units*)]
-         [cmap (if *ds-dedup?* (ds-canon-map units)
+         ;; [cco] The dedup is a SIZE optimization -- identical units collapse
+         ;; into one func -- and it is also, on a machine-generated program,
+         ;; most of the compile.  Measured with the front end only: a cond of
+         ;; 1200 clauses spends 16.3 s of its 27.6 s in ds-canon-map, and
+         ;; 5287 units from 2000 top-level definitions spend 19.3 s of 41.6 s
+         ;; there.  The reason is in ds-canon-map: up to seven passes, each
+         ;; lowering every unit and then comparing the lowered tree against
+         ;; every group it has so far with equal?, with a name lookup that is
+         ;; an assq over all the units inside that.  Nothing here is wrong,
+         ;; and nothing a person writes reaches the sizes where it shows.
+         ;;
+         ;; So level 0 means "do not dedup", which is the first meaning any
+         ;; optimization level has been given, and it is the one that was
+         ;; actually needed: the 5000-clause cond goes from over 300 s to
+         ;; 33 s, and the 5000-definition program from over 300 s to 196 s,
+         ;; for a module about 1.6 times the size.  The default is unchanged,
+         ;; so the output of every program compiled before this is too.
+         ;; See doc/internals/notes.md, note 29.
+         [cmap (if (and *ds-dedup?* (> (cp-optimize) 0))
+                   (ds-canon-map units)
                    (map (lambda (u) (cons (car u) (car u))) units))]
          [canon (lambda (nm)
                   (cond [(assoc nm cmap) => cdr] [else nm]))]
@@ -4826,8 +4881,10 @@
 
 ;; Optimization level, an exact integer 0..3.  Level 1 is the default
 ;; and means what the compiler does today, so that packaging changed no
-;; behaviour; the other levels are accepted and validated but not yet
-;; interpreted.  Do not invent meanings for them before there is
+;; behaviour.  Level 0 skips the unit dedup, which is where a
+;; machine-generated program spends most of its compile; see the comment
+;; in ds-build-module.  Levels 2 and 3 are accepted and validated but
+;; not yet interpreted.  Do not invent meanings for them before there is
 ;; something to attach. [cco]
 (define cp-optimize
   (make-parameter 1

@@ -2827,7 +2827,10 @@ define_instruction(quo) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
     if (unlikely(y == fixnum_obj(0))) fail("division by zero");
-    ac = fixnum_obj(fxquo(get_fixnum(x), get_fixnum(y)));
+    /* FIXNUM_MIN/-1 is the one quotient that is not a fixnum: notes.md [11] */
+    if (unlikely(x == fixnum_obj(FIXNUM_MIN) && y == fixnum_obj(-1)))
+      ac = hp_flonum_obj(-(double)FIXNUM_MIN);
+    else ac = fixnum_obj(fxquo(get_fixnum(x), get_fixnum(y)));
   } else {
     double dx, dy, dz;
     if (likely(is_flonum(x) && flisint(dx = get_flonum(x)))) /* ok */;
@@ -2866,7 +2869,9 @@ define_instruction(mqu) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
     if (unlikely(y == fixnum_obj(0))) fail("division by zero");
-    ac = fixnum_obj(fxmqu(get_fixnum(x), get_fixnum(y)));
+    if (unlikely(x == fixnum_obj(FIXNUM_MIN) && y == fixnum_obj(-1)))
+      ac = hp_flonum_obj(-(double)FIXNUM_MIN);
+    else ac = fixnum_obj(fxmqu(get_fixnum(x), get_fixnum(y)));
   } else {
     double dx, dy;
     if (likely(is_flonum(x))) dx = get_flonum(x);
@@ -3036,7 +3041,10 @@ define_instruction(max) {
 
 define_instruction(neg) {
   if (likely(is_fixnum(ac))) {
-    ac = fixnum_obj(-get_fixnum(ac));
+    long lx = get_fixnum(ac);
+    /* -FIXNUM_MIN is not a fixnum: notes.md [11] */
+    if (likely(lx != FIXNUM_MIN)) ac = fixnum_obj(-lx);
+    else ac = hp_flonum_obj(-(double)lx);
   } else if (likely(is_flonum(ac))) {
     ac = hp_flonum_obj(-get_flonum(ac));
   } else failactype("number");
@@ -3045,7 +3053,9 @@ define_instruction(neg) {
 
 define_instruction(abs) {
   if (likely(is_fixnum(ac))) {
-    ac = fixnum_obj(fxabs(get_fixnum(ac)));
+    long lx = get_fixnum(ac);
+    if (likely(lx != FIXNUM_MIN)) ac = fixnum_obj(fxabs(lx));
+    else ac = hp_flonum_obj(-(double)lx);
   } else if (likely(is_flonum(ac))) {
     ac = hp_flonum_obj(fabs(get_flonum(ac)));
   } else failactype("number");
@@ -3055,7 +3065,9 @@ define_instruction(abs) {
 define_instruction(gcd) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
-    ac = fixnum_obj(fxgcd(get_fixnum(x), get_fixnum(y)));
+    long lx = get_fixnum(x), ly = get_fixnum(y);
+    if (likely(lx != FIXNUM_MIN && ly != FIXNUM_MIN)) ac = fixnum_obj(fxgcd(lx, ly));
+    else ac = hp_flonum_obj(flgcd((double)lx, (double)ly));
   } else {
     double dx, dy;
     if (likely(is_flonum(x))) dx = get_flonum(x);
@@ -5103,31 +5115,51 @@ static obj *rds_sexp(obj *r, obj *sp, obj *hp)
     } break; 
     case 'l': {
       size_t n = rds_size(port), i;
-      spush(port); /* sref(0)=port */
-      for (i = 0; i < n; ++i) {
-        ra = sref((int)i); hp = rds_elt(r, sp, hp); 
-        if (is_eof(ra)) { sdrop(i+1); return hp; } else spush(ra);
-      }
+      /* [cco] The elements used to be pushed onto the root stack, a slot
+       * each, and nothing on this path checks the stack: past VM_STACK_LEN
+       * a literal that long ran off the end of the register file and
+       * segfaulted.  Nothing could reach it while the reader itself could
+       * not read a list that long; both the reader and xpand-sexp->datum
+       * handle one now, so this is the place that had to stop counting on
+       * the stack.  The spine is allocated first with null cars -- null
+       * rather than whatever is there, because a collection inside rds_elt
+       * will scan these cells -- and each element is stored as it arrives.
+       * The cursor lives in a stack slot, not a C local: every rds_elt can
+       * collect, and a collection moves the pairs it is walking.
+       * See doc/internals/notes.md, note 28. */
+      spush(port);                    /* sref(0)=port */
       hreserve(pair_bsz()*n, sp-r);
       ra = null_obj();
+      for (i = 0; i < n; ++i) { *--hp = ra; *--hp = null_obj(); ra = hend_pair(); }
+      spush(ra);                      /* sref(0)=list,   sref(1)=port */
+      spush(ra);                      /* sref(0)=cursor, sref(1)=list, sref(2)=port */
       for (i = 0; i < n; ++i) {
-        *--hp = ra;  
-        *--hp = sref((int)i);  
-        ra = hend_pair();
-      }      
-      sdrop(n+1);
+        ra = sref(2); hp = rds_elt(r, sp, hp);
+        if (is_eof(ra)) { sdrop(3); return hp; }
+        pair_car(sref(0)) = ra;
+        sref(0) = pair_cdr(sref(0));
+      }
+      ra = sref(1);
+      sdrop(3);
     } break; 
     case 'v': {
       size_t n = rds_size(port), i;
-      spush(port);
-      for (i = 0; i < n; ++i) {
-        ra = sref((int)i); hp = rds_elt(r, sp, hp); 
-        if (is_eof(ra)) { sdrop(i+1); return hp; } else spush(ra);
-      }
+      /* [cco] as the list case above, and for the same reason: the vector
+       * is allocated with null slots, rooted in a stack slot, and filled as
+       * the elements arrive */
+      spush(port);                    /* sref(0)=port */
       hreserve(vector_bsz(n), sp-r);
-      hp -= n; memcpy(hp, sp-n, n*sizeof(obj));      
+      hp -= n;
+      for (i = 0; i < n; ++i) hp[i] = null_obj();
       ra = hend_vector(n);
-      sdrop(n+1);
+      spush(ra);                      /* sref(0)=vector, sref(1)=port */
+      for (i = 0; i < n; ++i) {
+        ra = sref(1); hp = rds_elt(r, sp, hp);
+        if (is_eof(ra)) { sdrop(2); return hp; }
+        vector_ref(sref(0), i) = ra;
+      }
+      ra = sref(0);
+      sdrop(2);
     } break;
     case 's': case 'y': {
       cbuf_t *pcb = newcb();
@@ -5628,7 +5660,11 @@ static obj *rds_intgtab(obj *r, obj *sp, obj *hp)
       case 'p': {
         lcode = lbuf; assert(pe->enc);
         pe0 = pe->enc; pe1 = pe0 + strlen(pe0) + 1; assert(*pe1);
-        sprintf(lbuf, "%%!0.0u?{%s]1}.0d,.1a,,#0.0,&1{%%2.1u?{.0]2}.1d,.2a,.2%s,:0^[22}.!0.0^_1[12", pe1, pe0);
+        /* The accumulator starts at the identity element and the walk
+           covers every argument, so one argument is folded rather than
+           returned untouched: notes.md [12].  Two pushes before the box, as
+           before, so the frame is unchanged. */
+        sprintf(lbuf, "%%!0.0u?{%s]1}.0,%s,,#0.0,&1{%%2.1u?{.0]2}.1d,.2a,.2%s,:0^[22}.!0.0^_1[12", pe1, pe1, pe0);
       } break;
       /* fx/-like procedures, one to two arguments */
       case 'm': {

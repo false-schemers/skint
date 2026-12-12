@@ -330,3 +330,797 @@ A word that does is either foreign or left over from an earlier cycle in a block
 now dead, and the dump distinguishes the two by showing where it sits. The cost is a
 second pass over the space at every collection, which is why they are a separate build
 and not part of the collector.
+
+### [11] The one fixnum that cannot be negated
+
+Fixnums are 30 bits wide, so their range is asymmetric: FIXNUM_MIN is -536870912
+and FIXNUM_MAX is 536870911, and -FIXNUM_MIN is therefore not a fixnum.  Every
+operation that can produce it has to say what it does instead, and there are three
+different answers in the tree.
+
+The fixnum-specific instructions -- ineg, iabs, igcd and the rest, which is what
+(skint fx) and the fx integrables compile to -- wrap.  That is their contract: the
+operands and the result must be fixnums, and what happens when they are not is
+unspecified.  The ASSERT calls in their n.c bodies record the contract rather than
+check it, because ASSERT expands to nothing (n.h:227).
+
+The generic instructions have to answer with a number.  In a tower build they leave
+the fast path and go through tower_unary or tower_binary to the fatnum covers, which
+return a bignum; that is what add already did by computing in int64_t and testing
+the result against the fixnum range.  In a towerless build there is no bignum, and
+the convention add established is a flonum: (+ 536870911 1) is 536870912.0, not a
+wrapped fixnum.
+
+Four generic instructions had neither test and wrapped: neg, abs, gcd and the
+tower's magn.  The towerless magn needs no fix of its own because it is goi(abs).
+The cases that reach the boundary are narrow -- gcd only overflows when the answer
+is exactly -FIXNUM_MIN, which needs one operand to be FIXNUM_MIN and the other to
+be zero or itself -- so the guard routes any FIXNUM_MIN operand off the fast path
+rather than testing the result.  lcm has no instruction of its own and was wrong
+only through abs and gcd.
+
+### [12] One argument is not the identity function
+
+The integrables of class 'p' -- +, *, gcd, bitwise-and/ior/xor and the fx and fl
+versions of them -- take any number of arguments, and both the compiler and the
+runtime used to turn a one-argument call into the argument itself.  The compiler
+did it by applying the operation (length args) - 1 times, which is zero times for
+one argument; the runtime's fold did it by seeding its accumulator with the first
+argument and walking the rest.
+
+For + and * that gives the right value, which is why it stood for so long, but it
+is wrong twice.  (gcd -4) must be 4, because a gcd is never negative, and (+ "a")
+must be an error, because nothing had looked at the argument at all.  The same held
+for (bitwise-and "x") and for (bitwise-ior 1.5), which needs an exact integer.
+
+Every operation in the class has an identity element, and the table already carries
+it as the second field of enc -- '0 for + and gcd, '1 for *, '(i-1) for the ands,
+'(j+inf.0) for flmin -- because the zero-argument call needs it.  So one argument is
+now folded against that element.  (gcd x) becomes gcd(x, 0), which is the absolute
+value; (+ x) becomes x + 0, which type-checks x and leaves its value alone.  The
+identity is what makes this safe for every member at once rather than needing a rule
+per operation.
+
+Two places had to change, which is why a one-argument call was wrong whether it was
+inlined, applied, or reached through a variable: the #\p clause of the codegen in
+pre/t.scm, and the 'p' lcode that rds_intgtab builds in i.c.  The lcode is hand-
+written VM code, and the edit keeps the same two pushes before the box, so the frame
+is unchanged; what moved is only which values they are.  Changing pre/t.scm means
+regenerating t.c, and the generation reaches a fixpoint in one step.
+
+min and max are class 'x' and were right already: one argument is the answer for
+them.  - and / are class 'm', which has its own one-argument form, negation and
+reciprocal.  lcm is not an integrable at all.
+
+### [13] Where the default output port comes from
+
+R7RS lets display, write, write-simple, write-shared, write-char and newline be
+called without a port, in which case they write to the current output port.  In a
+compiled program they wrote to stdout instead, so a parameterized
+current-output-port was ignored and with-output-to-file put its text on the
+terminal.  write-string was right, which is what made the shape of the defect
+visible: it is an ordinary definition in clib/scheme/base.sld whose no-port case
+passes (current-output-port) by hand, while the six wrong ones are cover macros
+that forward whatever arguments they were given straight to the builtin.  A
+builtin called with one argument reaches the runtime's stdout-only writer.
+
+The runtime does hold a current output port -- %current-output-port and
+%set-current-output-port! in (skint hidden) -- and clib's current-output-port is a
+cover over that pair, which is how parameterize moves it.  So the cell was there
+all along and the no-port call simply never consulted it.
+
+Skint answers this one layer down.  Its i.h gives each of these instructions a
+second enc field of "Po", which is the cout instruction, and the codegen emits that
+as the default operand: a one-argument display compiles to a two-argument one whose
+port is the current output port.  The interpreter therefore has no such bug.  For a
+compiled program the cover macro is that same call-site layer, so the fix is the
+same fix in the same place: the one-argument clause of each cover, and the no-port
+branch of each residual lambda, now pass (%current-output-port).
+
+The cost is one cout instruction per no-port call, which is what Skint already
+pays.  Nothing else defaults a port wrongly: write-u8, write-bytevector and the
+whole input side -- read-char, peek-char, read-line, read-string, read-u8, peek-u8,
+char-ready?, u8-ready? and read -- were all verified to honour the parameter.
+
+### [14] What make-promise returns for a promise
+
+R7RS 4.2.5 says of make-promise that if its argument is already a promise, that
+promise is returned.  Skint's definition always wrapped, so (make-promise p) was
+a fresh promise whose value was p: eq? said the two were different, and forcing
+the outer one handed back the inner promise rather than the value it stood for.
+The fix is the test the standard describes, and the whole of it is one branch.
+
+The part that needed thought is delay.  Skint derives it from the other two,
+(delay x) expanding to (delay-force (make-promise x)), so putting the test in
+make-promise would change delay too.  Forcing a promise whose thunk returns
+another promise does not stop there: force copies the inner promise's state
+into the outer box and goes round again, so an absorbed promise is forced
+rather than returned.  (delay (delay 2)) would then force to 2, and any
+expression under delay that happens to evaluate to a promise would lose a level.
+Chibi, Gauche and Foment all return the inner promise there, so delay now calls
+make-eager-promise, which is private, and only the exported procedure tests its
+argument.  Chibi draws the same line, its delay using an internal constructor
+rather than make-promise.
+
+make-lazy-promise was already private in exactly this way, so the two internal
+constructors now sit together and the exported name is the only one that
+interprets what it is given.  The change is in pre/s.scm, which s.c is generated
+from, and in the clib copy at lib/skint/compile/clib/scheme/lazy.sld; the two
+implementations of (scheme lazy) carried the same definition and so the same
+defect.
+
+### [15] A payload byte is unsigned
+
+The ascii block of n.h and n.c read a string or port byte with plain char,
+which is signed on every target skint is built for.  The places that did it:
+unextc and unextc_check, which the port read and peek paths go through;
+udecode and sdataget, which have no caller there; mapsdata, which string-upcase
+and its relatives map a ctype function over; sdatacmp_ci; and sdatahash.
+string_get had the cast already, which is why string-ref was right and
+read-char was not.
+
+The visible failure was a crash, and the amplification is worth knowing.
+read-char of a byte over 0x7F produced -61 for 0xC3, and char_obj masks its
+argument to 24 bits, so the character was 0xFFFFC3 -- 16777155.  Nothing
+checks that, and the next char predicate indexed the ctype table with it:
+#\x followed by any non-ASCII byte segfaulted in char-alphabetic?, from source
+or from a string port.  A negative value on its own would have stayed inside
+glibc's table, which defines indices -128 to -1 as mirrors of 128 to 255; it
+was the mask that turned a small negative number into a wild one.
+
+That mirroring also hid the second half.  tolower of -61 is -61 on MSVC and
+195 on glibc, so sdatacmp_ci ordered the high bytes before the ASCII ones on
+one toolchain and not the other: (string-ci<? "e-acute" "z") answered #t under
+MSVC while (string<? "e-acute" "z") answered #f, string<? going through memcmp
+and therefore being unsigned all along.  The C standard says a ctype function
+takes a value representable as unsigned char, or EOF, and nothing else; glibc
+accepting more than that is an extension, and building on it meant the defect
+was only reproducible on the toolchain the project actually ships with.
+
+sdatahash was wrong in the same way and harmless, equal strings still hashing
+equally.  It is cast too, so that no reader has to work out which of them
+mattered.  The unicode build is unaffected throughout: opt/n_unicode.c has its
+own definitions for all of these and decodes UTF-8 with explicit masks.
+
+### [16] Why map may not reverse its accumulator in place
+
+R7RS says of map, string-map and vector-map, in the same words each time, that
+if multiple returns occur from the procedure then the values returned by
+earlier returns are not mutated.  A continuation captured inside the mapped
+procedure and invoked after map has returned is such a multiple return.
+
+%map1, %map2 and %map built the result by consing onto an accumulator and
+finishing with reverse!.  The accumulator is fresh, so a single return is fine.
+A second return re-enters the loop at the element the continuation was captured
+at, where the accumulator still holds the pairs of the first pass -- and
+reverse! has already rewired them.  The earlier result is mutated, and the
+second pass then walks the rewired structure, so the answers come out tangled
+rather than merely stale: three returns of a three-element map produced
+((10 200 30) (30 20 10 200 30) (30 100 10 200 30)).
+
+The fix is reverse, and the cost is one more list's worth of pairs per call.
+The shape that would avoid it, building the result on the way back out of a
+non-tail recursion, allocates exactly the pairs of the result and allocates
+them afresh on each return, so it conforms -- but skint's non-tail recursion
+runs out between 50,000 and 100,000 frames, while map today handles a list of
+a million.  Trading a factor of twenty in the length map accepts for one list
+of pairs is not a trade worth making.  Chibi reaches the same conclusion from
+the other direction: its map has exactly this accumulator shape and spells the
+last step reverse.
+
+The same change was made in the clib copy in clib/scheme/base.sld, which left
+the reverse! defined there with no caller.  The reader's own reverse! calls,
+in both implementations, are not affected: they pass the list straight to
+list->string or string->symbol, and no user code runs inside the reader that
+could capture a continuation across them.
+
+What this does not fix is the single-sequence path of string-map and
+vector-map.  Those allocate the result first and fill it with string-set! or
+vector-set!, so a second return writes over the object the first return already
+handed back; the test sees the same string three times.  Their multi-sequence
+paths go through map and are now correct, which is why vector-map over two
+vectors passes while vector-map over one does not.
+
+### [17] delete-file has to signal
+
+R7RS 6.14 says delete-file deletes the named file if it exists and can be
+deleted, and that if it does not exist or cannot be deleted, an error that
+satisfies file-error? is signaled.  The builtin answered a boolean and nothing
+looked at it.
+
+The shape to copy was already in the file: %open-input-file and its three
+relatives are hidden builtins that answer #f, and open-input-file and its
+relatives are ordinary definitions in pre/s.scm that raise through file-error.
+So the F1 instruction is renamed %delete-file in i.h and delete-file becomes
+such a definition.  A hidden builtin needs no entry in pre/t.scm -- it belongs
+to no library and is reached only through (skint hidden) -- so t.c does not
+move.  rename-file is left alone: it is not in R7RS, and a boolean is the right
+answer for it.
+
+Renaming an integrable costs TWO bootstrap generations rather than one.  The
+first regeneration is done by a binary that does not yet know %delete-file, so
+the call comes out as a global reference; the rebuilt binary knows it and emits
+the F1 opcode inline.  Generation two is the fixpoint.  A check that stops at
+the first generation reports a spurious failure here.
+
+The compiled side needs the same name in four more places: the clib's
+(scheme file) imports %delete-file from (skint hidden) and carries the same
+wrapper, and the primitive tables in cups-base.scm and cups-dsmarv.scm key on
+the integrable's name, so each of them spells %delete-file now.
+
+What the change made visible, on Windows only, is that a dropped port holds its
+OS handle.  Windows refuses to delete a file another handle has open, so a
+delete that used to return #f now raises.  Escaping out of with-input-from-file
+or call-with-port by invoking a continuation leaves the port open in both
+implementations -- R7RS has call-with-port close the port when the procedure
+returns, and says nothing about an escape -- but skint then closes it when the
+collector reaches it, and a probe shows exactly that: the delete raises before
+(%gc) and succeeds after.  The compiled runtime does not close a collected
+port, so the handle is held for the life of the program, and the conformance
+parcel's own teardown aborts there.  That is a runtime defect of its own, not
+part of this one, and nothing outside Windows will show it.
+
+### [18] A binary file port in a compiled program
+
+%open-binary-input-file and %open-binary-output-file both compiled to openin2
+and openout2, the ordinary text-file openers, so a compiled program had no
+binary file ports at all.  Three things followed from that, and only the first
+was documented.
+
+binary-port? answered #f and textual-port? answered #t, because port_flags
+reads the port's kind and the kind did not record the mode.  The comment there
+said as much: there was nothing truthful to report.
+
+The stream was a TEXT stream.  On Windows that means CRLF translation in both
+directions and byte 26 read as end of file, which is why read-bytevector of
+10 13 26 128 came back as 10 13.  Skint opens these with "rb" and "wb" (i.c).
+
+And read-u8 is read-char plus char->integer in the shadow (scheme base), so a
+byte went through the UTF-8 coder: write-u8 of 206 put two bytes in the file,
+and reading a file holding 0xCE 0xBB gave one character 0x3BB rather than two
+bytes.  The round trip looked right -- the test for byte 255 passed -- because
+both directions were wrong in the same way.  What was on disk was not what the
+program wrote.
+
+The fix is a bin flag on portpay_t rather than two new port kinds.  Skint marks
+binary the same way, with SPT_BINARY in the port-type table rather than with a
+separate dispatch, and a flag keeps every path that tests PORT_FIN or PORT_FOUT
+working untouched -- port_free among them, which closes exactly those two kinds,
+so a new kind would have leaked the handle of every binary port.  port_getc and
+port_write_char answer raw bytes when the flag is set, which costs one test on
+a path that already branches on the kind.  read-char and write-char on a binary
+port are an error in R7RS, so there is no contract to break by making them
+byte-faithful.
+
+Adding a runtime entry point touches five files, and leaving any one out fails
+late: the function and its name in scmrt.c's rename block, its declaration in
+scmrt.h -- which is the module interface wcpl reads, and the one a C-only build
+does not need, so the cl target linked and the wasm target did not -- the
+slow-path wrapper and ITS rename in scmi.c, the two declarations in the .mvh
+files, the MARV macro pair in scmi.mvh, and the name the back end emits in
+cups-dsmarv.scm.
+
+### [19] Where 'p' belongs, and where the case tables live
+
+Two syntaxes for a flonum outside radix 10 are accepted here and neither is in
+R7RS, which has no <decimal R> for any R but 10 (7.1.1) and therefore asks for
+#f: a radix point with an exponent after 'e', whose digits are read in the
+radix in force, and an exponent after 'p', whose digits are decimal and which
+scales by a power of two.  po2b_atod in n.c implements both, for radix 2, 4, 8
+and 16; strtognum then passes only 2, 8, 10 and 16, so radix 4 is reachable at
+the conversion layer and refused above it.
+
+skip_decimal in opt/n_tower.c accepted 'p' for any radix under 25, radix 10
+included, while radix 10 converts through C strtod, which knows 'p' only inside
+a hex literal.  So strtod stopped at the marker, nothing checked that the token
+was consumed, and the exponent was DROPPED: "1p3" read as 1.0 rather than 8.0
+or #f.  A towerless build has always answered #f, because its strtonum4 (n.c)
+requires the whole string when endp is NULL and the tower's does not.  The
+towerless answer is the intended one: doing 'p' properly in radix 10 needs the
+full tower, and a floating-point syntax that depends on whether the tower is
+built in is the wrong trade.  So the scanner now takes 'p' for the power-of-two
+radices only, and the two builds agree.  Nothing prints a decimal 'p': dntostr
+emits it only from the case 2/4/8/16 branch, where mode 'a' is the hex variant
+of 'e'.
+
+The compiled library carries Skint's case tables, not its own: uprops, utolc,
+utouc and ufold in srt/scmrt.c are word-for-word the arrays in
+opt/n_unicode.c, and ucase_to and uprop are the same binary search over them.
+The only differences are out of reach -- above U+10FFFF Skint answers -1 and
+the runtime answers the character -- and utotc is left out because nothing in
+the compiled library set reaches titlecase.  A digest of char-upcase,
+char-downcase, char-foldcase, char-alphabetic?, char-numeric?,
+char-whitespace?, char-upper-case?, char-lower-case? and digit-value over
+every code point, surrogates aside, is identical in the interpreter and in a
+compiled program.  That digest is the cheap way to check it again: nine
+fixnum-sized numbers from one pass, in place of a million lines to diff.
+
+Both makefiles now list the opt/ sources among the object dependencies.  They
+are #included by i.c and n.c rather than compiled on their own, so an edit to
+one of them left every object stale, and an incremental build silently kept
+the old behaviour -- which cost two false readings of the change above, once
+under make and once under nmake.
+
+### [20] The filled buffer may not be the result
+
+string-map and vector-map each carry the sentence map carries, in the same
+words: if multiple returns occur from them, the values returned by earlier
+returns are not mutated.  The obvious implementation breaks it.  Allocate the
+result, fill it with vector-set!, return it -- and a continuation captured
+inside proc, invoked after the call has returned, re-enters the loop and writes
+over the very object the first return handed back.  Three returns of a
+three-element vector-map gave the same vector three times.
+
+The three implementations to hand all avoid it, and none of them by accident:
+chibi's vector-map walks the vector backwards consing a list and ends in
+list->vector; gauche's goes through vector-tabulate, which conses a list and
+ends in reverse-list->vector; foment's is a non-tail recursion building a list,
+also ending in list->vector.  Each pays a list to get a result that cannot be
+written again.  gauche keeps the in-place loop under the name vector-map!,
+which is what that shape is for.
+
+Here the buffer is kept and COPIED at the return instead, which is cheaper than
+any of those because the copy is one instruction: substring for the string and
+vector-append of one vector for the vector, both of which allocate and copy in
+C.  Measured on a 1000-element vector, 3000 calls, paired in one run and twice
+over: the old wrong loop 58 and 52 ms, vector-append 61 and 57, vector-copy 114
+and 105, going through map 130 and 127.  So the rule costs about a tenth here
+where the usual answer costs a factor of two.  vector-copy is slow for this
+because it reaches subvector-copy!, an interpreted do loop; vector-append is a
+single vapp instruction (i.c), which allocates the whole result and objcpys
+into it, for one argument as for any other.
+
+What the copy must not be is a flag that copies only after the first escape:
+the re-entered pass writes into the buffer BEFORE it reaches the return, so by
+then the damage is done.  The copy has to happen on the way out, every time.
+
+The multi-sequence paths needed nothing: they already go through map, which
+note 16 fixed.  That is why vector-map over two vectors was right while
+vector-map over one was not.  The clib copy in clib/scheme/base.sld takes the
+same two expressions, where substring is a builtin and vector-append an
+ordinary definition, so the vector copy costs a pass there.
+
+### [21] A non-ASCII symbol is written between bars
+
+R7RS 6.13.3 of write: "Symbols that contain non-ASCII characters are escaped
+with vertical lines."  Of display, in the next entry: "Symbols are not
+escaped."  Both are flat statements about what the procedures do, so there is
+nothing here for an implementation to choose.
+
+Skint printed such a name bare, and the reason is worth knowing because it says
+where the fix may NOT go.  cleansymname decides whether a name needs bars, and
+in a unicode build it reaches isnumsym, which consults uprop and calls a letter
+of any script an identifier character -- the reader's extension, deliberately
+so, and an ascii build has nothing of the sort because inisub_map is 0 from
+0x80 up.  But cleansymname has a second caller: the reader itself, at the
+in_numsym site, where a name it calls unclean is handed to strtonum4 instead.
+Putting the rule there would have made a bare non-ASCII identifier an error on
+input.  So asciisymname sits beside cleansymname at the one place the bars are
+decided, and the reader goes on accepting what it accepted.
+
+The compiled library needed the same split, and sym_class there carries the
+same `c >= 128` for the same reason.  It also had a second defect underneath,
+which only the string-port case showed: pr_str pushed the name's BYTES into a
+string port, which stores code points, so a displayed non-ASCII symbol came out
+as one code point per byte -- 206 and 187 in place of 955.  To a file port the
+bytes were already right, fputs doing no interpretation, which is why writing
+to stdout looked correct throughout.  pr_str and pr_bars now decode, through
+one utf8_at that answers a character at a time so the printer needs no buffer
+of its own, and pr_bars hands whole code points to pr_cp, which already serves
+both sinks.
+
+What goes between the bars is the character itself: R7RS 7.1.1 makes a
+<symbol element> any character other than a vertical line or a backslash, so
+only those two are escaped, plus the control characters skint already spelled.
+
+### [22] eqv? of a flonum is object identity, and the n-ary comparisons
+
+Two defects of the compiled runtime, both only there.
+
+eqv_p tested `a == b` and then, for two flonums, compared the DOUBLES.  The
+second test undoes the first: a flonum here is the bitwise complement of its
+double (mk_flonum), so two flonums are bit-identical exactly when their obj_t
+values are equal, which the first test already decides.  Comparing the doubles
+brought C's `0.0 == -0.0` back in, and R7RS 6.1 says eqv? answers #f when
+negative zero is distinguished -- which it is here: (/ 1.0 -0.0) is -inf.0 and
+-0.0 prints as itself.  equal? and memv go through eqv_p and were wrong with
+it.  So the whole of eqv_p is `a == b`, and the flonum branch is gone.  Skint
+compares bits for the same reason and has to say so out loud, because a build
+may box its flonums: "compare as bits to make sure two nans are eqv" (iseqv,
+n.c).  Here the boxing IS the bit pattern.  Two NaNs stay eqv? when they are
+the same object, which the report leaves unspecified either way.
+
+string=? answered #f for three equal strings because the back end's two lists
+of names that get the pairwise chain -- cups-dsmarv.scm, the `when` and the
+`unless` -- carry char=? and its relatives but not string=?.  It is the only
+string comparison that is a primitive at all; string<? and the rest are
+ordinary definitions in the clib and do their own n-ary walk, which is why
+nothing else showed it.
+
+The second half of that report entry was diagnosed as the residual applying a
+two-argument builtin, and the residual was in fact fine.  What fails is the
+WRAPPER: a primitive used in value position gets an eta-wrapper whose arity is
+ds-wrapper-arity, 2 for everything in *ds-prim-bin*, so applying one to three
+arguments is a fatal arity error.  That is not specific to string=? -- (apply
+char=? (list #\a #\a #\a)) died the same way.  The n-ary FOLDS escape it by
+being registered as binfolds, which are variadic; the comparisons have no such
+entry.  Rather than teach the back end to emit a variadic comparison wrapper,
+the twelve residuals chain pairwise in Scheme, which keeps every call to the
+builtin binary: it inlines as the primitive and no wrapper is synthesized at
+all.
+
+### [23] display has to label cycles too
+
+R7RS 6.13.3 leaves the display representation of most objects unspecified and
+then constrains it once: "display must not loop forever on self-referencing
+pairs, vectors, or records.  Thus if the normal write representation is used,
+datum labels are needed to represent cycles as in write."  A compiled program
+looped.
+
+The runtime already had everything.  Four entry points reach the same printer:
+write goes through write_circular_obj, which brackets it with sh_begin(o, 0)
+and sh_end, write-shared through write_shared_obj with all_sharing 1, and
+write-simple through write_obj with no pass at all -- correct, that being what
+write-simple is for.  display went through display_obj, which also had no pass.
+So the fix is the bracket, and nothing else: the label emission in pr_sink_1 is
+gated on sh_on alone and never looks at writep, so a display with the pass on
+prints labels while keeping unquoted strings and bare characters.
+
+Skint pays the same pre-pass on every display rather than deciding whether it
+is needed: its display instruction is oportputcircular(x, y, 1), which
+allocates a sharing table and runs stabcircular before a character goes out
+(n.c).  Measured here, paired in one run and twice over, 20,000 prints of a
+200-element list to a string port: display 1340 and 1327 ms, write 1325 and
+1377, write-simple 1133 and 1148.  So display now costs what write costs, and
+about a sixth more than write-simple.  For an atom it costs nothing, because
+sh_scan_cyc stops at the first header that is not a pair, box or vector --
+200,000 prints of a string or a fixnum are the same either way, inside the
+noise.
+
+### [24] exit runs the after thunks, and Skint already did
+
+R7RS 6.14 of exit: "Runs all outstanding dynamic-wind after procedures,
+terminates the running program", with a Note saying that requirement is exactly
+why it is not just the operating system's exit.  emergency-exit is the one
+defined to skip them.
+
+Skint conforms, and the mechanism is easy to walk past.  pre/s.scm reads
+
+```
+(define exit emergency-exit)
+...
+(let ([status (call/cc (lambda (k) (set! exit (%make-exit k)) 'continue))])
+  (unless (eq? status 'continue) (emergency-exit status)))
+```
+
+so the first definition is only the value exit holds until the prelude reaches
+that let.  There it captures its own continuation and REPLACES exit with a
+procedure that invokes it.  A later exit therefore escapes to the prelude's top
+level, and the escape itself reroots the dynamic state, which is what runs the
+afters; the let then sees a status other than 'continue and goes out through
+emergency-exit.  Reading only the define suggests the opposite.
+
+The compiled library had no such capture, and said so: "A compiled program has
+no REPL continuation for exit to escape to, so exit is emergency-exit here."
+True about the continuation and beside the point about the winds -- dynamic-wind
+there is Scheme over a *winders* list in clib/scheme/base.sld, so what the
+escape was for is reachable directly.  %unwind-all! winds that list back to the
+empty one, which runs every outstanding after and no before (the common tail of
+'() and anything is '()), and (scheme process-context)'s exit calls it before
+%exit.  emergency-exit does not, which is the whole distinction between them.
+
+Worth knowing for the interpreter: a continuation carries its dynamic state in
+slot 1 and closure->vector will show it, so
+
+```
+(vector-ref (closure->vector (call/cc (lambda (k) k))) 1)
+```
+
+is the dynamic state at that point, and %dynamic-state-reroot! of a state
+captured before anything was wound runs every outstanding after.  That is the
+route a conforming exit would have taken had the prelude's capture not already
+been there, and it needs no new instruction -- the dys opcode that reads the
+state has no Scheme-level name and does not need one.
+
+### [25] Reassigning a global the program also defines
+
+R7RS 5.3.1: at the outermost level a definition "has essentially the same
+effect as the assignment expression (set! <variable> <expression>) if
+<variable> is bound to a non-syntax value", and chapter 6 opens by saying a
+program may alter any binding it introduced by definition.  So a program may
+redefine or set! its own global, and its calls must see the new value.  Three
+shapes of that were broken in a compiled program.  All three are fixed, and
+they turned out to be the same mistake three times over.
+
+The first was not about the call at all.  keep-gid! in ds-shake! was a cond
+whose arms were "this gid has a proc" and "this gid has a non-lambda defining
+form", and a gid can have BOTH: (define (f x) x) gives it a proc, and a later
+(set! f car) is a non-lambda defining form.  Only the proc arm ran, so the
+assignment's free globals were never marked referenced, nothing downstream made
+car's wrapper or its alias to the shadow library's definition, car's slot
+stayed #f, and the assignment stored that.  Calling f then reported "argument
+is not a procedure: #f".  Mentioning car anywhere else in the program hid the
+whole thing, because that reference kept the gid by itself -- which is why
+(define f 1) (set! f car) worked and (define (f x) x) (set! f car) did not.
+The nonlambda-defs step is now taken as well as the proc one.
+
+The second was the top-level scan loop treating EVERY store of a bare lambda to
+a global as a definition, so a second one registered a second proc for the same
+gid.  Only the first is a definition; a repeat now falls through to the
+assignment arm, which marks the global assigned and builds the lambda as an
+ordinary node.  The wrapping idiom, (set! f (let ((old f)) (lambda ...))),
+always took that arm, its right-hand side being a let and not a lambda, so this
+fault never reached it.  It failed all the same, on the first fault: the let is
+a non-lambda defining form, so the lambda inside it was one of the nodes the
+cond skipped.  Checked by running the committed compiler against the idiom on
+its own -- "not a label" #f -- which is worth doing before believing any story
+about which fault a shape hit.  The report blamed the idiom on the
+second-registration fault, and that is why it looked like one bug.
+
+The third was the one the call exposed, and it was a second place where one
+entry stood for what can be several.  ds-shake! pairs a top-level lambda
+define with a twin: the global proc direct calls go to, and the node proc whose
+closure main allocates and stores in the global.  The pairing is an alist keyed
+by the global proc, so a gid with two lambda defining forms got two entries
+under one key and assq answered the first.  Keeping that one left the other
+node proc out of *ds-procs*, so the naming pass never gave it an entry, and the
+closure allocation main still emits for it handed ds-label a #f: "not a label"
+#f.  Every lambda defining form of a kept gid survives the shakedown -- the
+three-way decision at the end keeps a form whose global is wanted exactly as it
+stands -- so every one of their node procs is live, and keep-gid! now keeps
+them all by sweeping node->gid rather than following the twin link.  That is
+the same correction the non-lambda defining forms already had beside it.
+
+What the three have in common is worth stating on its own: in each case the
+compiler held one fact where the language permits a list.  A gid has one proc
+but any number of defining forms; the fix in all three is to iterate over the
+forms instead of indexing by the gid.  The twin link that remains is now only a
+membership test -- is this global proc one that has a node twin, so that its own
+children are dead duplicates -- and duplicate keys do not hurt a membership
+test.
+
+What none of this changes is the direct-call path.  A global that is assigned
+anywhere is not a statically known target (ds-known-target asks
+*ds-assigned-globals* first), so every call to such a global goes through its
+slot and sees whatever the last store put there -- which is also why the arity
+check is skipped for it, and why (set! f (lambda (a b) ...)) over a one-argument
+define then calling (f 4 5) is accepted, as the interpreter accepts it.
+
+### [26] An empty (begin) is filler, not a value
+
+R7RS 4.1.7 says include and include-ci "effectively replace the include or
+include-ci expression with a begin expression containing what was read from the
+files".  So in expression context the value of (include "f") is the value of the
+last expression in f, and (write (include "f")) over a file ending in 42 must
+write 42.  A compiled program wrote the void instead.
+
+The begin that was in the way is not the program's.  Skint's include
+transformer wraps each file's forms as (push-cf <path>) form ... (pop-cf), and
+both of those transformers do their work while the form is being expanded --
+they push and pop the current file so a nested include resolves its path
+relative to the including file -- and then have nothing to leave behind, so each
+expands to (begin).  Dumping the core through xpand shows both ends of it:
+
+  (write (include "inc/f.scm"))
+  => (integrable 560 (begin (begin) (integrable 559 (quote "side effect"))
+                            (integrable 561) (quote 42) (begin)))
+
+Skint reads that correctly by not reading it at all.  Its code generator emits
+nothing for (begin), so the accumulator still holds what the form before it put
+there, and the sequence answers 42.  That is an accident of a register machine
+rather than a rule, and it shows as one when there is no form before it:
+
+  (list 'empty (include "<an empty file>"))   =>  (empty #<file-output-port>)
+
+on the interpreter -- whatever happened to be in the accumulator.  The
+expression form of begin is (begin <expression1> <expression2> ...), one
+expression at least, so (begin) is not a legal expression and neither answer is
+prescribed.  The report's direct reducer, (write (begin 42 (begin))), is
+therefore not a conforming program; the include that produces the same core is.
+
+The compiler's parse-core turned the filler into a void-exp, and a void-exp at
+the end of a sequence IS the sequence's value.  It now drops the void
+expressions from a parsed begin sequence and keeps a void only when nothing else
+is left.  This is the drop Skint's own expander already performs one level in:
+(let () 42 (begin)) has the core (quote 42), the filler gone, because the body
+builder removed it.  The begin case was the level that had not caught up.
+
+Fixing Skint's expander instead -- dropping an empty begin when it builds a
+begin core form, not only a body -- would clean the core for the interpreter and
+the compiler at once, and it was not done.  The interpreter already answers
+correctly, so the change would alter the oracle's output for every program
+carrying an empty begin in order to fix nothing of its own.  What stays
+different afterwards is the empty file in expression position: the interpreter
+answers the accumulator and a compiled program answers the void.
+
+### [27] list-copy without a frame per element
+
+R7RS 6.4 asks of list-copy that the result be newly allocated, that only the
+pairs be copied so the cars stay the same in the sense of eqv?, that an improper
+list give an improper result whose final cdr is the same in the sense of eqv?,
+and that an obj which is not a list be returned unchanged.  It sets no bound on
+space, so the recursive copy the clib had -- (cons (car l) (list-copy (cdr l))),
+which is also what Skint's pre/s.scm has -- was conforming.
+
+It is still a frame per element, and a compiled program's root stack is one
+static segment:
+
+  scmrt: stack overflow: 8387580 words of a 8388608-word stack
+
+at 1.2e6 elements, which is 6.5 words of stack each.  map, append, reverse,
+list->vector, string->list and apply all take 3e6 and more, so list-copy was the
+one member of the family with a limit, and a low one.
+
+The loop copies forward and closes each cell with set-cdr! over a pair it has
+just allocated itself.  That keeps every part of the contract, and the improper
+case is worth checking with a tail that eqv? can distinguish -- a string, not
+the 3 in '(1 2 . 3), which is eqv? to any other 3.  Nothing inside the loop
+calls user code, so there is no re-entry to guard against: this is the opposite
+of string-map in note 20, where the buffer had to be copied at the return
+precisely because the procedure being mapped can capture a continuation.
+
+What the change does is deterministic, and the clock could not see it.  Forty
+copies of a 1e6-element list, under SCMRT_GC_STATS:
+
+                        recursive        iterative
+  root-stack words      6 532 692       30
+  semispace words      33 550 336       16 773 120
+  collections                   8       16
+  forwarded words      48 712 938       115 788 868
+  gc time                  1.73 s       2.55 s
+  wall                4.87-5.16 s       4.97-5.36 s
+
+The first row is the fix.  The rest follows from it: the sizing policy reads a
+live set that no longer includes six and a half million words of stack, so it
+picks a semispace half the size, collects twice as often and forwards more in
+total.  Half the memory for more collector work is the trade, and it was not
+chosen, it is what the existing policy does with a smaller live set.  The wall
+times are two rounds of three on mains and the spread within one binary is as
+wide as the gap between them, which is this laptop's noise floor doing what it
+always does; the counters are the evidence, not the clock.
+
+No write barrier is involved.  block_set in scmn.mvh is a plain i64.store --
+this collector is not generational -- so a set-cdr! is one store past the pair
+check the instruction does anyway.
+
+A correction belongs here, because the first version of this note said the
+interpreter has the same recursion and reaches 8e6 on it.  It does not.
+list-copy is an instruction -- lcpy, i.h -- so a call in call position never
+goes near the Scheme definition, and the 8e6 figure was the C loop.  The
+Scheme definition is the RESIDUAL, reached only when the name is referenced
+rather than called, and it overflowed between 50,000 and 100,000 elements:
+worse than the clib managed, and invisible because the common path skips it.
+It is iterative now too, along with list-head and list-diff, which have no
+instruction behind them at all.  See note 28.  An integrable and its residual
+are two implementations of one name, and measuring the fast one says nothing
+about the other.
+
+One behaviour changes, on an input R7RS calls an error: a circular list.  The
+recursion used to exhaust the stack and report in about a second; the loop runs
+forever.  That is what length and reverse already do on a circular list, in the
+interpreter and in a compiled program alike, so list-copy now fails the way the
+rest of the family fails rather than in a way of its own.  list? was checked at
+the same time, because a hang there would have been a real defect -- R7RS gives
+(let ((x (list 'a))) (set-cdr! x x) (list? x)) => #f as an example, not as an
+error case -- and both the interpreter and a compiled program answer #f, for a
+list that is circular from its first pair and for one with a tail that loops.
+
+### [28] Reading and expanding a long flat list
+
+A list of 5e5 elements that write had just produced could not be read back, and
+a program carrying a quoted literal of 90,000 elements could not be compiled.
+R7RS requires neither: read is "a parser for the non-terminal <datum>" with no
+bound on its space, and nothing in 6.13.3 says write's output must be readable
+at any size -- 3.3 only says the two "together provide an elegant and powerful
+input/output facility", which is a rationale.  Both limits were low enough to
+be worth removing anyway, and they turned out to be four separate places, each
+one hidden behind the one before it.
+
+The reader.  sub-read-list, in Skint's pre/s.scm and in the clib's own copy at
+clib/scheme/read.sld, built the list as (cons form (recur (sub-read p))): a
+frame per element, about twenty words of a compiled program's root stack each.
+Both now accumulate forward through a header cell and close each cell with
+set-cdr! over a pair the loop allocated itself, so the empty list and the
+dotted tail both fall out of the header.  sub-read-numerical-list had the same
+shape and the same fix.  nmr, the datum-label fixup in the clib reader, was
+already written this way -- it walks the spine iteratively and recurses only
+into the cars -- which is a fair sign the shape was known and sub-read-list had
+simply not been done.
+
+The expander.  Fixing the reader did not move the literal limit at all, because
+xpand-sexp->datum had the same shape one layer up: (cons (conv (car sexp))
+(conv (cdr sexp))).  A quoted literal reaches it as a datum like any other.  It
+now walks the spine iteratively and recurses only into the cars, so what is
+still bounded by the C stack is nesting depth, which is what the recursion is
+for.
+
+The decoder.  With those two fixed, a literal of 262,144 elements SEGFAULTED.
+rds_sexp's 'l' and 'v' cases in i.c pushed every element onto the root stack as
+a GC root before building the pairs, and nothing on that path checks the stack:
+VM_STACK_LEN is 256000 words, so a literal that long ran off the end of the
+register file.  Nothing could reach that while the reader could not read such a
+list, which is why it had sat there.  Both cases now allocate the spine (or the
+vector) first with null cells -- null rather than whatever is in the heap,
+because a collection inside rds_elt will scan them -- root it in a stack slot,
+and store each element as it arrives.  The cursor lives in a stack slot and not
+in a C local, because every rds_elt can collect and a collection moves the
+pairs it is walking: that is the rule in note on GC liveness, and this is the
+third place it has mattered.
+
+And one that was not on the list.  The residual list-copy in pre/s.scm --
+reached when the name is referenced rather than called, since a call in call
+position becomes the lcpy instruction, which is iterative C -- overflowed
+between 50,000 and 100,000 elements.  That is worse than the compiled clib
+managed before note 27 fixed it, and it was invisible because the common path
+never goes through it.  The same shape was in list-head and list-diff, two
+Skint extensions with no instruction behind them at all, and all three are now
+iterative.  The lesson is the one the earlier claim got wrong: "Skint has the
+same recursion and gets away with it" was half true and the half that was false
+hid a worse defect than the one being fixed.  An integrable and its residual
+are two implementations, and only one of them is on the fast path.
+
+What is left recursive, deliberately: nesting depth, everywhere.  A list nested
+a million deep still overflows, which is note 20's and the report's stress-5
+and stress-6 territory, and is a different problem from length.
+
+### [29] Where a machine-generated program spends its compile
+
+The report has four items on compile time: thousands of top-level definitions,
+a cond or case of thousands of clauses, an expression nested thousands deep, and
+a procedure of two thousand parameters.  None is a conformance question -- no
+limit is imposed on any of them -- and no program a person writes comes near
+these shapes.  What follows is where the time actually goes, measured on this
+laptop with the front end only (skomp -S), because the report's attribution is
+wrong in two places and the right answer turns out to be one procedure.
+
+Per pass, in milliseconds, on N top-level definitions of the brief's mixed
+shape.  The N=1 column is the libraries and is a fixed cost; subtract it to see
+the growth.
+
+  pass                     N=1    500   1000   2000
+  expand-program-files     216    266    243    262
+  remove-assignments       550    608    811   2238
+  analyze-globals          787    928   1780   5400
+  beta-substitute          691    812   1401   4478
+  name-init-chain-lets     481    491    666   2048
+  flatten-begin            497    615    880   2276
+  ds-compile-program        32    131    276   1182
+  ds-build-module          238   1227   3829  19336
+
+ds-build-module is more than half the marginal cost, and essentially all of it
+is ds-canon-map: 1150 of 1227 ms at N=500, and the same proportion above.  The
+report attributed this program's cost to five front-end passes and attributed
+ds-canon-map only to the cond case.  The passes are superlinear, four of them at
+roughly 4x per doubling, but the dedup is the bigger half.
+
+Inside ds-canon-map, two things are quadratic and one is a surprise.  It lowers
+every unit and compares the lowered tree against every group it has so far with
+equal?, which is O(units^2) with a whole tree per comparison; the name lookup
+inside the renaming is an assq over all the units, which is another.  The
+surprise is the iteration count.  The loop stops at a fixpoint or after seven
+passes, and on these programs it never reaches a fixpoint -- the group count at
+N=500 goes 1427, 1159, 1113, 1069, 1027, 992, 983 and is still falling when the
+cap cuts it off.  So the dedup is paying seven times over AND leaving work
+undone.  Both facts were invisible without counting.
+
+For the cond shape the dedup is the whole story: 1200 clauses take 27.6 s with
+it and 5.8 s without, and without it the remaining cost is linear.  For the case
+shape it is not: with the dedup off, 300/600/1200 clauses spend 373/1540/6062 ms
+in ds-compile-program, which is quadratic, while the four passes above stay flat
+-- a case compiles into one large procedure rather than into many top-level
+forms, so it never touches the passes that walk the top-level spine.
+
+What was done about it is one line: cp-optimize level 0 now skips the dedup.
+That was the level the comment above cp-optimize was holding open for something
+worth attaching, and this is it.  The 5000-clause cond goes from over 300 s to
+33 s and the 5000-definition program from over 300 s to 196 s, for a module
+about 1.6 times the size; the 5000-clause case is still 367 s, because its cost
+is ds-compile-program and not the dedup.  The default is untouched, so every
+module compiled before this is byte-identical after it.
+
+What was deliberately not done: indexing the two lookups in ds-canon-map.  That
+is the real fix and it would keep the dedup, but the keys are lowered trees
+rather than strings, so it needs a structural hash and a hash table this library
+does not have -- and the shapes that would benefit are generated, not written.
+The measurement is here so the decision can be made on numbers rather than
+again from scratch.

@@ -25,7 +25,8 @@
   (import (only (skint) define lambda define-syntax syntax-rules if _ ...)
           (rename (only (skint) apply) (apply %builtin-apply))
           (only (scheme base) pair? car cons reverse + let cond
-            string-length string-ref char->integer substring =)
+            string-length string-ref char->integer substring =
+            %unwind-all!)
           (only (skint hidden) %exit %argv-ref %envv-ref)
           (only (skint) quote else)
           (rename (only (skint) get-environment-variable)
@@ -59,13 +60,15 @@
         [_ %residual-get-environment-variable]))
     (define %residual-get-environment-variable (lambda (a0) (%builtin-get-environment-variable a0)))
     (define-syntax get-environment-variable %cover-get-environment-variable)
-    ;; exit/emergency-exit bottom out in the %exit prim
-    ;; (the optional argument defaults to success, and the
-    ;; prim converts #f/#t/a fixnum to an exit status).  A
-    ;; compiled program has no REPL continuation for exit
-    ;; to escape to, so exit is emergency-exit here, as in
-    ;; Skint batch programs.
+    ;; exit/emergency-exit bottom out in the %exit prim (the optional
+    ;; argument defaults to success, and the prim converts #f/#t/a fixnum to
+    ;; an exit status).  exit first runs every outstanding dynamic-wind after
+    ;; thunk, which R7RS 6.14 requires of it and forbids of emergency-exit;
+    ;; %unwind-all! is (scheme base)'s winder list wound back to empty.  There
+    ;; is no continuation to escape to here -- Skint's exit escapes to one its
+    ;; prelude captured -- but the winder list is all that escape was for.
     (define (exit . args)
+      (%unwind-all!)
       (if (pair? args) (%exit (car args)) (%exit #t)))
     (define (emergency-exit . args)
       (if (pair? args) (%exit (car args)) (%exit #t)))

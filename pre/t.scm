@@ -364,10 +364,24 @@
 
 (define (xenv-ref env id) (xenv-lookup env id 'ref))
 
+; [cco] The spine is walked iteratively and only the cars recur.  A quoted
+; literal reaches this procedure as a datum like any other, and
+; (cons (conv (car sexp)) (conv (cdr sexp))) was a frame per element, so a
+; program carrying a quoted list of 90,000 elements could not be expanded --
+; the reader could read it and nothing after that could handle it.  What is
+; still recursive is nesting depth, which is what the recursion is for.
+; See doc/internals/notes.md, note 28.
 (define (xpand-sexp->datum sexp)
   (let conv ([sexp sexp])
     (cond [(id? sexp) (id->sym sexp)]
-          [(pair? sexp) (cons (conv (car sexp)) (conv (cdr sexp)))]
+          [(pair? sexp)
+           (let ([head (cons (conv (car sexp)) '())])
+             (let loop ([src (cdr sexp)] [last head])
+               (if (pair? src)
+                   (let ([cell (cons (conv (car src)) '())])
+                     (set-cdr! last cell)
+                     (loop (cdr src) cell))
+                   (begin (set-cdr! last (conv src)) head))))]
           [(vector? sexp) (list->vector (map conv (vector->list sexp)))]
           [else sexp])))
 
@@ -1672,16 +1686,27 @@
                (unless (null? (cdr args)) (write-char #\, port)))
              (write-string igc0 port)]
             [(#\p) ; (length args) >= 0
-             (if (null? args)
-                 (let ([igc1 (integrable-code ig 1)])
-                   (write-string igc1 port))
-                 (let ([opc (fx- (length args) 1)])
-                   (do ([args (reverse args) (cdr args)] [l l (cons #f l)]) 
-                     [(null? args)]
-                     (codegen (car args) l f s g #f port)
-                     (unless (null? (cdr args)) (write-char #\, port)))
-                   (do ([i 0 (fx+ i 1)]) [(fx>=? i opc)]
-                     (write-string igc0 port))))]
+             ;; No arguments gives the identity element, and one argument gives
+             ;; that element folded with the argument: (gcd x) is the absolute
+             ;; value of x, and (+ x) has to reject a non-number.  Emitting the
+             ;; lone argument by itself, which is what applying the operation
+             ;; (length args) - 1 times does, got both of those wrong. [cco]
+             (cond
+               [(null? args)
+                (write-string (integrable-code ig 1) port)]
+               [(null? (cdr args))
+                (write-string (integrable-code ig 1) port)
+                (write-char #\, port)
+                (codegen (car args) (cons #f l) f s g #f port)
+                (write-string igc0 port)]
+               [else
+                (let ([opc (fx- (length args) 1)])
+                  (do ([args (reverse args) (cdr args)] [l l (cons #f l)])
+                    [(null? args)]
+                    (codegen (car args) l f s g #f port)
+                    (unless (null? (cdr args)) (write-char #\, port)))
+                  (do ([i 0 (fx+ i 1)]) [(fx>=? i opc)]
+                    (write-string igc0 port)))])]
             [(#\m) ; (length args) >= 1
              (if (null? (cdr args))
                  (let ([igc1 (integrable-code ig 1)])

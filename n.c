@@ -329,7 +329,10 @@ int *dupsdata(const int *d0) {
 int *mapsdata(const int *d, int (*f)(int)) {
   int i, n = sdatalen(d), *d1 = cxm_cknull(malloc(sizeof(int)+n+1), "malloc(string)");
   const char *s = sdatachars(d); char *s1 = sdatachars(d1);
-  d1[0] = d[0]; for (i = 0; i < n; ++i) *s1++ = (*f)(*s++);   
+  /* [cco] a payload byte is unsigned: plain char is signed, and MSVC's
+   * tolower leaves a negative argument alone, so string-ci<? ordered the
+   * high bytes before the ASCII ones and contradicted string<?. */
+  d1[0] = d[0]; for (i = 0; i < n; ++i) *s1++ = (*f)((unsigned char)*s++);
   *s1 = 0; /*[cco] terminate, as newsdatan, makesdata and subsdata all do */
   return d1;
 }
@@ -377,7 +380,7 @@ int sdatacmp_ci(const int *d1, const int *d2) {
   char *s1 = sdatachars(d1), *e1 = s1 + len1;
   char *s2 = sdatachars(d2), *e2 = s2 + len2; 
   while (s1 < e1 && s2 < e2) {
-    int c1 = tolower(*s1++), c2 = tolower(*s2++);
+    int c1 = tolower((unsigned char)*s1++), c2 = tolower((unsigned char)*s2++);
     if (c1 < c2) return -1; if (c1 > c2) return 1;
   }
   if (len1 < len2) return -1;
@@ -388,7 +391,7 @@ int sdatacmp_ci(const int *d1, const int *d2) {
 unsigned long sdatahash(const int *d) {
   const char *s = sdatachars(d);
   unsigned long i = 0, l = (unsigned long)sdatalen(d), h = l;
-  while (i < l) h = (h << 4) ^ (h >> 28) ^ s[i++];
+  while (i < l) h = (h << 4) ^ (h >> 28) ^ (unsigned char)s[i++];
   return h ^ (h  >> 10) ^ (h >> 20);
 }
 
@@ -445,7 +448,17 @@ static cxtype_t cxt_bytevector = { "bytevector", free };
 
 cxtype_t *BYTEVECTOR_NTAG = &cxt_bytevector;
 
-#define mallocbvdata(n) cxm_cknull(calloc(2*sizeof(int)+(n), 1), "malloc(bytevector)")
+/* One byte more than the data.  The branch-free decoder reads the byte
+ * after the character it has just decoded: its masks are zero outside the
+ * sequence but the reads are not conditional, so anything that decodes a
+ * bytevector in place touches one byte past the last.  String payloads
+ * have carried a terminator for this reason all along (newsdatan writes
+ * str[bc] = 0); bytevectors did not, so utf8->string of one read off the
+ * end of the block -- caught as a 1-byte heap-buffer-overflow 0 bytes
+ * after the region, and seen on macOS as a segfault in about one run in
+ * three, when that byte fell on a page boundary.  calloc zeroes the
+ * sentinel and nothing ever writes there. [cco] */
+#define mallocbvdata(n) cxm_cknull(calloc(2*sizeof(int)+(n)+1, 1), "malloc(bytevector)")
 
 #ifndef NDEBUG
 unsigned char* bytevector_refp(obj o, int i) {
@@ -1428,6 +1441,20 @@ static void wrd(double d, int prc, wenv_t *e) {
   assert(s == buf);
   wrs(buf, e);
 }
+/* [cco] R7RS 6.13.3: "Symbols that contain non-ASCII characters are escaped
+ * with vertical lines."  This cannot go into cleansymname, which answers for
+ * the READER too, at the in_numsym site: a unicode build's isnumsym consults
+ * uprop and so accepts a non-ASCII letter in an identifier, deliberately, and
+ * calling such a name unclean there would hand the token to strtonum4 and make
+ * it an error.  So the rule lives here, where the bars are decided.  An ascii
+ * build needs no test -- inisub_map is 0 from 0x80 up -- and gets one anyway.
+ * blen is the BYTE span, which is what sdatacspan answers in either build. */
+static int asciisymname(const char *s, int blen)
+{
+  while (blen-- > 0) if ((unsigned char)*s++ >= 0x80) return 0;
+  return 1;
+}
+
 static void wrdatum(obj o, wenv_t *e) {
   long ref;
   tail: ref = stabref(o, e->pst, 1); /* update ref after access */
@@ -1461,7 +1488,7 @@ static void wrdatum(obj o, wenv_t *e) {
   } else if (is_symbol(o)) {
     const int *d = symsdata(get_symbol(o)); int n = sdatacspan(d);
     const char *s = sdatachars(d);
-    if (e->disp || cleansymname(s, n)) wrsn(s, n, e);
+    if (e->disp || (cleansymname(s, n) && asciisymname(s, n))) wrsn(s, n, e);
     else { 
       n = sdatalen(d);
       wrc('|', e);

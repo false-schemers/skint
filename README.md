@@ -113,6 +113,14 @@ with R7RS Small, but has the following known limitations and deviations from the
 Some features of the R7RS Small standard are not yet implemented or implemented in a simplified or non-conforming way:
 
   *  `current-jiffy` and `jiffies-per-second` return inexact integers
+  *  `string->number` and `read` accept a radix point and an exponent in radix 2, 8 and 16, where
+     R7RS has no `<decimal R>` for any R but 10 (7.1.1) and so asks for `#f`: `#x1.8` is 1.5,
+     `#o1e2` is 64.0 and `#x1.8p-1` is 0.75. After `e` the exponent is read in the radix in force and
+     scales by it, so `#b1e10` is 4.0 and `#b1e2` is `#f`; after `p` it is decimal and scales by a
+     power of two. `p` belongs to these radices only -- after a decimal, as in `1p3`, it is an error
+  *  `string-upcase`, `string-downcase` and `string-foldcase` apply the simple character mappings, so the
+     result always has the length of the argument; R7RS specifies the full algorithms, under which it may not
+     (`ß` uppercases to `SS`). `string-ci=?` and its relatives follow, being defined over `string-foldcase`
 
 Here are some details on SKINT's interactive Read-Eval-Print-Loop (REPL) and evaluation/libraries support:
 

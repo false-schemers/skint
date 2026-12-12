@@ -283,17 +283,45 @@ int32_t tower_eqv(obj_t a, obj_t b)
   return 0;
 }
 
+/* Case is not significant in Scheme number syntax (R7RS 7.1.1), so the
+   radix prefixes and the infinities have to be matched either way.  Neither
+   strcasecmp nor _stricmp is available in all three compilers this file is
+   built with, and tolower would pull in <ctype.h> for one comparison, so the
+   fold is done here.  `lower' must be a lower-case literal. [cco] */
+static int num_ci_eq(const char *s, const char *lower)
+{
+  int i = 0;
+  for (; lower[i]; i++) {
+    int c = (unsigned char)s[i];
+    if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+    if (c != (unsigned char)lower[i]) return 0;
+  }
+  return s[i] == '\0';
+}
+
 obj_t cstring_to_number(char *s, int radix)
 {
   const char *p = s;
+  const char *ps;                       /* after the prefix, sign kept */
   int neg = 0, any = 0, big = 0;
   int64_t v = 0;
+  uint64_t uv = 0;                      /* the digits, exactly, while one fits */
+  int ovf = 0;                          /* ... and whether one still does */
   double d;
   obj_t res = (obj_t)0;                 /* #f */
-  if (p[0] == '#' && (p[1] == 'b' || p[1] == 'o' || p[1] == 'd' || p[1] == 'x')) {
-    radix = (p[1] == 'b') ? 2 : (p[1] == 'o') ? 8 : (p[1] == 'd') ? 10 : 16;
-    p += 2;
+  if (p[0] == '#') {
+    int c = (unsigned char)p[1];
+    if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
+    if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
+      radix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
+      p += 2;
+    }
   }
+  /* What strtod and the infinity names below must be shown: the sign is
+     part of the number, the prefix is not, and handing strtod the whole
+     token made every #d-prefixed decimal -- #d1.5, #d.5, #d1e2 -- come
+     back as #f. [cco] */
+  ps = p;
   if (*p == '+') p++;
   else if (*p == '-') { neg = 1; p++; }
   {
@@ -310,18 +338,45 @@ obj_t cstring_to_number(char *s, int radix)
         v = v * radix + dig;
         if (v > 536870911LL) big = 1;   /* beyond fixnum: go double */
       }
+      /* 2^59 leaves room for one more digit at any radix up to 16 */
+      if (!ovf) {
+        if (uv > ((uint64_t)1 << 59)) ovf = 1;
+        else uv = uv * (uint64_t)radix + (uint64_t)dig;
+      }
     }
     if (any && *q == '\0') {
       if (big) {
+        /* Accumulating the value in a double rounds at every step once it
+           passes 2^53, and the error accumulates: 9354774461490524468284
+           came out an ulp away from the nearest double, so it was not equal
+           to the same digits written with a .0.  Radix ten is handed to
+           strtod, which rounds once, correctly; the other radices use the
+           exact integer when one fits, which also rounds once.  Only a token
+           too long for that -- past 2^59, so 15 hex digits or 20 decimal --
+           still walks the digits in a double. [cco] */
         double dv = 0;
-        for (; *p; p++) {
-          int c = (unsigned char)*p, dig;
-          if (c >= '0' && c <= '9') dig = c - '0';
-          else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-          else dig = c - 'A' + 10;
-          dv = dv * radix + dig;
+        int have = 0;
+        if (radix == 10) {
+          char *e10 = NULL;
+          dv = strtod(ps, &e10);        /* ps carries the sign */
+          if (e10 && e10 != ps && *e10 == '\0') have = 1;
+          else dv = 0;
         }
-        res = mk_flonum(neg ? -dv : dv);
+        if (!have) {
+          if (!ovf) {
+            dv = (double)uv;
+          } else {
+            for (; *p; p++) {
+              int c = (unsigned char)*p, dig;
+              if (c >= '0' && c <= '9') dig = c - '0';
+              else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
+              else dig = c - 'A' + 10;
+              dv = dv * radix + dig;
+            }
+          }
+          if (neg) dv = -dv;
+        }
+        res = mk_flonum(dv);
       } else {
         res = mk_fixnum(neg ? -v : v);
       }
@@ -351,12 +406,12 @@ obj_t cstring_to_number(char *s, int radix)
   }
   if (radix == 10 && any) {
     char *end = NULL;
-    d = strtod(s, &end);
-    if (end && end != s && *end == '\0') res = mk_flonum(d);
+    d = strtod(ps, &end);
+    if (end && end != ps && *end == '\0') res = mk_flonum(d);
   }
-  if (!strcmp(s, "+inf.0")) res = mk_flonum(HUGE_VAL);
-  else if (!strcmp(s, "-inf.0")) res = mk_flonum(-HUGE_VAL);
-  else if (!strcmp(s, "+nan.0") || !strcmp(s, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (num_ci_eq(ps, "+inf.0")) res = mk_flonum(HUGE_VAL);
+  else if (num_ci_eq(ps, "-inf.0")) res = mk_flonum(-HUGE_VAL);
+  else if (num_ci_eq(ps, "+nan.0") || num_ci_eq(ps, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
   free(s);
   return res;
 }

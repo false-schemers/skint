@@ -52,8 +52,13 @@ module carries into the next.
 `(cp-optimize)` → *exact integer*
 
 The optimization level, an exact integer from 0 to 3. The default is 1 and is
-what the compiler does. The other levels are accepted and validated, and are
-not yet interpreted. It is an error to set the parameter to anything else.
+what the compiler does. Level 0 skips the unit dedup: identical MARV funcs are
+not collapsed, so the module is around 1.6 times the size, and a program with
+thousands of machine-generated top-level forms or `cond` clauses compiles in a
+fraction of the time -- a 5000-clause `cond` in 33 s rather than over 300. Hand
+written programs do not reach the sizes where this shows. Levels 2 and 3 are
+accepted and validated, and are not yet interpreted. It is an error to set the
+parameter to anything else.
 
 `(cp-stack-pages)` → *exact integer*
 
@@ -187,18 +192,53 @@ the result cannot be represented for anything else.
 
 #### eval
 
-A compiled program cannot use `eval`; it is an error. `(scheme eval)` is the
-interpreter and the library manager, which is outside a compiler's scope.
-Importing the library is not itself refused, so the error appears when `eval`
-is reached.
+A compiled program cannot use `eval`: it is the interpreter and the library
+manager, which is outside a compiler's scope. Importing `(scheme eval)` is not
+refused, and a program that imports it without naming `eval` or `environment`
+compiles and runs. Naming either of them is refused at compile time, with
+`global defined by no library and not a DS prim`, because the library set has
+no counterpart to define them. A mention that survives only in code the
+compiler drops as unreachable goes with it.
+
+`(scheme r5rs)` is the exception: it defines `eval`, `interaction-environment`,
+`scheme-report-environment` and `null-environment` as stubs that report when
+called, so there they compile and fail at run time instead. It has no
+`environment`, that being `(scheme eval)`'s name rather than an R5RS one. So
+`eval` behaves differently depending on which library it was imported from.
 
 #### Reading
 
 `(scheme read)` is a real reader, with these differences. Only `#u8(...)`
-constructs a typed vector; the other typed-vector syntaxes and the `#e` and
-`#i` exactness prefixes are an error, there being no object to construct.
-Rational and complex literals read back as symbols. Case folding applies to the
-datum being read in that call and is not a property of the port.
+constructs a typed vector; the other typed-vector syntaxes are an error, there
+being no object to construct. Rational and complex literals read back as
+symbols. An exactness prefix is read, and `#e` applied to a value that is not
+an integer yields the inexact value, there being no exact rational to return.
+An exactness prefix may come before a radix prefix, as in `#e#x10`, but not
+after one. Case folding applies to the datum being read in that call and is not
+a property of the port, and it folds the ASCII letters only: under
+`#!fold-case` any other letter is read as written.
+
+Number syntax is where a compiled program is stricter than Skint. Skint accepts a
+radix point and an exponent in a radix other than 10, and a `p` binary exponent, as
+an extension: `#x1.8` reads as 1.5 there. Here they are not numbers. `string->number`
+answers `#f`, and `read` reports an invalid token rather than making a symbol, the
+token beginning with `#`. R7RS has no `<decimal R>` for any R but 10, so `#f` is the
+standard's answer and the extension is Skint's; a program that uses it does not carry
+between the two.
+
+#### Characters and strings
+
+`string-upcase`, `string-downcase` and `string-foldcase` apply the simple
+character mappings, one character in and one character out, so the result
+always has the length of the argument. R7RS specifies the full Unicode
+algorithms, under which it may not: the full uppercasing of a sharp s is `SS`
+and of the fi ligature is `FI`. `string-ci=?` and its relatives follow, being
+defined over `string-foldcase`. Skint behaves the same way, whether or not it
+was built with Unicode support, so the interpreter remains the oracle here.
+
+The one part of that section R7RS does not require is the final sigma: a
+`string-downcase` may map an upper-case sigma to the ordinary lower-case form
+in every position, which is what happens here.
 
 #### Errors
 
@@ -215,6 +255,11 @@ Beyond the numeric tower and the library set above, a compiled program is not
 an interpreter: it has no global store to define into at run time, no name
 registries, and no library manager. The tooling libraries that depend on those
 have no counterpart here.
+
+One value differs, and it is an unspecified one. An `(include "f")` over a file
+with no expressions in it stands in expression position for an empty `begin`,
+which R7RS does not admit as an expression. Skint answers whatever its
+accumulator happens to hold; a compiled program answers the void.
 
 ### Layout
 

@@ -355,7 +355,7 @@
   (read-u8 ? !) (peek-u8 ? !) (u8-ready? ? !) (eof-object?)
   (eof-object) (write-char ? !) (write-u8 ? !) (display ? !)
   (write ? !) (newline ? !) (write-shared ? !)
-  (write-simple ? !) (file-exists? ?) (delete-file ? !)
+  (write-simple ? !) (file-exists? ?) (%delete-file ? !)
   (rename-file ? !) (get-environment-variable * ?)
   (current-jiffy * !) (jiffies-per-second *)
   (current-second *) (directory-separator) (immediate-hash)
@@ -473,6 +473,15 @@
 (define (void-or-false-exp? exp) ; xpand-labels uses void, s.scm letrec* uses (quote #f)
   (or (void-exp? exp)
       (and (quote-exp? exp) (eq? #f (quote-exp->obj exp)))))
+
+; Drop the void expressions from a parsed sequence.  An empty (begin) is
+; filler the implementation itself put there and may not stand for a value;
+; see parse-core's begin case. [cco]
+(define (drop-void-exps exps)
+  (let loop ([l exps] [acc (quote ())])
+    (cond [(null? l) (reverse acc)]
+          [(void-exp? (car l)) (loop (cdr l) acc)]
+          [else (loop (cdr l) (cons (car l) acc))])))
 
 
 ;------------------------------------------------------------------------------
@@ -1050,8 +1059,21 @@
         [if (ce te ee)
          (if-exp (p ce) (p te) (p ee))]
         [begin exps
+         ;; [cco] An empty (begin) is filler, not a value.  Skint's include
+         ;; expands to (begin (push-cf F) form ... (pop-cf)), and both of those
+         ;; transformers do their work while expanding and leave a (begin)
+         ;; behind, so the core of (include "f") ends in one.  R7RS 4.1.7 says
+         ;; the include expression is replaced by a begin expression containing
+         ;; what was read from the file, so (write (include "f")) must write
+         ;; the file's last value; it wrote the void instead, the trailing
+         ;; filler having parsed to a void-exp, and a void-exp at the end of a
+         ;; sequence IS the sequence's value.  Skint has nothing to emit for
+         ;; (begin) and so leaves the accumulator where the form before it left
+         ;; it, which comes to the same answer; its expander already drops the
+         ;; filler when it builds a BODY, and this is the same drop one level
+         ;; out.  See doc/internals/notes.md, note 26.
          (reduce-right/singular-identity 
-           begin-exp (void-exp) (map p exps))]
+           begin-exp (void-exp) (drop-void-exps (map p exps)))]
         [integrable (i . args)
          (primapp-exp (integrable-effect i) i (map p args))]
         [call (exp . args)

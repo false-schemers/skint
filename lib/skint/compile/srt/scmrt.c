@@ -159,6 +159,8 @@
 #define open_output_file   scmrt_open_output_file
 #define try_open_input_file scmrt_try_open_input_file
 #define try_open_output_file scmrt_try_open_output_file
+#define try_open_binary_input_file scmrt_try_open_binary_input_file
+#define try_open_binary_output_file scmrt_try_open_binary_output_file
 #define make_input_string_port scmrt_make_input_string_port
 #define make_output_string_port scmrt_make_output_string_port
 #define get_output_string_payload scmrt_get_output_string_payload
@@ -1706,11 +1708,23 @@ void *stack_overflow(int64_t sp, int64_t size)
 /* ------------------------------------------------------------------ */
 /* eqv? and equal?                                                     */
 
+/* [cco] A flonum is the bitwise complement of its double (see mk_flonum),
+   so two flonums are bit-identical exactly when their obj_t values are equal,
+   and the first test already answers for them.  Comparing the DOUBLES as well
+   undid it: 0.0 == -0.0 in C, so (eqv? 0.0 -0.0) answered #t although this
+   runtime distinguishes negative zero -- (/ 1.0 -0.0) is -inf.0 and -0.0
+   prints as itself -- and R7RS 6.1 says eqv? returns #f when it is
+   distinguished.  equal? and memv go through here and were wrong with it.
+   Skint compares bits for the same reason, where it has to say so out loud
+   because a build may box its flonums: "compare as bits to make sure two
+   nans are eqv" (iseqv, n.c).  Here the boxing is the bit pattern. */
 int32_t eqv_p(obj_t a, obj_t b)
 {
   if (a == b) return 1;
-  if (is_flonum(a) && is_flonum(b))
-    return flo_val(a) == flo_val(b) ? 1 : 0;
+  /* No flonum case here on purpose: see the paragraph above.  Flonums are
+     immediates whichever way this runtime is built, so the test above has
+     already answered for them, and comparing the doubles would only make
+     0.0 and -0.0 eqv?.  tower_eqv does not look at them either. [cco] */
   /* Two numbers the arithmetic module holds as native objects are
      eqv? when they are =, which is R7RS and which only that module
      can tell: a bignum and a fatnum are pointers here.  Skint does
@@ -1813,71 +1827,115 @@ static int eq_seen(obj_t a, obj_t b)
   return 0;
 }
 
-static int rt_equal_rec(obj_t a, obj_t b, int depth)
+/* One native pair compared in full: 1 equal, 0 not.  Lifted out of the walk
+   below so that the walk can be a plain loop.  a and b are the objects the
+   headers and payloads came from: only the arithmetic module can compare two
+   of its own natives, and it needs the objects, not the payloads. [cco] */
+static int eq_natives(obj_t a, obj_t b, obj_t ha, obj_t hb, void *pa, void *pb)
 {
-  if (depth > 1000000) return 0;
-  for (;;) {
-    obj_t ha, hb;
-    if (a == b) return 1;
-    if (!is_objptr(a) || !is_objptr(b)) return eqv_p(a, b);
-    ha = ((obj_t *)(uintptr_t)a)[-1];
-    hb = ((obj_t *)(uintptr_t)b)[-1];
-    if ((ha & 1) && (hb & 1)) {
-      size_t n, j;
-      if (ha != hb) return 0;
-      if (eq_seen(a, b)) return 1;
-      n = (size_t)(ha >> 3);
-      if (((ha >> 1) & 3) == MTAG_PACKED && n == 2) {   /* pair spine */
-        obj_t *ca = (obj_t *)(uintptr_t)a;
-        obj_t *cb = (obj_t *)(uintptr_t)b;
-        if (!rt_equal_rec(ca[0], cb[0], depth + 1)) return 0;
-        a = ca[1];
-        b = cb[1];
-        continue;
-      }
-      j = ((ha >> 1) & 3) == MTAG_CLOSURE ? 1 : 0;
-      for (; j < n; j++)
-        if (!rt_equal_rec(((obj_t *)(uintptr_t)a)[j],
-                          ((obj_t *)(uintptr_t)b)[j], depth + 1))
-          return 0;
-      return 1;
-    }
-    if (!(ha & 1) && !(hb & 1)) {                        /* natives */
-      void *pa = (void *)(uintptr_t)((obj_t *)(uintptr_t)a)[0];
-      void *pb = (void *)(uintptr_t)((obj_t *)(uintptr_t)b)[0];
-      if (ha != hb) return 0;                            /* diff. type */
-      if (ha == (obj_t)(uintptr_t)&string_cxtype) {
-        strpay_t *sa = (strpay_t *)pa, *sb = (strpay_t *)pb;
-        int32_t i;
-        if (sa->len != sb->len) return 0;
-        for (i = 0; i < sa->len; i++)
-          if (sa->chars[i] != sb->chars[i]) return 0;
-        return 1;
-      }
-      if (ha == (obj_t)(uintptr_t)&bytevector_cxtype) {
-        bvpay_t *ba = (bvpay_t *)pa, *bb = (bvpay_t *)pb;
-        int32_t i;
-        if (ba->len != bb->len) return 0;
-        for (i = 0; i < ba->len; i++)
-          if (ba->bytes[i] != bb->bytes[i]) return 0;
-        return 1;
-      }
-      if (ha == (obj_t)(uintptr_t)&hvector_cxtype) {
-        hvpay_t *ha2 = (hvpay_t *)pa, *hb2 = (hvpay_t *)pb;
-        size_t bytes, i;
-        if (ha2->tcode != hb2->tcode || ha2->len != hb2->len) return 0;
-        bytes = (size_t)ha2->len * hvector_esz(ha2->tcode);
-        for (i = 0; i < bytes; i++)
-          if (ha2->data[i] != hb2->data[i]) return 0;
-        return 1;
-      }
-      /* numbers by value, as eqv_p does; anything else by identity */
-      if (tower_eqv(a, b)) return 1;
-      return pa == pb;                          /* opaque: identity */
-    }
-    return 0;
+  if (ha != hb) return 0;                            /* diff. type */
+  if (ha == (obj_t)(uintptr_t)&string_cxtype) {
+    strpay_t *sa = (strpay_t *)pa, *sb = (strpay_t *)pb;
+    int32_t i;
+    if (sa->len != sb->len) return 0;
+    for (i = 0; i < sa->len; i++)
+      if (sa->chars[i] != sb->chars[i]) return 0;
+    return 1;
   }
-  return 0;
+  if (ha == (obj_t)(uintptr_t)&bytevector_cxtype) {
+    bvpay_t *ba = (bvpay_t *)pa, *bb = (bvpay_t *)pb;
+    int32_t i;
+    if (ba->len != bb->len) return 0;
+    for (i = 0; i < ba->len; i++)
+      if (ba->bytes[i] != bb->bytes[i]) return 0;
+    return 1;
+  }
+  if (ha == (obj_t)(uintptr_t)&hvector_cxtype) {
+    hvpay_t *ha2 = (hvpay_t *)pa, *hb2 = (hvpay_t *)pb;
+    size_t bytes, i;
+    if (ha2->tcode != hb2->tcode || ha2->len != hb2->len) return 0;
+    bytes = (size_t)ha2->len * hvector_esz(ha2->tcode);
+    for (i = 0; i < bytes; i++)
+      if (ha2->data[i] != hb2->data[i]) return 0;
+    return 1;
+  }
+  /* numbers by value, as eqv_p does; anything else by identity */
+  if (tower_eqv(a, b)) return 1;
+  return pa == pb;                                   /* opaque: identity */
+}
+
+/* The work still to do, as pairs of objects: what used to be the C stack.
+   The cdr direction was always a loop here, which is why a long flat list
+   was never the problem; the CAR direction recursed, and a structure nested
+   about 130,000 deep took the process down with SIGSEGV -- no message, and
+   out of reach of --stack-pages, which sizes the Scheme stack and not this
+   one.  There was a depth guard, at 1,000,000, but the C stack died first so
+   it never fired; and had it fired it would have answered #f for data that
+   is equal, which is worse than the crash.  An explicit list removes the
+   limit instead of moving it. [cco] */
+static obj_t *eq_work;
+static size_t eq_work_len, eq_work_cap;
+
+static void eq_work_push(obj_t a, obj_t b)
+{
+  if (eq_work_len + 2 > eq_work_cap) {
+    size_t c = eq_work_cap ? eq_work_cap * 2 : 256;
+    obj_t *t = (obj_t *)realloc(eq_work, c * sizeof(obj_t));
+    if (!t) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    eq_work = t;
+    eq_work_cap = c;
+  }
+  eq_work[eq_work_len++] = a;
+  eq_work[eq_work_len++] = b;
+}
+
+static int rt_equal_rec(obj_t a, obj_t b)
+{
+  size_t base = eq_work_len;      /* leave anything a caller left alone */
+  int verdict = -1;               /* -1 still working, 0 unequal, 1 equal */
+  while (verdict < 0) {
+    int done = 0;                 /* this pair settled: take the next */
+    obj_t ha, hb;
+    if (a == b) done = 1;
+    else if (!is_objptr(a) || !is_objptr(b)) {
+      if (eqv_p(a, b)) done = 1; else verdict = 0;
+    } else {
+      ha = ((obj_t *)(uintptr_t)a)[-1];
+      hb = ((obj_t *)(uintptr_t)b)[-1];
+      if ((ha & 1) && (hb & 1)) {
+        if (ha != hb) verdict = 0;
+        else if (eq_seen(a, b)) done = 1;
+        else {
+          size_t n = (size_t)(ha >> 3), j;
+          if (((ha >> 1) & 3) == MTAG_PACKED && n == 2) {   /* pair spine */
+            obj_t *ca = (obj_t *)(uintptr_t)a;
+            obj_t *cb = (obj_t *)(uintptr_t)b;
+            eq_work_push(ca[0], cb[0]);          /* the car, for later */
+            a = ca[1];                           /* the cdr, now */
+            b = cb[1];
+          } else {
+            j = ((ha >> 1) & 3) == MTAG_CLOSURE ? 1 : 0;
+            for (; j < n; j++)
+              eq_work_push(((obj_t *)(uintptr_t)a)[j],
+                           ((obj_t *)(uintptr_t)b)[j]);
+            done = 1;
+          }
+        }
+      } else if (!(ha & 1) && !(hb & 1)) {               /* natives */
+        if (eq_natives(a, b, ha, hb,
+                       (void *)(uintptr_t)((obj_t *)(uintptr_t)a)[0],
+                       (void *)(uintptr_t)((obj_t *)(uintptr_t)b)[0]))
+          done = 1;
+        else verdict = 0;
+      } else verdict = 0;
+    }
+    if (verdict < 0 && done) {
+      if (eq_work_len == base) verdict = 1;
+      else { b = eq_work[--eq_work_len]; a = eq_work[--eq_work_len]; }
+    }
+  }
+  if (verdict == 0) eq_work_len = base;
+  return verdict;
 }
 
 int32_t equal_p(obj_t a, obj_t b)
@@ -1890,7 +1948,7 @@ int32_t equal_p(obj_t a, obj_t b)
   eq_len = 0;
   eq_gen = eq_gen + 1;
   if (eq_gen == 0) eq_gen = 1;
-  return rt_equal_rec(a, b, 0);
+  return rt_equal_rec(a, b);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2191,7 +2249,20 @@ void *make_string_payload(int32_t len, int32_t fill)
 
 typedef struct portpay_s {
   int32_t kind;
+  /* The kind the port was made with, which closing does not touch.  kind
+     becomes PORT_CLOSED and answers whether the port is open; this answers
+     what the port IS.  R7RS 6.13.1 separates the two: close-port changes
+     input-port-open?, and the object goes on being an input port. [cco] */
+  int32_t okind;
   FILE *fp;
+  /* 1 when this file port was opened as a BINARY file port.  Skint marks
+     binary with a flag on the port type (SPT_BINARY in n.c's table) rather
+     than with a separate dispatch, and a flag here keeps every existing
+     PORT_FIN/PORT_FOUT path -- port_free included -- working unchanged.
+     Without it the representation did not record the mode, so binary-port?
+     had nothing truthful to answer and the stream stayed in TEXT mode: on
+     Windows that translates CRLF and stops at byte 26. [cco] */
+  int32_t bin;
   strpay_t *str;
   int32_t pos;
   int32_t cap;
@@ -2217,9 +2288,12 @@ static void port_free(void *vp)
 {
   portpay_t *p = (portpay_t *)vp;
   if (!p) return;
-  if (p->fp && p->kind == PORT_FIN) fclose(p->fp);
-  if (p->fp && p->kind == PORT_FOUT) fclose(p->fp);
-  if (p->str && (p->kind == PORT_SOUT || p->kind == PORT_BIN
+  /* as Skint's ffree (n.c): a collected port closes its stream, but never
+     one of the three the process did not open. [cco] */
+  if (p->fp && p->fp != stdin && p->fp != stdout && p->fp != stderr
+      && (p->kind == PORT_FIN || p->kind == PORT_FOUT)) fclose(p->fp);
+  if (p->str && (p->kind == PORT_SIN || p->kind == PORT_SOUT
+                 || p->kind == PORT_BIN
                  || p->kind == PORT_BOUT)) free(p->str);
   if (p->ibuf) free(p->ibuf);
   free(p);
@@ -2278,10 +2352,31 @@ static void pr_cp(prsink_t *sk, int32_t cp)
   else utf8_fputc(sk->fp, (uint32_t)cp);
 }
 
+/* [cco] one UTF-8 character of s starting at *pi, advancing *pi past it.
+   The same decoding utf8_decode does over a whole buffer, a character at a
+   time so that the printer needs no buffer of its own. */
+static int32_t utf8_at(const char *s, int32_t *pi)
+{
+  int32_t i = *pi, k = 1, j;
+  uint32_t c = (uint8_t)s[i];
+  if (c >= 0xf0)      { c &= 7;  k = 4; }
+  else if (c >= 0xe0) { c &= 15; k = 3; }
+  else if (c >= 0xc0) { c &= 31; k = 2; }
+  for (j = 1; j < k && s[i + j]; j++) c = (c << 6) | ((uint8_t)s[i + j] & 63);
+  *pi = i + j;
+  return (int32_t)c;
+}
+
 static void pr_str(prsink_t *sk, const char *s)
 {
   if (sk->sp) {
-    while (*s) spush_cp(sk->sp, (int32_t)(uint8_t)*s++);
+    /* [cco] a string port stores CODE POINTS and a symbol's name here is
+       UTF-8, so pushing bytes turned a non-ASCII name into one code point per
+       byte: (display (string->symbol "\\x3bb;")) to a string port gave 206 and
+       187 in place of 955.  To a FILE port the bytes were already right, which
+       is why only the string-port case showed it. */
+    int32_t i = 0;
+    while (s[i]) spush_cp(sk->sp, utf8_at(s, &i));
   } else {
     fputs(s, sk->fp);
   }
@@ -2291,11 +2386,13 @@ static void pr_str(prsink_t *sk, const char *s)
    Skint's cleansymname: every character must be one a symbol may
    contain, and the first must be one a symbol may START with, or else
    the name could read back as a number (1, +5, -.5) or as nothing at
-   all (the empty name, a lone dot).  One deliberate difference: a byte
-   above ASCII counts as a starting character here, because this
-   runtime's reader accepts a non-ASCII identifier -- Skint's does so
-   only when it is built for Unicode, and a build without it bars the
-   name instead. [cco] */
+   all (the empty name, a lone dot).  sym_class says what this runtime's
+   READER accepts, and it accepts a non-ASCII identifier, so a byte above
+   ASCII starts a symbol there.  The printer may not follow it: R7RS 6.13.3
+   says "Symbols that contain non-ASCII characters are escaped with vertical
+   lines", so sym_is_ascii below is tested beside sym_is_clean at the one
+   place the bars are decided.  Skint splits it the same way and for the same
+   reason -- its cleansymname answers for its reader too. [cco] */
 
 /* 1 = may start a symbol, 2 = may only continue one, 0 = neither */
 static int sym_class(unsigned char c)
@@ -2347,17 +2444,26 @@ static int sym_is_clean(const char *s)
   return (n >= 2 && s[0] == '.' && !sym_digit((unsigned char)s[1]));
 }
 
-/* the name between vertical bars, byte by byte like pr_str (the name is
-   UTF-8, and no byte of a multi-byte character can be | or a backslash) */
+/* R7RS 6.13.3: a name with a byte above ASCII is barred whatever
+   sym_is_clean says of it. */
+static int sym_is_ascii(const char *s)
+{
+  for (; *s; s++) if ((unsigned char)*s >= 128) return 0;
+  return 1;
+}
+
+/* the name between vertical bars, a character at a time: pr_cp puts a code
+   point into either sink correctly, and only | and a backslash are escaped --
+   R7RS 7.1.1 lets a <symbol element> be any other character, so the rest goes
+   through as it is. */
 static void pr_bars(prsink_t *sk, const char *s)
 {
-  char one[2];
-  one[1] = 0;
+  int32_t i = 0;
   pr_str(sk, "|");
-  for (; *s; s++) {
-    if (*s == '|' || *s == 92) pr_str(sk, "\\");
-    one[0] = *s;
-    pr_str(sk, one);
+  while (s[i]) {
+    int32_t cp = utf8_at(s, &i);
+    if (cp == '|' || cp == 92) pr_str(sk, "\\");
+    pr_cp(sk, cp);
   }
   pr_str(sk, "|");
 }
@@ -2372,7 +2478,39 @@ static void pr_bars(prsink_t *sk, const char *s)
 /* Minimal text-output rendering of the core object graph (fixnums,
    flonums, booleans, chars, strings, pairs, vectors, boxes, null) to
    stdout.  writep selects write-style (quoted strings, #\chars). */
-static void pr_sink(prsink_t *sk, obj_t o, int writep)
+/* The printer walks a datum on the C stack: the body below recurses at a
+   record's fields, a list's car and its cdr, a vector's elements and a
+   box's contents.  A datum nested about 14,159 deep exhausted an 8 MB C
+   stack and the process died of SIGSEGV with nothing said -- and
+   --stack-pages could not reach it, because that sizes the Scheme stack
+   and not this one.
+
+   Rewriting the walk with an explicit stack means a resume state at each
+   of those five places, which is its own piece of work.  Until then the
+   depth is counted, and a datum past the limit is refused the way the
+   Scheme stack's overflow is refused: a message that names the cause, and
+   status 1, rather than a signal and no output.
+
+   10000 leaves most of an 8 MB stack spare.  It is narrower than the host
+   interpreter, which prints at 20000 and dies at 100000, and that is the
+   price of not guessing high; a wasm stack is far smaller than 8 MB, so a
+   program built for that target may still run out before the count does.
+   One number, not a -D override: WCPL has no general #ifndef. [cco] */
+#define PR_MAX_DEPTH 10000
+static int pr_depth;
+
+static void pr_sink(prsink_t *sk, obj_t o, int writep);
+
+static void pr_too_deep(void)
+{
+  fflush(stdout);
+  fprintf(stderr,
+          "scmrt: datum nested deeper than %d while printing;"
+          " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH);
+  exit(1);
+}
+
+static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
 {
   if (o == SCM_FALSE) { pr_str(sk, "#f"); return; }
   if (o == SCM_TRUE)  { pr_str(sk, "#t"); return; }
@@ -2412,7 +2550,9 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
     if (itag == 4) {                                   /* symbol */
       size_t idx = (size_t)(o >> 8);
       if (idx >= rt_syms_len) pr_str(sk, "#<symbol>");
-      else if (writep && !sym_is_clean(rt_syms[idx])) pr_bars(sk, rt_syms[idx]);
+      else if (writep && !(sym_is_clean(rt_syms[idx])
+                           && sym_is_ascii(rt_syms[idx])))
+        pr_bars(sk, rt_syms[idx]);
       else pr_str(sk, rt_syms[idx]);
       return;
     }
@@ -2582,12 +2722,33 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
   }
 }
 
+/* Every call, the walk's own five included, comes through here. */
+static void pr_sink(prsink_t *sk, obj_t o, int writep)
+{
+  pr_depth = pr_depth + 1;
+  if (pr_depth > PR_MAX_DEPTH) pr_too_deep();
+  pr_sink_1(sk, o, writep);
+  pr_depth = pr_depth - 1;
+}
+
+/* [cco] R7RS 6.13.3: "display must not loop forever on self-referencing
+   pairs, vectors, or records.  Thus if the normal write representation is
+   used, datum labels are needed to represent cycles as in write."  So display
+   runs the same cycle scan write does -- sh_begin's all_sharing is 0, which
+   labels only what a cycle passes through -- and prints with writep 0.  The
+   label emission in pr_sink_1 is gated on sh_on alone, not on writep, so
+   nothing else had to change.  Skint pays the same pre-pass on every display:
+   its display instruction is oportputcircular(x, y, 1), which allocates a
+   sharing table and runs stabcircular before writing a character (n.c).
+   write-simple is the one that stays label-free, by definition. */
 void display_obj(obj_t o)
 {
   prsink_t sk;
   sk.fp = stdout;
   sk.sp = NULL;
+  sh_begin(o, 0);
   pr_sink(&sk, o, 0);
+  sh_end();
 }
 
 void write_obj(obj_t o)
@@ -2855,6 +3016,7 @@ static portpay_t *new_portpay(int32_t kind)
   if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   port_cxtype.free = &port_free;
   p->kind = kind;
+  p->okind = kind;
   p->peek = -1;
   return p;
 }
@@ -2931,26 +3093,32 @@ void set_current_input_port(obj_t p)  { port_slots()[RT_PORT_IN] = p; }
 void set_current_output_port(obj_t p) { port_slots()[RT_PORT_OUT] = p; }
 void set_current_error_port(obj_t p)  { port_slots()[RT_PORT_ERR] = p; }
 
-static int32_t port_kind_p(obj_t o, int32_t a, int32_t b)
+/* input-port? / output-port?.  These ask what the object is, so they read
+   okind: a closed port is still a port of its direction, and reading the
+   live kind answered #f for every closed port because close_port puts
+   PORT_CLOSED there.  Skint keeps the same split -- closing swaps the port's
+   vtable for a CLOSED sentinel that is still non-NULL, so its is_iport stays
+   true while input-port-open? compares against the sentinel. [cco] */
+static int32_t port_made_kind_p(obj_t o, int32_t a, int32_t b)
 {
   int32_t k;
   if (!is_objptr(o)) return 0;
   if (((obj_t *)(uintptr_t)o)[-1] != (obj_t)(uintptr_t)&port_cxtype)
     return 0;
-  k = port_of(o)->kind;
+  k = port_of(o)->okind;
   return k == a || k == b;
 }
 
 int32_t is_input_port(obj_t o)
 {
-  return port_kind_p(o, PORT_FIN, PORT_SIN)
-         || port_kind_p(o, PORT_BIN, PORT_BIN);
+  return port_made_kind_p(o, PORT_FIN, PORT_SIN)
+         || port_made_kind_p(o, PORT_BIN, PORT_BIN);
 }
 
 int32_t is_output_port(obj_t o)
 {
-  return port_kind_p(o, PORT_FOUT, PORT_SOUT)
-         || port_kind_p(o, PORT_BOUT, PORT_BOUT);
+  return port_made_kind_p(o, PORT_FOUT, PORT_SOUT)
+         || port_made_kind_p(o, PORT_BOUT, PORT_BOUT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -3194,10 +3362,61 @@ void *try_open_output_file(obj_t o)
   return (void *)p;
 }
 
+/* %open-binary-input-file / %open-binary-output-file.  The mode matters:
+   a stream opened without "b" is a TEXT stream, and on Windows that means
+   CRLF translation on the way in and out and byte 26 read as end of file,
+   so read-bytevector of 10 13 26 128 came back as 10 13.  Skint opens these
+   with "rb" and "wb" (i.c) and gives them their own port types; here the
+   bin flag carries what those types carry, and nothing else changes --
+   read-u8 and write-u8 already work on a file port, and read-char on a
+   binary port is an error. [cco] */
+void *try_open_binary_input_file(obj_t o)
+{
+  char *name = str_obj_bytes(o);
+  FILE *fp = os_fopen(name, "rb");
+  portpay_t *p;
+  free(name);
+  if (!fp) return NULL;
+  p = new_portpay(PORT_FIN);
+  p->fp = fp;
+  p->bin = 1;
+  return (void *)p;
+}
+
+void *try_open_binary_output_file(obj_t o)
+{
+  char *name = str_obj_bytes(o);
+  FILE *fp = os_fopen(name, "wb");
+  portpay_t *p;
+  free(name);
+  if (!fp) return NULL;
+  p = new_portpay(PORT_FOUT);
+  p->fp = fp;
+  p->bin = 1;
+  return (void *)p;
+}
+
+/* The port OWNS its characters.  Borrowing the string's payload, which is
+   what this did, left the port pointing at memory the collector frees when
+   the string dies: a port over a literal survived, because that payload is
+   static, and a port over a computed string went on to read eof or another
+   object's bytes with no error at all.  Copying also makes this agree with
+   the interpreter, whose string port does not see a later string-set! on
+   the string either.  STRPAY_BYTES gives the exact size -- this arrived
+   from a branch where the size came from pay_bytes(&string_cxtype, ...),
+   which computed the same thing and does not exist here.  The copy is NOT
+   charged with pay_charge on purpose: a port payload is never discharged,
+   so a charge here would have no matching release and the collection
+   trigger would drift upwards.  The bytevector port below copies for its
+   own reason and port_free releases both. [cco] */
 void *make_input_string_port(obj_t o)
 {
+  strpay_t *src = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  size_t n = STRPAY_BYTES(src->len);
   portpay_t *p = new_portpay(PORT_SIN);
-  p->str = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  p->str = (strpay_t *)malloc(n);
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  memcpy((void *)p->str, (void *)src, n);
   p->pos = 0;
   return (void *)p;
 }
@@ -3232,9 +3451,16 @@ void *make_output_bytevector_port(void)
 /* %port?: the flag bits the shadow (scheme base) expects, or -1 for a
    value that is not a port.  Bit 1 is input, bit 2 is output, bit 4 is
    binary; port? tests that the answer is a fixnum at all, and
-   textual-port? and binary-port? test bit 4.  A file port reports
-   textual because the representation does not record which mode it was
-   opened in, so there is nothing truthful to report.  [cco] */
+   textual-port? and binary-port? test bit 4.  A file port answers from the
+   bin flag the opening set, so a port from open-binary-input-file reports
+   binary and one from open-input-file reports textual.
+
+   The kind read here is okind, the one the port was made with, because all
+   three of those predicates ask what the port IS.  Reading the live kind
+   reported 0 for a closed port -- neither input nor output, and with bit 4
+   clear -- so a closed bytevector port called itself textual.  A closed
+   string port happened to answer textual correctly, which is why only the
+   bytevector case shows it. [cco] */
 int32_t port_flags(obj_t o)
 {
   portpay_t *p;
@@ -3242,11 +3468,11 @@ int32_t port_flags(obj_t o)
   if (((obj_t *)(uintptr_t)o)[-1] != (obj_t)(uintptr_t)&port_cxtype)
     return -1;
   p = port_of(o);
-  switch (p->kind) {
-    case PORT_FIN:  return 1;
+  switch (p->okind) {
+    case PORT_FIN:  return p->bin ? (1 | 4) : 1;
     case PORT_SIN:  return 1;
     case PORT_BIN:  return 1 | 4;
-    case PORT_FOUT: return 2;
+    case PORT_FOUT: return p->bin ? (2 | 4) : 2;
     case PORT_SOUT: return 2;
     case PORT_BOUT: return 2 | 4;
     default:        return 0;
@@ -3397,6 +3623,21 @@ static int32_t port_getc(portpay_t *p)
     int32_t c;
     uint32_t cp;
     int n;
+    /* A BINARY file port answers raw bytes.  read-u8 in the shadow
+       (scheme base) is read-char plus char->integer, so without this a
+       byte over 0x7F came back decoded: the file held the UTF-8 of the
+       byte rather than the byte, and reading 0xCE 0xBB gave one char
+       0x3BB instead of two bytes.  read-char on a binary port is an
+       error in R7RS, so answering a byte here costs nothing. [cco] */
+    if (p->bin) {
+      if (p->ibufok == 0) p->ibufok = fp_is_regular(p->fp) ? 1 : 2;
+      if (p->ibufok == 2) {
+        int c0 = fgetc(p->fp);
+        return c0 == EOF ? -1 : (int32_t)c0;
+      }
+      if (p->inext >= p->ifill && !port_fill(p)) return -1;
+      return (int32_t)p->ibuf[p->inext++];
+    }
     if (p->ibufok == 0) {
       /* A terminal or a pipe must not be read ahead: fread waits for
          the whole block, so an interactive program would stall until
@@ -3683,7 +3924,13 @@ void port_write_char(obj_t o, int32_t cp)
     spush_cp(p, cp);
     return;
   }
-  if (p->kind == PORT_FOUT) { utf8_fputc(p->fp, (uint32_t)cp); return; }
+  if (p->kind == PORT_FOUT) {
+    /* write-u8 is write-char of that code point, so a binary port writes
+       the byte and a textual one its UTF-8. [cco] */
+    if (p->bin) { fputc((int)(cp & 0xFF), p->fp); return; }
+    utf8_fputc(p->fp, (uint32_t)cp);
+    return;
+  }
   fprintf(stderr, "scmrt: write to a non-output port\n");
   abort();
 }
@@ -3704,7 +3951,9 @@ static prsink_t port_sink(obj_t o)
 void display_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
+  sh_begin(o, 0);
   pr_sink(&sk, o, 0);
+  sh_end();
 }
 
 void write_obj_port(obj_t po, obj_t o)
@@ -3713,7 +3962,9 @@ void write_obj_port(obj_t po, obj_t o)
   pr_sink(&sk, o, 1);
 }
 
-/* input-port-open? / output-port-open?.  A closed port has kind
+/* input-port-open? / output-port-open?.  These ask whether the port is open,
+   so they read the live kind, which is what input-port? above does not do.
+   A closed port has kind
    PORT_CLOSED, so the direction test alone answers both halves of
    the R7RS question: a port that has been closed, and a port of the
    other direction, are each #f.  The three kinds are tested one at a

@@ -447,7 +447,16 @@ static char *skip_decimal(const char *s, int radix, int *pflags)
     if (*e == '+' || *e == '-') ++e;
     t = skip_uinteger(e, radix);
     if (t > e) s = t;
-  } else if (radix < 25 && tolower(*s) == 'p') {
+  } else if ((radix == 2 || radix == 4 || radix == 8 || radix == 16)
+             && tolower(*s) == 'p') {
+    /* [cco] 'p' scales by a power of two, which po2b_atod (n.c) does for the
+     * power-of-two radices.  Radix 10 converts through C strtod, which knows
+     * 'p' only inside a hex literal, so it stopped at the marker and the
+     * exponent was DROPPED: "1p3" read as 1.0 rather than 8.0 or #f.  Doing
+     * it properly in radix 10 needs the full tower, and a floating-point
+     * syntax that depends on whether the tower is built in is the wrong
+     * trade, so 'p' after a decimal is an error -- which is what a towerless
+     * build has always answered. */
     flags = CNF_DOTEXP|CNF_NONR7;
     e = s + 1;
     if (*e == '+' || *e == '-') ++e;
@@ -6137,7 +6146,16 @@ long bnbitc(const bignum_t *n)
 #define getflo(xp)    ((xp)->flo)
 #define setflo(pz, z) ((pz)->flo = (z), NUMT_FLO)
 
-nump_t numfix_0 = { 0 }, numfix_1 = { 1 };
+/* Two parts each, because that is what an operand is here: every nump_t a
+ * generic operation is handed is read as p[0] and p[1] -- gnumdiv's first
+ * act is rxp[0] = xp[0], rxp[1] = xp[1] -- and these are passed as operands
+ * at the x^-1 sites below.  One part was enough in practice, because the
+ * second is meaningless for a fixnum and the bytes after the global were
+ * another global's, but it is a read past the object: AddressSanitizer
+ * reports it as 8 bytes 0 bytes after numfix_1, from gnumdiv by way of
+ * gnumexpt, and a build that placed it at the end of a page would fault.
+ * [cco] */
+nump_t numfix_0[2] = { { 0 }, { 0 } }, numfix_1[2] = { { 1 }, { 0 } };
 
 /* free memory taken by a number */
 static void numfini(numt_t xt, nump_t *xp)
@@ -8841,7 +8859,7 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
       return numdup(zp, xt, xp);
     /* x^-1 = 1/x for all x */
     if (isfix(yt) && getfix(yp) == -1) 
-      return gnumdiv(zp, NUMT_FIX, &numfix_1, xt, xp);
+      return gnumdiv(zp, NUMT_FIX, numfix_1, xt, xp);
     /* 0^y = 0 for y >= 0; fail if y < 0 */
     if (isfix(xt) && getfix(xp) == 0) 
       return intsign(yt, yp) < 0 ? setfail(EDOM) : setfix(zp, 0);
@@ -8936,7 +8954,7 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
         if (isfix(xt)) bnfree(bx);
         if (bnwidths(bd) > FIXNUM_WIDTH) dt = setbig(dp, bd);
         else (dt = setfix(dp, bntol(bd))), bnfree(bd);
-        zt = gnumdiv(zp, NUMT_FIX, &numfix_1, dt, dp);
+        zt = gnumdiv(zp, NUMT_FIX, numfix_1, dt, dp);
         numfini(dt, dp);
         return zt;
       }
@@ -9024,7 +9042,7 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
     net = gnumneg(nep, yt, yp);
     tt = gnumexpt(tp, xt, xp, net, nep);
     numfini(net, nep);
-    zt = gnumdiv(zp, NUMT_FIX, &numfix_1, tt, tp);
+    zt = gnumdiv(zp, NUMT_FIX, numfix_1, tt, tp);
     numfini(tt, tp);
     return zt;
   } else if (isrect(xt) && isrect(yt)) { /* try get an exact result */

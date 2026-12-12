@@ -405,10 +405,16 @@
     error-object?
     error-object-message
     error-object-irritants
-    ;; not R7RS, and exported for clib's own use: (scheme file) and
+    ;; Not R7RS, and exported for clib's own use: (scheme file) and
     ;; (scheme read) raise an error object whose kind their predicate
-    ;; tests, and the record type is defined here.
-    error-object
+    ;; tests, and the record type is defined here.  The % spelling is the
+    ;; point: exported as error-object it shadowed that name in every
+    ;; program, and a conforming one that defines its own -- R7RS does not
+    ;; reserve it -- stopped compiling with "invalid identifier access".
+    ;; (scheme base) still exports one name the report does not, which
+    ;; only a library of its own for the record type would mend.
+    (rename error-object %error-object)
+    %unwind-all!
     (rename %cover-values values)
     (rename %cover-call-with-values call-with-values)
     features
@@ -935,10 +941,18 @@
                     (values s (- x (* s s)))
                     (loop t))))]))]
   [else
+   ;; Newton from x/2, not from x.  The first iterate from s = x is
+   ;; (quotient (+ x 1) 2), and x+1 is not a fixnum when x is the
+   ;; largest one, so without a tower it becomes a flonum and every
+   ;; later step is inexact.  x/2 >= (sqrt x) for x >= 4, which is what
+   ;; the descent needs, and 2 and 3 answer 1 from a seed of 1.  The
+   ;; tower arm above does not need this and cannot use it: its seed is
+   ;; chosen for size, and nothing there can leave the exact integers.
+   ;; [cco]
    (define (exact-integer-sqrt x)
      (cond [(< x 2) (values x 0)]
            [else
-            (let loop ([s x])
+            (let loop ([s (quotient x 2)])
               (let ([t (quotient (+ s (quotient x s)) 2)])
                 (if (>= t s)
                     (values s (- x (* s s)))
@@ -1141,13 +1155,13 @@
   (let loop ([l l] [r '()])
     (if (pair? l) 
         (loop (cdr l) (cons (p (car l)) r)) 
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map2 p l1 l2)
   (let loop ([l1 l1] [l2 l2] [r '()])
     (if (and (pair? l1) (pair? l2))
         (loop (cdr l1) (cdr l2) (cons (p (car l1) (car l2)) r))
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map p l . l*)
   (cond [(null? l*) (%map1 p l)]
@@ -1157,7 +1171,7 @@
            (if (let lp ([l* l*]) 
                  (or (null? l*) (and (pair? (car l*)) (lp (cdr l*)))))
                (loop (%map1 cdr l*) (cons (apply p (%map1 car l*)) r))
-               (reverse! r)))]))
+               (reverse r)))]))
 
 (define (%for-each1 p l)
   (let loop ([l l]) 
@@ -1180,17 +1194,22 @@
                  (or (null? l*) (and (pair? (car l*)) (lp (cdr l*)))))
                (begin (apply p (map car l*)) (loop (map cdr l*)))))]))
 
+; [cco] R7RS 6.7 and 6.8: if multiple returns occur from string-map or
+; vector-map, the values returned by earlier returns are not mutated.  So the
+; filled buffer may not BE the result.  Same as Skint's pre/s.scm; substring is
+; a builtin here, vector-append an ordinary definition above, so the vector
+; copy costs a pass where Skint's costs one runtime call.
 (define (string-map p s . s*)
   (if (null? s*)
       (let* ([len (string-length s)] [res (make-string len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (substring res 0 len)]
            (string-set! res i (p (string-ref s i)))))
       (list->string (apply map p (map string->list (cons s s*))))))
 
 (define (vector-map p v . v*)
   (if (null? v*)
       (let* ([len (vector-length v)] [res (make-vector len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (vector-append res)]
           (vector-set! res i (p (vector-ref v i)))))
       (list->vector (apply map p (map vector->list (cons v v*))))))
 
@@ -1375,6 +1394,16 @@
             ((car (car l)))
             (set! *winders* (cons (car l) *winders*))))))
 
+    ;; [cco] R7RS 6.14 of exit: "Runs all outstanding dynamic-wind after
+    ;; procedures", and its Note says that is exactly why exit is not just
+    ;; the operating system's exit; emergency-exit is the one that skips them.
+    ;; exit lives in (scheme process-context) and the winder list lives here,
+    ;; so that is what this is for.  Winding to the EMPTY list runs every
+    ;; outstanding after and no before: the common tail of '() and anything
+    ;; is '().  Skint needs nothing of the kind -- its prelude captures a
+    ;; continuation and exit escapes to it, which unwinds on the way.
+    (define (%unwind-all!) (%do-wind '()))
+
     (define (%call/cc+wind p)
       (%call/cc
         (lambda (k)
@@ -1551,8 +1580,29 @@
                                               (vector-ref src i))
                                  (loop2 (+ i 1))])))]))))
 
+    ;; [cco] R7RS 6.4 sets no space bound on list-copy, so the recursive copy
+    ;; this replaced -- (cons (car l) (list-copy (cdr l))) -- was conforming.
+    ;; It is a frame per element all the same, and a compiled program's root
+    ;; stack is a fixed segment: 1.2e6 elements
+    ;; exhausted the default 8388608 words at six and a half words each, where
+    ;; map, append, reverse, list->vector and string->list all take 3e6.
+    ;; Copying forward and closing each cell with set-cdr! over the pairs this
+    ;; loop has just allocated costs no stack and keeps the whole contract --
+    ;; the cars are shared, an improper tail arrives as itself, a non-list is
+    ;; returned unchanged.  Nothing in the loop calls user code, so there is
+    ;; no re-entry to guard against, which is what made the copy-at-the-return
+    ;; in string-map necessary and is not needed here.
+    ;; See doc/internals/notes.md, note 27.
     (define (list-copy l)
-      (if (pair? l) (cons (car l) (list-copy (cdr l))) l))
+      (if (pair? l)
+          (let ([head (cons (car l) '())])
+            (let loop ([src (cdr l)] [last head])
+              (if (pair? src)
+                  (let ([p (cons (car src) '())])
+                    (set-cdr! last p)
+                    (loop (cdr src) p))
+                  (begin (set-cdr! last src) head))))
+          l))
 
     (define (list-set! l k obj)
       (set-car! (list-tail l k) obj))
@@ -1609,8 +1659,10 @@
         (if (pair? args) (%builtin-read-line (car args)) (%builtin-read-line))))
     (define-syntax read-line %cover-read-line)
 
-    ;; byte io over the character ports: on bytevector ports and
-    ;; (for ASCII) on text ports a byte is a char below 256
+    ;; byte io over the character ports: a bytevector port stores code
+    ;; points, and a BINARY file port reads and writes raw bytes rather
+    ;; than their UTF-8, so a byte is a char below 256 on both.  On a
+    ;; textual file port these are only right for ASCII. [cco]
     (define (read-u8 . args)
       (let ([c (read-char (if (pair? args) (car args)
                               (current-input-port)))])
@@ -1622,14 +1674,22 @@
     (define (write-u8 b . args)
       (write-char (integer->char b)
                   (if (pair? args) (car args) (current-output-port))))
+    ;; R7RS 6.13.2 ends with "If the port is at end of file, then
+    ;; char-ready? returns #t", and deciding by peeking answered #f there:
+    ;; exactly inverted in the one case the report spells out.  Peeking is
+    ;; the wrong test anyway, because peek-char is the very call that can
+    ;; hang, so a char-ready? built on it cannot tell a caller anything it
+    ;; did not already risk finding out.  Skint answers #t for every input
+    ;; port (i.c, the rdcr instruction: "no portable way to detect
+    ;; hanging?"), and the srt has no primitive to do better, so these
+    ;; match the host.  input-port? is kept so that a non-port is an error
+    ;; rather than a silent #t -- Skint's ckr checks the argument too. [cco]
     (define (char-ready? . args)
-      (not (eof-object?
-            (peek-char (if (pair? args) (car args)
-                           (current-input-port))))))
+      (let ([p (if (pair? args) (car args) (current-input-port))])
+        (if (input-port? p) #t (error "char-ready?: not an input port" p))))
     (define (u8-ready? . args)
-      (not (eof-object?
-            (peek-u8 (if (pair? args) (car args)
-                         (current-input-port))))))
+      (let ([p (if (pair? args) (car args) (current-input-port))])
+        (if (input-port? p) #t (error "u8-ready?: not an input port" p))))
 
     ;; subbytevector is a Skint builtin the compiled runtime has
     ;; no primitive for; the bytevector-copy case-lambda and the
@@ -1655,13 +1715,18 @@
         [_ %residual-zero?]))
     (define %residual-zero? (lambda (a0) (%builtin-zero? a0)))
     (define-syntax zero? %cover-zero?)
+    ;; A call with no port writes to (%current-output-port), not to stdout.
+    ;; Skint does the same thing one layer down: its codegen emits the cout
+    ;; instruction as the default operand, which is the "Po" field in i.h.
+    ;; See notes.md [13]. [cco]
     (define-syntax %cover-write-char
       (syntax-rules ()
+        [(_ a0) (%builtin-write-char a0 (%current-output-port))]
         [(_ . args) (%builtin-write-char . args)]
         [_ %residual-write-char]))
     (define %residual-write-char
       (lambda (a0 . args)
-        (if (pair? args) (%builtin-write-char a0 (car args)) (%builtin-write-char a0))))
+        (if (pair? args) (%builtin-write-char a0 (car args)) (%builtin-write-char a0 (%current-output-port)))))
     (define-syntax write-char %cover-write-char)
     (define-syntax %cover-vector?
       (syntax-rules ()
@@ -1729,12 +1794,25 @@
         [_ %residual-string?]))
     (define %residual-string? (lambda (a0) (%builtin-string? a0)))
     (define-syntax string? %cover-string?)
+    ;; [cco] The n-ary comparisons below chain PAIRWISE in Scheme rather than
+    ;; applying the builtin to the whole argument list.  A primitive used in
+    ;; value position gets an eta-wrapper of ds-wrapper-arity, which is 2 for
+    ;; everything in *ds-prim-bin* (cups-dsmarv.scm), so applying one to three
+    ;; arguments was a fatal arity error: "scmrt: arity error: closure called
+    ;; with 3 argument(s), expected 2".  The n-ary FOLDS escape that by being
+    ;; registered as binfolds, which are variadic; the comparisons have no
+    ;; such entry.  Chaining here keeps every call to the builtin binary, so it
+    ;; inlines as the primitive and no wrapper is synthesized at all.
     (define-syntax %cover-string=?
       (syntax-rules ()
         [(_ . args) (%builtin-string=? . args)]
         [_ %residual-string=?]))
     (define %residual-string=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-string=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-string=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax string=? %cover-string=?)
     (define-syntax %cover-string-set!
       (syntax-rules ()
@@ -1899,11 +1977,12 @@
     ;; in value position the compiler's prim wrapper.
     (define-syntax %cover-newline
       (syntax-rules ()
+        [(_) (%builtin-newline (%current-output-port))]
         [(_ . args) (%builtin-newline . args)]
         [_ %residual-newline]))
     (define %residual-newline
       (lambda args
-        (if (pair? args) (%builtin-newline (car args)) (%builtin-newline))))
+        (if (pair? args) (%builtin-newline (car args)) (%builtin-newline (%current-output-port)))))
     (define-syntax newline %cover-newline)
     (define-syntax %cover-negative?
       (syntax-rules ()
@@ -2182,35 +2261,55 @@
         [(_ . args) (%builtin-char>? . args)]
         [_ %residual-char>?]))
     (define %residual-char>?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char>? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char>? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char>? %cover-char>?)
     (define-syntax %cover-char>=?
       (syntax-rules ()
         [(_ . args) (%builtin-char>=? . args)]
         [_ %residual-char>=?]))
     (define %residual-char>=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char>=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char>=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char>=? %cover-char>=?)
     (define-syntax %cover-char=?
       (syntax-rules ()
         [(_ . args) (%builtin-char=? . args)]
         [_ %residual-char=?]))
     (define %residual-char=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char=? %cover-char=?)
     (define-syntax %cover-char<?
       (syntax-rules ()
         [(_ . args) (%builtin-char<? . args)]
         [_ %residual-char<?]))
     (define %residual-char<?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char<? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char<? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char<? %cover-char<?)
     (define-syntax %cover-char<=?
       (syntax-rules ()
         [(_ . args) (%builtin-char<=? . args)]
         [_ %residual-char<=?]))
     (define %residual-char<=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char<=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char<=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char<=? %cover-char<=?)
     (define-syntax %cover-char->integer
       (syntax-rules ()
@@ -2271,7 +2370,11 @@
         [(_ . args) (%builtin-boolean=? . args)]
         [_ %residual-boolean=?]))
     (define %residual-boolean=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-boolean=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-boolean=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax boolean=? %cover-boolean=?)
     (define-syntax %cover-assv
       (syntax-rules ()
@@ -2296,35 +2399,55 @@
         [(_ . args) (%builtin->= . args)]
         [_ %residual->=]))
     (define %residual->=
-      (lambda (a0 a1 . args) (%builtin-apply %builtin->= (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin->= x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax >= %cover->=)
     (define-syntax %cover->
       (syntax-rules ()
         [(_ . args) (%builtin-> . args)]
         [_ %residual->]))
     (define %residual->
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-> (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-> x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax > %cover->)
     (define-syntax %cover-=
       (syntax-rules ()
         [(_ . args) (%builtin-= . args)]
         [_ %residual-=]))
     (define %residual-=
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-= (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-= x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax = %cover-=)
     (define-syntax %cover-<=
       (syntax-rules ()
         [(_ . args) (%builtin-<= . args)]
         [_ %residual-<=]))
     (define %residual-<=
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-<= (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-<= x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax <= %cover-<=)
     (define-syntax %cover-<
       (syntax-rules ()
         [(_ . args) (%builtin-< . args)]
         [_ %residual-<]))
     (define %residual-<
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-< (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-< x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax < %cover-<)
     (define-syntax %cover-/
       (syntax-rules ()
