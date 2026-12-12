@@ -3069,7 +3069,8 @@
              (when (and (memq name '(< <= > >= = eq? eqv? equal?
                                      fx=? fx<? fx<=? fx>? fx>=? fx!=?
                                      fl=? fl<? fl<=? fl>? fl>=? fl!=?
-                                     char=? char<? char>? char<=? char>=? boolean=?))
+                                     char=? char<? char>? char<=? char>=? boolean=?
+                                     string=?))
                         (not (= (length ss) 2)))
                ;; n-ary comparison: pairwise chain, ANDed
                (cond [(< (length ss) 2) (ds-e (list 'const 'ac 1))]
@@ -3099,7 +3100,8 @@
              (unless (and (memq name '(< <= > >= = eq? eqv? equal?
                                        fx=? fx<? fx<=? fx>? fx>=? fx!=?
                                        fl=? fl<? fl<=? fl>? fl>=? fl!=?
-                                       char=? char<? char>? char<=? char>=? boolean=?))
+                                       char=? char<? char>? char<=? char>=? boolean=?
+                                       string=?))
                           (not (= (length ss) 2)))
                (cond [(and (memq name '(/ fl/)) (= (length ss) 1))
                       ;; one-argument / and fl/ are reciprocals:
@@ -4152,26 +4154,19 @@
       (unless (memq g kept-gids)
         (set! kept-gids (cons g kept-gids))
         (when (memq g all-define-gids) (set! defined (cons g defined)))
+        ;; [cco] A gid can have BOTH a lambda definition, and so a proc, and a
+        ;; later non-lambda defining form: (define (f x) x) then (set! f car).
+        ;; These two were arms of one cond, so the proc won and the
+        ;; assignment's free globals -- car here -- were never kept.  Nothing
+        ;; downstream then made car's wrapper or its alias to the shadow
+        ;; library's definition, its slot stayed #f, and the assignment stored
+        ;; that: (set! f car) left f holding #f, and calling it reported
+        ;; "argument is not a procedure: #f".  Mentioning car anywhere else in
+        ;; the program hid it, that reference keeping the gid by itself.  So
+        ;; the nonlambda-defs step is now taken as well as the proc one, not
+        ;; instead of it.
         (cond [(assq g *ds-global-procs*) =>
-               (lambda (pr)
-                 (keep-proc! (cdr pr))
-                 (cond [(assq (cdr pr) twin-of-gidproc) =>
-                        (lambda (tp) (keep-proc! (cdr tp)))]))]
-              [(assq g nonlambda-defs) =>
-               (lambda (pr)
-                 ;; a gid may be defined by several forms (a
-                 ;; library body and its included polyfill can
-                 ;; both define it; the later store wins at
-                 ;; runtime) -- keep the lambda nodes and free
-                 ;; globals of every defining form, not just the
-                 ;; first in the alist
-                 (for-each
-                  (lambda (d)
-                    (when (eq? (car d) g)
-                      (for-each keep-gid! (ds-free-globals (cdr d)))
-                      (for-each keep-node!
-                                (ds-lambda-nodes (cdr d)))))
-                  nonlambda-defs))]
+               (lambda (pr) (keep-proc! (cdr pr)))]
               ;; an undefined Skint-auxiliary global (%map1 &c)
               ;; with a same-named shadow definition: keep that
               ;; definition so the aliasing pass in
@@ -4183,7 +4178,29 @@
                                   (ds-global-prim-name g))
                              (car gs)]
                             [else (loop (cdr gs))])))
-               => keep-gid!])))
+               => keep-gid!])
+        ;; [cco] And a gid may have SEVERAL lambda defining forms, each of
+        ;; which main compiles into a closure of its own and stores.  Keeping
+        ;; one of them -- the twin the gid proc is paired with -- left the
+        ;; others unnamed, and the closure allocation for one of those asked
+        ;; ds-label for an entry that was #f: "not a label" #f, which is what
+        ;; calling f in (define (f x) x) (set! f (lambda (x) (* x 3))) (f 4)
+        ;; reported.  Every such form is reachable once the gid is kept, so
+        ;; every one of their node procs is kept, as the nonlambda step below
+        ;; does for the non-lambda defining forms.
+        (for-each (lambda (ng) (when (eq? (cdr ng) g) (keep-node! (car ng))))
+                  node->gid)
+        ;; a gid may be defined by several forms (a library body and its
+        ;; included polyfill can both define it; the later store wins at
+        ;; runtime) -- keep the lambda nodes and free globals of every
+        ;; defining form, not just the first in the alist
+        (when (assq g nonlambda-defs)
+          (for-each
+           (lambda (d)
+             (when (eq? (car d) g)
+               (for-each keep-gid! (ds-free-globals (cdr d)))
+               (for-each keep-node! (ds-lambda-nodes (cdr d)))))
+           nonlambda-defs))))
     (define (scan-body! p)
       (for-each keep-gid! (ds-free-globals (proc-body p)))
       (unless (assq p twin-of-gidproc)
@@ -4272,8 +4289,26 @@
     (let ([mscope (list mfr)])
       (for-each
        (lambda (f)
+         ;; [cco] Only the FIRST top-level store of a lambda to a global is its
+         ;; definition.  A second one -- another define of the same name, or
+         ;; (set! f (lambda ...)) -- used to come here too and register a
+         ;; second proc under the same key in *ds-global-procs*, where assq
+         ;; then answered whichever was registered last.  The other was left
+         ;; out of the shakedown while main still stored a closure for its
+         ;; form, so the closure allocation asked ds-label for an entry the
+         ;; naming pass had never set: "not a label" #f.
+         ;; R7RS 5.3.1 makes a top-level define "essentially
+         ;; the same effect as the assignment expression (set! ...)" once the
+         ;; variable is bound, so a repeat goes to the else arm below: it is
+         ;; scanned as a plain assignment, which marks the global assigned and
+         ;; builds the lambda as an ordinary node.  The wrapping idiom
+         ;; (set! f (let ((old f)) (lambda ...))) always took that path, its
+         ;; right-hand side not being a bare lambda, so this fault never
+         ;; reached it -- it failed on the keep-gid! one instead, the let being
+         ;; a non-lambda defining form.
          (cond [(and (varassign-exp? f) (global-id? (varassign-exp->id f))
-                     (lambda-exp? (varassign-exp->exp f)))
+                     (lambda-exp? (varassign-exp->exp f))
+                     (not (assq (varassign-exp->id f) *ds-global-procs*)))
                 (ds-scan-lambda (varassign-exp->exp f)
                                 (lambda-exp->ids (varassign-exp->exp f)) #f
                                 (lambda-exp->body (varassign-exp->exp f))
@@ -4281,7 +4316,8 @@
                 ;; the store itself is generated as a statement
                 (ds-scan-exp (varassign-exp->exp f) mscope)]
                [(and (varassign-exp? f) (global-id? (varassign-exp->id f))
-                     (ilambda-exp? (varassign-exp->exp f)))
+                     (ilambda-exp? (varassign-exp->exp f))
+                     (not (assq (varassign-exp->id f) *ds-global-procs*)))
                 (ds-scan-lambda (varassign-exp->exp f)
                                 (ilambda-exp->ids (varassign-exp->exp f))
                                 (ilambda-exp->id (varassign-exp->exp f))

@@ -405,6 +405,7 @@
     ;; (scheme base) still exports one name the report does not, which
     ;; only a library of its own for the record type would mend.
     (rename error-object %error-object)
+    %unwind-all!
     (rename %cover-values values)
     (rename %cover-call-with-values call-with-values)
     features
@@ -1361,6 +1362,16 @@
             ((car (car l)))
             (set! *winders* (cons (car l) *winders*))))))
 
+    ;; [cco] R7RS 6.14 of exit: "Runs all outstanding dynamic-wind after
+    ;; procedures", and its Note says that is exactly why exit is not just
+    ;; the operating system's exit; emergency-exit is the one that skips them.
+    ;; exit lives in (scheme process-context) and the winder list lives here,
+    ;; so that is what this is for.  Winding to the EMPTY list runs every
+    ;; outstanding after and no before: the common tail of '() and anything
+    ;; is '().  Skint needs nothing of the kind -- its prelude captures a
+    ;; continuation and exit escapes to it, which unwinds on the way.
+    (define (%unwind-all!) (%do-wind '()))
+
     (define (%call/cc+wind p)
       (%call/cc
         (lambda (k)
@@ -1714,12 +1725,25 @@
         [_ %residual-string?]))
     (define %residual-string? (lambda (a0) (%builtin-string? a0)))
     (define-syntax string? %cover-string?)
+    ;; [cco] The n-ary comparisons below chain PAIRWISE in Scheme rather than
+    ;; applying the builtin to the whole argument list.  A primitive used in
+    ;; value position gets an eta-wrapper of ds-wrapper-arity, which is 2 for
+    ;; everything in *ds-prim-bin* (cups-dsmarv.scm), so applying one to three
+    ;; arguments was a fatal arity error: "scmrt: arity error: closure called
+    ;; with 3 argument(s), expected 2".  The n-ary FOLDS escape that by being
+    ;; registered as binfolds, which are variadic; the comparisons have no
+    ;; such entry.  Chaining here keeps every call to the builtin binary, so it
+    ;; inlines as the primitive and no wrapper is synthesized at all.
     (define-syntax %cover-string=?
       (syntax-rules ()
         [(_ . args) (%builtin-string=? . args)]
         [_ %residual-string=?]))
     (define %residual-string=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-string=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-string=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax string=? %cover-string=?)
     (define-syntax %cover-string-set!
       (syntax-rules ()
@@ -2168,35 +2192,55 @@
         [(_ . args) (%builtin-char>? . args)]
         [_ %residual-char>?]))
     (define %residual-char>?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char>? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char>? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char>? %cover-char>?)
     (define-syntax %cover-char>=?
       (syntax-rules ()
         [(_ . args) (%builtin-char>=? . args)]
         [_ %residual-char>=?]))
     (define %residual-char>=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char>=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char>=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char>=? %cover-char>=?)
     (define-syntax %cover-char=?
       (syntax-rules ()
         [(_ . args) (%builtin-char=? . args)]
         [_ %residual-char=?]))
     (define %residual-char=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char=? %cover-char=?)
     (define-syntax %cover-char<?
       (syntax-rules ()
         [(_ . args) (%builtin-char<? . args)]
         [_ %residual-char<?]))
     (define %residual-char<?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char<? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char<? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char<? %cover-char<?)
     (define-syntax %cover-char<=?
       (syntax-rules ()
         [(_ . args) (%builtin-char<=? . args)]
         [_ %residual-char<=?]))
     (define %residual-char<=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-char<=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-char<=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax char<=? %cover-char<=?)
     (define-syntax %cover-char->integer
       (syntax-rules ()
@@ -2257,7 +2301,11 @@
         [(_ . args) (%builtin-boolean=? . args)]
         [_ %residual-boolean=?]))
     (define %residual-boolean=?
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-boolean=? (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-boolean=? x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax boolean=? %cover-boolean=?)
     (define-syntax %cover-assv
       (syntax-rules ()
@@ -2282,35 +2330,55 @@
         [(_ . args) (%builtin->= . args)]
         [_ %residual->=]))
     (define %residual->=
-      (lambda (a0 a1 . args) (%builtin-apply %builtin->= (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin->= x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax >= %cover->=)
     (define-syntax %cover->
       (syntax-rules ()
         [(_ . args) (%builtin-> . args)]
         [_ %residual->]))
     (define %residual->
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-> (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-> x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax > %cover->)
     (define-syntax %cover-=
       (syntax-rules ()
         [(_ . args) (%builtin-= . args)]
         [_ %residual-=]))
     (define %residual-=
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-= (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-= x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax = %cover-=)
     (define-syntax %cover-<=
       (syntax-rules ()
         [(_ . args) (%builtin-<= . args)]
         [_ %residual-<=]))
     (define %residual-<=
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-<= (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-<= x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax <= %cover-<=)
     (define-syntax %cover-<
       (syntax-rules ()
         [(_ . args) (%builtin-< . args)]
         [_ %residual-<]))
     (define %residual-<
-      (lambda (a0 a1 . args) (%builtin-apply %builtin-< (cons a0 (cons a1 args)))))
+      (lambda (a0 a1 . args)
+        (let loop ([x a0] [y a1] [r args])
+          (if (%builtin-< x y)
+              (if (null? r) #t (loop y (car r) (cdr r)))
+              #f))))
     (define-syntax < %cover-<)
     (define-syntax %cover-/
       (syntax-rules ()

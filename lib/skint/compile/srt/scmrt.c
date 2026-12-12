@@ -1587,12 +1587,19 @@ void *stack_overflow(int64_t sp, int64_t size)
 /* ------------------------------------------------------------------ */
 /* eqv? and equal?                                                     */
 
+/* [cco] A flonum is the bitwise complement of its double (see mk_flonum),
+   so two flonums are bit-identical exactly when their obj_t values are equal,
+   and the first test already answers for them.  Comparing the DOUBLES as well
+   undid it: 0.0 == -0.0 in C, so (eqv? 0.0 -0.0) answered #t although this
+   runtime distinguishes negative zero -- (/ 1.0 -0.0) is -inf.0 and -0.0
+   prints as itself -- and R7RS 6.1 says eqv? returns #f when it is
+   distinguished.  equal? and memv go through here and were wrong with it.
+   Skint compares bits for the same reason, where it has to say so out loud
+   because a build may box its flonums: "compare as bits to make sure two
+   nans are eqv" (iseqv, n.c).  Here the boxing is the bit pattern. */
 int32_t eqv_p(obj_t a, obj_t b)
 {
-  if (a == b) return 1;
-  if (is_flonum(a) && is_flonum(b))
-    return flo_val(a) == flo_val(b) ? 1 : 0;
-  return 0;
+  return a == b ? 1 : 0;
 }
 
 /* Skint's isequal (n.c) does a bounded naive walk first and then a
@@ -2572,12 +2579,24 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
   pr_depth = pr_depth - 1;
 }
 
+/* [cco] R7RS 6.13.3: "display must not loop forever on self-referencing
+   pairs, vectors, or records.  Thus if the normal write representation is
+   used, datum labels are needed to represent cycles as in write."  So display
+   runs the same cycle scan write does -- sh_begin's all_sharing is 0, which
+   labels only what a cycle passes through -- and prints with writep 0.  The
+   label emission in pr_sink_1 is gated on sh_on alone, not on writep, so
+   nothing else had to change.  Skint pays the same pre-pass on every display:
+   its display instruction is oportputcircular(x, y, 1), which allocates a
+   sharing table and runs stabcircular before writing a character (n.c).
+   write-simple is the one that stays label-free, by definition. */
 void display_obj(obj_t o)
 {
   prsink_t sk;
   sk.fp = stdout;
   sk.sp = NULL;
+  sh_begin(o, 0);
   pr_sink(&sk, o, 0);
+  sh_end();
 }
 
 void write_obj(obj_t o)
@@ -4001,7 +4020,9 @@ static prsink_t port_sink(obj_t o)
 void display_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
+  sh_begin(o, 0);
   pr_sink(&sk, o, 0);
+  sh_end();
 }
 
 void write_obj_port(obj_t po, obj_t o)

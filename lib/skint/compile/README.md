@@ -187,10 +187,19 @@ the result cannot be represented for anything else.
 
 #### eval
 
-A compiled program cannot use `eval`; it is an error. `(scheme eval)` is the
-interpreter and the library manager, which is outside a compiler's scope.
-Importing the library is not itself refused, so the error appears when `eval`
-is reached.
+A compiled program cannot use `eval`: it is the interpreter and the library
+manager, which is outside a compiler's scope. Importing `(scheme eval)` is not
+refused, and a program that imports it without naming `eval` or `environment`
+compiles and runs. Naming either of them is refused at compile time, with
+`global defined by no library and not a DS prim`, because the library set has
+no counterpart to define them. A mention that survives only in code the
+compiler drops as unreachable goes with it.
+
+`(scheme r5rs)` is the exception: it defines `eval`, `interaction-environment`,
+`scheme-report-environment` and `null-environment` as stubs that report when
+called, so there they compile and fail at run time instead. It has no
+`environment`, that being `(scheme eval)`'s name rather than an R5RS one. So
+`eval` behaves differently depending on which library it was imported from.
 
 #### Reading
 
@@ -241,6 +250,11 @@ Beyond the numeric tower and the library set above, a compiled program is not
 an interpreter: it has no global store to define into at run time, no name
 registries, and no library manager. The tooling libraries that depend on those
 have no counterpart here.
+
+One value differs, and it is an unspecified one. An `(include "f")` over a file
+with no expressions in it stands in expression position for an empty `begin`,
+which R7RS does not admit as an expression. Skint answers whatever its
+accumulator happens to hold; a compiled program answers the void.
 
 ### Layout
 

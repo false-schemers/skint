@@ -712,3 +712,223 @@ both sinks.
 What goes between the bars is the character itself: R7RS 7.1.1 makes a
 <symbol element> any character other than a vertical line or a backslash, so
 only those two are escaped, plus the control characters skint already spelled.
+
+### [22] eqv? of a flonum is object identity, and the n-ary comparisons
+
+Two defects of the compiled runtime, both only there.
+
+eqv_p tested `a == b` and then, for two flonums, compared the DOUBLES.  The
+second test undoes the first: a flonum here is the bitwise complement of its
+double (mk_flonum), so two flonums are bit-identical exactly when their obj_t
+values are equal, which the first test already decides.  Comparing the doubles
+brought C's `0.0 == -0.0` back in, and R7RS 6.1 says eqv? answers #f when
+negative zero is distinguished -- which it is here: (/ 1.0 -0.0) is -inf.0 and
+-0.0 prints as itself.  equal? and memv go through eqv_p and were wrong with
+it.  So the whole of eqv_p is `a == b`, and the flonum branch is gone.  Skint
+compares bits for the same reason and has to say so out loud, because a build
+may box its flonums: "compare as bits to make sure two nans are eqv" (iseqv,
+n.c).  Here the boxing IS the bit pattern.  Two NaNs stay eqv? when they are
+the same object, which the report leaves unspecified either way.
+
+string=? answered #f for three equal strings because the back end's two lists
+of names that get the pairwise chain -- cups-dsmarv.scm, the `when` and the
+`unless` -- carry char=? and its relatives but not string=?.  It is the only
+string comparison that is a primitive at all; string<? and the rest are
+ordinary definitions in the clib and do their own n-ary walk, which is why
+nothing else showed it.
+
+The second half of that report entry was diagnosed as the residual applying a
+two-argument builtin, and the residual was in fact fine.  What fails is the
+WRAPPER: a primitive used in value position gets an eta-wrapper whose arity is
+ds-wrapper-arity, 2 for everything in *ds-prim-bin*, so applying one to three
+arguments is a fatal arity error.  That is not specific to string=? -- (apply
+char=? (list #\a #\a #\a)) died the same way.  The n-ary FOLDS escape it by
+being registered as binfolds, which are variadic; the comparisons have no such
+entry.  Rather than teach the back end to emit a variadic comparison wrapper,
+the twelve residuals chain pairwise in Scheme, which keeps every call to the
+builtin binary: it inlines as the primitive and no wrapper is synthesized at
+all.
+
+### [23] display has to label cycles too
+
+R7RS 6.13.3 leaves the display representation of most objects unspecified and
+then constrains it once: "display must not loop forever on self-referencing
+pairs, vectors, or records.  Thus if the normal write representation is used,
+datum labels are needed to represent cycles as in write."  A compiled program
+looped.
+
+The runtime already had everything.  Four entry points reach the same printer:
+write goes through write_circular_obj, which brackets it with sh_begin(o, 0)
+and sh_end, write-shared through write_shared_obj with all_sharing 1, and
+write-simple through write_obj with no pass at all -- correct, that being what
+write-simple is for.  display went through display_obj, which also had no pass.
+So the fix is the bracket, and nothing else: the label emission in pr_sink_1 is
+gated on sh_on alone and never looks at writep, so a display with the pass on
+prints labels while keeping unquoted strings and bare characters.
+
+Skint pays the same pre-pass on every display rather than deciding whether it
+is needed: its display instruction is oportputcircular(x, y, 1), which
+allocates a sharing table and runs stabcircular before a character goes out
+(n.c).  Measured here, paired in one run and twice over, 20,000 prints of a
+200-element list to a string port: display 1340 and 1327 ms, write 1325 and
+1377, write-simple 1133 and 1148.  So display now costs what write costs, and
+about a sixth more than write-simple.  For an atom it costs nothing, because
+sh_scan_cyc stops at the first header that is not a pair, box or vector --
+200,000 prints of a string or a fixnum are the same either way, inside the
+noise.
+
+### [24] exit runs the after thunks, and Skint already did
+
+R7RS 6.14 of exit: "Runs all outstanding dynamic-wind after procedures,
+terminates the running program", with a Note saying that requirement is exactly
+why it is not just the operating system's exit.  emergency-exit is the one
+defined to skip them.
+
+Skint conforms, and the mechanism is easy to walk past.  pre/s.scm reads
+
+```
+(define exit emergency-exit)
+...
+(let ([status (call/cc (lambda (k) (set! exit (%make-exit k)) 'continue))])
+  (unless (eq? status 'continue) (emergency-exit status)))
+```
+
+so the first definition is only the value exit holds until the prelude reaches
+that let.  There it captures its own continuation and REPLACES exit with a
+procedure that invokes it.  A later exit therefore escapes to the prelude's top
+level, and the escape itself reroots the dynamic state, which is what runs the
+afters; the let then sees a status other than 'continue and goes out through
+emergency-exit.  Reading only the define suggests the opposite.
+
+The compiled library had no such capture, and said so: "A compiled program has
+no REPL continuation for exit to escape to, so exit is emergency-exit here."
+True about the continuation and beside the point about the winds -- dynamic-wind
+there is Scheme over a *winders* list in clib/scheme/base.sld, so what the
+escape was for is reachable directly.  %unwind-all! winds that list back to the
+empty one, which runs every outstanding after and no before (the common tail of
+'() and anything is '()), and (scheme process-context)'s exit calls it before
+%exit.  emergency-exit does not, which is the whole distinction between them.
+
+Worth knowing for the interpreter: a continuation carries its dynamic state in
+slot 1 and closure->vector will show it, so
+
+```
+(vector-ref (closure->vector (call/cc (lambda (k) k))) 1)
+```
+
+is the dynamic state at that point, and %dynamic-state-reroot! of a state
+captured before anything was wound runs every outstanding after.  That is the
+route a conforming exit would have taken had the prelude's capture not already
+been there, and it needs no new instruction -- the dys opcode that reads the
+state has no Scheme-level name and does not need one.
+
+### [25] Reassigning a global the program also defines
+
+R7RS 5.3.1: at the outermost level a definition "has essentially the same
+effect as the assignment expression (set! <variable> <expression>) if
+<variable> is bound to a non-syntax value", and chapter 6 opens by saying a
+program may alter any binding it introduced by definition.  So a program may
+redefine or set! its own global, and its calls must see the new value.  Three
+shapes of that were broken in a compiled program.  All three are fixed, and
+they turned out to be the same mistake three times over.
+
+The first was not about the call at all.  keep-gid! in ds-shake! was a cond
+whose arms were "this gid has a proc" and "this gid has a non-lambda defining
+form", and a gid can have BOTH: (define (f x) x) gives it a proc, and a later
+(set! f car) is a non-lambda defining form.  Only the proc arm ran, so the
+assignment's free globals were never marked referenced, nothing downstream made
+car's wrapper or its alias to the shadow library's definition, car's slot
+stayed #f, and the assignment stored that.  Calling f then reported "argument
+is not a procedure: #f".  Mentioning car anywhere else in the program hid the
+whole thing, because that reference kept the gid by itself -- which is why
+(define f 1) (set! f car) worked and (define (f x) x) (set! f car) did not.
+The nonlambda-defs step is now taken as well as the proc one.
+
+The second was the top-level scan loop treating EVERY store of a bare lambda to
+a global as a definition, so a second one registered a second proc for the same
+gid.  Only the first is a definition; a repeat now falls through to the
+assignment arm, which marks the global assigned and builds the lambda as an
+ordinary node.  The wrapping idiom, (set! f (let ((old f)) (lambda ...))),
+always took that arm, its right-hand side being a let and not a lambda, so this
+fault never reached it.  It failed all the same, on the first fault: the let is
+a non-lambda defining form, so the lambda inside it was one of the nodes the
+cond skipped.  Checked by running the committed compiler against the idiom on
+its own -- "not a label" #f -- which is worth doing before believing any story
+about which fault a shape hit.  The report blamed the idiom on the
+second-registration fault, and that is why it looked like one bug.
+
+The third was the one the call exposed, and it was a second place where one
+entry stood for what can be several.  ds-shake! pairs a top-level lambda
+define with a twin: the global proc direct calls go to, and the node proc whose
+closure main allocates and stores in the global.  The pairing is an alist keyed
+by the global proc, so a gid with two lambda defining forms got two entries
+under one key and assq answered the first.  Keeping that one left the other
+node proc out of *ds-procs*, so the naming pass never gave it an entry, and the
+closure allocation main still emits for it handed ds-label a #f: "not a label"
+#f.  Every lambda defining form of a kept gid survives the shakedown -- the
+three-way decision at the end keeps a form whose global is wanted exactly as it
+stands -- so every one of their node procs is live, and keep-gid! now keeps
+them all by sweeping node->gid rather than following the twin link.  That is
+the same correction the non-lambda defining forms already had beside it.
+
+What the three have in common is worth stating on its own: in each case the
+compiler held one fact where the language permits a list.  A gid has one proc
+but any number of defining forms; the fix in all three is to iterate over the
+forms instead of indexing by the gid.  The twin link that remains is now only a
+membership test -- is this global proc one that has a node twin, so that its own
+children are dead duplicates -- and duplicate keys do not hurt a membership
+test.
+
+What none of this changes is the direct-call path.  A global that is assigned
+anywhere is not a statically known target (ds-known-target asks
+*ds-assigned-globals* first), so every call to such a global goes through its
+slot and sees whatever the last store put there -- which is also why the arity
+check is skipped for it, and why (set! f (lambda (a b) ...)) over a one-argument
+define then calling (f 4 5) is accepted, as the interpreter accepts it.
+
+### [26] An empty (begin) is filler, not a value
+
+R7RS 4.1.7 says include and include-ci "effectively replace the include or
+include-ci expression with a begin expression containing what was read from the
+files".  So in expression context the value of (include "f") is the value of the
+last expression in f, and (write (include "f")) over a file ending in 42 must
+write 42.  A compiled program wrote the void instead.
+
+The begin that was in the way is not the program's.  Skint's include
+transformer wraps each file's forms as (push-cf <path>) form ... (pop-cf), and
+both of those transformers do their work while the form is being expanded --
+they push and pop the current file so a nested include resolves its path
+relative to the including file -- and then have nothing to leave behind, so each
+expands to (begin).  Dumping the core through xpand shows both ends of it:
+
+  (write (include "inc/f.scm"))
+  => (integrable 560 (begin (begin) (integrable 559 (quote "side effect"))
+                            (integrable 561) (quote 42) (begin)))
+
+Skint reads that correctly by not reading it at all.  Its code generator emits
+nothing for (begin), so the accumulator still holds what the form before it put
+there, and the sequence answers 42.  That is an accident of a register machine
+rather than a rule, and it shows as one when there is no form before it:
+
+  (list 'empty (include "<an empty file>"))   =>  (empty #<file-output-port>)
+
+on the interpreter -- whatever happened to be in the accumulator.  The
+expression form of begin is (begin <expression1> <expression2> ...), one
+expression at least, so (begin) is not a legal expression and neither answer is
+prescribed.  The report's direct reducer, (write (begin 42 (begin))), is
+therefore not a conforming program; the include that produces the same core is.
+
+The compiler's parse-core turned the filler into a void-exp, and a void-exp at
+the end of a sequence IS the sequence's value.  It now drops the void
+expressions from a parsed begin sequence and keeps a void only when nothing else
+is left.  This is the drop Skint's own expander already performs one level in:
+(let () 42 (begin)) has the core (quote 42), the filler gone, because the body
+builder removed it.  The begin case was the level that had not caught up.
+
+Fixing Skint's expander instead -- dropping an empty begin when it builds a
+begin core form, not only a body -- would clean the core for the interpreter and
+the compiler at once, and it was not done.  The interpreter already answers
+correctly, so the change would alter the oracle's output for every program
+carrying an empty begin in order to fix nothing of its own.  What stays
+different afterwards is the empty file in expression position: the interpreter
+answers the accumulator and a compiled program answers the void.
