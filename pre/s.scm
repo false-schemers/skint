@@ -1543,7 +1543,7 @@
 
 ; integrables:
 ;
-; (%port? x (andmask 7)) +
+; (%port? x (andmask 15)) +
 ; (output-port? x)
 ; (input-port-open? p)
 ; (output-port-open? p)
@@ -1572,7 +1572,7 @@
 ; (get-output-bytevector p)
 
 (define (port? x) (fixnum? (%port? x)))
-(define (textual-port? x) (eqv? (%port? x 4) 0))
+(define (textual-port? x) (eqv? (%port? x 8) 8))
 (define (binary-port? x) (eqv? (%port? x 4) 4))
 
 (define %current-failure-handler-parameter

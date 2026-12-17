@@ -118,6 +118,13 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      `#o1e2` is 64.0 and `#x1.8p-1` is 0.75. After `e` the exponent is read in the radix in force and
      scales by it, so `#b1e10` is 4.0 and `#b1e2` is `#f`; after `p` it is decimal and scales by a
      power of two. `p` belongs to these radices only -- after a decimal, as in `1p3`, it is an error
+  *  the walks over a datum descend 4096 levels and then stop rather than running out of C stack:
+     `write`, `display`, `write-simple`, `write-shared`, `equal?`, `member`, `assoc` and `circular?`
+     raise an error on anything nested deeper. Only the car direction counts -- the cdr direction is
+     a loop, so a list of any length prints and compares, as does a vector of any width. The writers
+     put `###` in place of the subtree they did not reach, so what was already written stays readable.
+     `%equal`, `%member` and `%assoc` in `(skint hidden)` run the same walks and answer `-1` for the
+     same condition instead of raising, which is what a heap-based replacement in Scheme is built on
   *  `string-upcase`, `string-downcase` and `string-foldcase` apply the simple character mappings, so the
      result always has the length of the argument; R7RS specifies the full algorithms, under which it may not
      (`ß` uppercases to `SS`). `string-ci=?` and its relatives follow, being defined over `string-foldcase`
