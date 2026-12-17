@@ -156,6 +156,15 @@ These `(scheme ...)` libraries are provided: base, box, case-lambda, char,
 complex, cxr, file, inexact, lazy, process-context, r5rs, r5rs-null, read,
 time, write.
 
+The libraries a compiled program imports may export identifiers whose names begin
+with two per cent signs, beyond the ones the report lists. They exist for the
+libraries' own use, they are undocumented by design, and a program must not refer
+to them: what they are and whether they are there at all can change between
+releases. The two per cent signs are the whole of the convention, in the spirit of
+the leading underscores C reserves for its implementation, and they are chosen so
+that a name a program might plausibly pick does not collide with one of them. One
+per cent sign carries no such meaning and is an ordinary name.
+
 A set of `(srfi ...)` libraries is provided as well, and of Skint's own
 libraries `(skint fx)` and `(skint fl)`. `clib/` beside this file is the
 authority on which libraries a compiled program gets; the ones with a file of

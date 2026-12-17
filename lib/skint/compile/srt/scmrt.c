@@ -2175,9 +2175,12 @@ static void port_free(void *vp)
      one of the three the process did not open. [cco] */
   if (p->fp && p->fp != stdin && p->fp != stdout && p->fp != stderr
       && (p->kind == PORT_FIN || p->kind == PORT_FOUT)) fclose(p->fp);
-  if (p->str && (p->kind == PORT_SIN || p->kind == PORT_SOUT
-                 || p->kind == PORT_BIN
-                 || p->kind == PORT_BOUT)) free(p->str);
+  /* [cco] okind, not kind: close_port has already written PORT_CLOSED over the live
+   * kind, so testing that one leaked the payload of every string or bytevector port
+   * the program had closed.  okind is set once at creation and never moves. */
+  if (p->str && (p->okind == PORT_SIN || p->okind == PORT_SOUT
+                 || p->okind == PORT_BIN
+                 || p->okind == PORT_BOUT)) free(p->str);
   if (p->ibuf) free(p->ibuf);
   free(p);
 }

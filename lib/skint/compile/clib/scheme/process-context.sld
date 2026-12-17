@@ -26,7 +26,7 @@
           (rename (only (skint) apply) (apply %builtin-apply))
           (only (scheme base) pair? car cons reverse + let cond
             string-length string-ref char->integer substring =
-            %unwind-all!)
+            %%unwind-all!)
           (only (skint hidden) %exit %argv-ref %envv-ref)
           (only (skint) quote else)
           (rename (only (skint) get-environment-variable)
@@ -64,11 +64,11 @@
     ;; argument defaults to success, and the prim converts #f/#t/a fixnum to
     ;; an exit status).  exit first runs every outstanding dynamic-wind after
     ;; thunk, which R7RS 6.14 requires of it and forbids of emergency-exit;
-    ;; %unwind-all! is (scheme base)'s winder list wound back to empty.  There
+    ;; %%unwind-all! is (scheme base)'s winder list wound back to empty.  There
     ;; is no continuation to escape to here -- Skint's exit escapes to one its
     ;; prelude captured -- but the winder list is all that escape was for.
     (define (exit . args)
-      (%unwind-all!)
+      (%%unwind-all!)
       (if (pair? args) (%exit (car args)) (%exit #t)))
     (define (emergency-exit . args)
       (if (pair? args) (%exit (car args)) (%exit #t)))

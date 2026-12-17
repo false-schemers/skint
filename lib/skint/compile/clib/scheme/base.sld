@@ -402,10 +402,14 @@
     ;; point: exported as error-object it shadowed that name in every
     ;; program, and a conforming one that defines its own -- R7RS does not
     ;; reserve it -- stopped compiling with "invalid identifier access".
-    ;; (scheme base) still exports one name the report does not, which
-    ;; only a library of its own for the record type would mend.
-    (rename error-object %error-object)
-    %unwind-all!
+    ;; Both are spelled with TWO per cent signs, which the compiler's libraries
+    ;; reserve for names of their own: one per cent sign is a name a program might
+    ;; plausibly pick, and `%error-object' and `%unwind-all!' did collide with
+    ;; conforming programs that defined them.  R7RS reserves nothing, so this makes
+    ;; a collision implausible rather than impossible, which is the most an
+    ;; implementation can do for itself.  See the README.
+    (rename error-object %%error-object)
+    (rename %unwind-all! %%unwind-all!)
     (rename %cover-values values)
     (rename %cover-call-with-values call-with-values)
     features

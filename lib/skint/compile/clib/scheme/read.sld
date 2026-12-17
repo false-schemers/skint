@@ -46,7 +46,7 @@
           (only (skint) fixnum? flonum? fx+ fx<=?)
           (only (scheme base)
             let let* letrec begin cond case else when unless and or quote set!
-            define-record-type apply raise %error-object
+            define-record-type apply raise %%error-object
             car cdr cons list pair? null? not eq? eqv? memv assoc
             set-car! set-cdr! vector-length vector-ref vector-set!
             list->vector list->string string-length string-ref
@@ -64,7 +64,7 @@
   (begin
 
     ;; -- read errors: raise a base error object (see header note).
-    (define (read-error p msg . args) (raise (%error-object 'read msg args)))
+    (define (read-error p msg . args) (raise (%%error-object 'read msg args)))
     (define-syntax r-error
       (syntax-rules () [(_ p msg a ...) (read-error p msg a ...)]))
 
