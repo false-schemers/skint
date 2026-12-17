@@ -164,8 +164,11 @@
             (let ([c (peek-char p)])
               (cond [(and in-string? (eqv? c #\;))
                      (read-char p) (rev-digits->char l)]
+                    ;; a leading zero is not a digit of the value: it stays in l, so
+                    ;; \x0; still reads as nul, but it is not counted against the limit
                     [(and (char? c) (char-hexdigit? c) (< cc max-char-hex-digits))
-                     (read-char p) (loop (cons c l) (+ cc 1))]
+                     (read-char p)
+                     (loop (cons c l) (if (and (eqv? cc 0) (eqv? c #\0)) cc (+ cc 1)))]
                     [(and (not in-string?) (or (eof-object? c) (char-delimiter? c)))
                      (rev-digits->char l)]
                     [else (r-error p "invalid char in \\x escape sequence" c)]))))

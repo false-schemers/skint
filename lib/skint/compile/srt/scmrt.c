@@ -68,6 +68,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <time.h>
+#include <sys/stat.h>              /* os_file_isreg; wcpl has it too */
 /* The glibc test has to NEST inside a __WCPL__ one rather than stand on
    its own: WCPL requires every #if condition to mention __WCPL__, and
    skips an inactive branch whole, so it never reads the inner test.  A
@@ -1773,9 +1774,14 @@ static int rt_equal_rec(obj_t a, obj_t b)
             eq_work_push(ca[0], cb[0]);          /* the car, for later */
             a = ca[1];                           /* the cdr, now */
             b = cb[1];
+          } else if (((ha >> 1) & 3) == MTAG_CLOSURE) {
+            /* [cco] R7RS 6.1: equal? answers as eqv? does for procedures, and a == b
+             * is settled above, so two distinct closures are unequal however their
+             * captures compare.  This used to skip cell 0, the code pointer, and walk
+             * the display like a vector, which made (gen-counter) twice equal?. */
+            verdict = 0;
           } else {
-            j = ((ha >> 1) & 3) == MTAG_CLOSURE ? 1 : 0;
-            for (; j < n; j++)
+            for (j = 0; j < n; j++)
               eq_work_push(((obj_t *)(uintptr_t)a)[j],
                            ((obj_t *)(uintptr_t)b)[j]);
             done = 1;
@@ -3336,6 +3342,22 @@ static int os_remove(const char *name)
   return rc;
 }
 
+/* [cco] Is the name an existing regular file?  Asking the directory rather than
+ * opening is the point: a file that is there but cannot be opened for reading still
+ * exists.  A directory is not a file, which is what S_IFREG settles.  MSVC has no
+ * S_ISREG, so the mask is spelled out. */
+static int os_file_isreg(const char *name)
+{
+  wchar_t *wn;
+  struct _stat st;
+  int rc;
+  wn = os_widen(name);
+  if (!wn) return 0;
+  rc = _wstat(wn, &st);
+  free(wn);
+  return rc == 0 && (st.st_mode & _S_IFMT) == _S_IFREG;
+}
+
 static const char *os_getenv(const char *name)
 {
   wchar_t *wn, *wv;
@@ -3393,6 +3415,13 @@ static FILE *os_fopen(const char *name, const char *mode)
 
 static int os_remove(const char *name) { return remove(name); }
 
+/* [cco] existence of a regular file, not readability; see the Windows arm above */
+static int os_file_isreg(const char *name)
+{
+  struct stat st;
+  return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 static const char *os_getenv(const char *name) { return getenv(name); }
 
 static const char *os_envv(int32_t i)
@@ -3418,6 +3447,13 @@ static FILE *os_fopen(const char *name, const char *mode)
 }
 
 static int os_remove(const char *name) { return remove(name); }
+
+/* [cco] existence of a regular file, not readability; see the Windows arm above */
+static int os_file_isreg(const char *name)
+{
+  struct stat st;
+  return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+}
 
 static const char *os_getenv(const char *name) { return getenv(name); }
 
@@ -4142,10 +4178,9 @@ void write_shared_obj(obj_t o)
 int32_t file_exists_p(obj_t o)
 {
   char *name = str_obj_bytes(o);
-  FILE *fp = os_fopen(name, "r");
+  int32_t r = (int32_t)os_file_isreg(name);
   free(name);
-  if (fp) { fclose(fp); return 1; }
-  return 0;
+  return r;
 }
 
 int32_t delete_file_p(obj_t o)
