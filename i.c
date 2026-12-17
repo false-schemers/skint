@@ -4725,10 +4725,10 @@ define_instruction(scall44) {
 }
 
 define_instruction(fexis) {
-  FILE *f; cks(ac);
-  f = ufopen(string_chars(ac), "r");
-  if (f != NULL) fclose(f);
-  ac = bool_obj(f != NULL);
+  /* [cco] a regular file that is there, which is not the same as one that opens for
+   * reading -- s.h supplies stat_t and S_ISREG on every target */
+  stat_t st; cks(ac);
+  ac = bool_obj(ustat(string_chars(ac), &st) == 0 && S_ISREG(st.st_mode));
   gonexti(); 
 }
 

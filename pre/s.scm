@@ -2088,7 +2088,11 @@
              (r-error p "unexpected char in \\x escape sequence" c)]
             [(> cc max-char-hex-digits)
              (r-error p "\\x escape sequence is too long")]
-            [else (read-char p) (loop (peek-char p) (cons c l) (+ cc 1))])))
+            ;; a leading zero is not a digit of the value, so it is kept in l for
+            ;; \x0; to read as nul, but not counted against the length limit
+            [else (read-char p)
+                  (loop (peek-char p) (cons c l)
+                        (if (and (eqv? cc 0) (char=? c #\0)) cc (+ cc 1)))])))
             
   ; body of %read
   (let ([form (sub-read port)])

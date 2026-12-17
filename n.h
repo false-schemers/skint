@@ -438,6 +438,7 @@ extern int *stringrcat(int sc, obj pso[]);
 #define utotitle toupper
 #define utofold  tolower
 #define ufopen fopen
+#define ustat stat /* s.h maps this to _stat or stat64 per platform */
 #define uremove remove
 #define urename rename
 #define ugetenv getenv

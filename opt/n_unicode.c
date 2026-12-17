@@ -1042,6 +1042,27 @@ int uremove(const char *fname)
   return ret;
 }
 
+/* stat of a file with utf-8 name */
+int ustat(const char *fname, stat_t *st)
+{
+  int ret;
+#ifdef _WIN32
+  int wlen;
+  wchar_t wbuf[FILENAME_MAX], *wpath;
+  wlen = MultiByteToWideChar(CP_UTF8, 0, fname, -1, NULL, 0);
+  if (wlen == 0) return -1; /* empty or invalid UTF-8 */
+  if (wlen <= FILENAME_MAX) wpath = wbuf;
+  else wpath = (wchar_t*)malloc(wlen * sizeof(wchar_t));
+  if (!wpath) return -1;
+  MultiByteToWideChar(CP_UTF8, 0, fname, -1, wpath, wlen);
+  ret = _wstat(wpath, st);
+  if (wpath != wbuf) free(wpath);
+#else
+  ret = stat(fname, st);
+#endif
+  return ret;
+}
+
 /* renaming file with utf-8 name */
 int urename(const char *fnold, const char *fnnew)
 {

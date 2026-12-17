@@ -1247,3 +1247,34 @@ The other is that equal? now refuses depths between 4096 and the 60000 it used t
 That is a real narrowing, accepted because the limit must hold in every build and because
 the data in that range is generated or adversarial.  The named remedy is a heap-based
 comparer in Scheme over %equal, which is what these primitives are for.
+
+### [33] file-exists? asks whether a file is there, not whether it opens
+
+`file-exists?` was `fopen(path, "r")`, with the handle closed again and the result taken as
+the answer.  That tests readability, and the report asks for existence: "The file-exists?
+procedure returns #t if the named file exists at the time the procedure is called, and #f
+otherwise."  A regular file that is present but cannot be opened is the case that comes
+apart, and it is not hypothetical -- measured on a mode-000 file, `fopen` with "r" fails
+where `stat` succeeds and reports S_ISREG.  That file exists, and the old answer was #f.
+
+The new path is a `ustat` cover beside `ufopen`, `uremove` and `urename`: a macro onto
+`stat` in an ASCII build, and in a Unicode build a wrapper that converts the UTF-8 name
+with MultiByteToWideChar and calls `_wstat` on Windows, plain `stat` elsewhere, shaped
+exactly like `uremove`.
+
+Two things to record, because both were got wrong first.
+
+A directory is not a file.  Answering #t for `"."` because a reviewer's test expected it is
+not a reading of the sentence above; `st_mode` is what settles it, through `S_ISREG`, and a
+directory is excluded.  Nor is a locked file a counterexample in the other direction: on
+Windows the CRT reports ENOENT for one, and when the C library says the name is not there,
+that is the answer -- there is nothing to look behind.
+
+The abstraction was already in the tree.  `s.h` defines `stat_t` per platform and maps
+`stat` to `_stat` on MSVC and to `stat64` wherever `_LFS64_LARGEFILE` is set, and it
+supplies `S_ISREG` and `S_ISDIR` for MSVC, which lacks them.  A fresh `ustat_t` typedef
+over `struct stat` in `n.h` duplicated that and contradicted it: with `stat` redirected to
+`stat64`, the struct the call wants is `struct stat64`, so the Linux build would not
+compile.  `stat_t` and `S_ISREG` were there to be used.  Only the Windows build was tried
+before that was found, which is the whole argument for compiling both arms of a platform
+split before believing either.
