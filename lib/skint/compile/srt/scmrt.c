@@ -1911,8 +1911,20 @@ static int32_t sh_state(obj_t o)
 /* One pass before printing: a node met a second time is marked shared
    and not descended into again, which terminates on a cycle as well as
    on a shared tail.  The pair spine iterates, as rt_equal_rec's does. */
-static void sh_scan(obj_t o)
+/* [cco] The one depth limit for the printer and for the two scans that run ahead of
+ * it; they must agree, or a node the scan never labelled could still be printed.
+ * 4096 is the interpreter's CX_MAX_DEPTH, and the measurement says the same thing on
+ * this side: with the check off, a cc-compiled printer dies between 10000 and 15000
+ * on an 8 MB stack, so the 10000 this used to carry had no margin at all.  That the
+ * old build reached about 14159 was luck rather than capability. */
+#define PR_MAX_DEPTH 4096
+
+/* [cco] d bounds the car direction, as PR_MAX_DEPTH bounds the printer: the cdr is a
+ * loop here, so only nesting costs stack.  Without it this scan reached the bottom
+ * of the C stack before the printer's own check was ever consulted. */
+static void sh_scan(obj_t o, int d)
 {
+  if (d >= PR_MAX_DEPTH) return;
   for (;;) {
     obj_t h;
     obj_t *cell;
@@ -1925,7 +1937,7 @@ static void sh_scan(obj_t o)
     lab = sh_cell(o, &fresh);
     if (!fresh) { *lab = -1; return; }
     if (h == SCM_PAIR_HDR) {
-      sh_scan(cell[0]);
+      sh_scan(cell[0], d + 1);
       o = cell[1];
       continue;
     }
@@ -1935,7 +1947,7 @@ static void sh_scan(obj_t o)
     }
     {
       size_t n = (size_t)(h >> 3), j;
-      for (j = 0; j < n; j++) sh_scan(cell[j]);
+      for (j = 0; j < n; j++) sh_scan(cell[j], d + 1);
       return;
     }
   }
@@ -1986,9 +1998,14 @@ static void sh_path_drop(size_t to)
   }
 }
 
-static void sh_scan_cyc(obj_t o)
+/* [cco] bounded as sh_scan above.  The check sits before the first sh_path_push, so
+ * there is nothing to drop on the way out.  Unlike the interpreter's stabcircular
+ * this need not report that it stopped: no circular? reaches it, only the printer,
+ * which has a check of its own. */
+static void sh_scan_cyc(obj_t o, int d)
 {
   size_t base = sh_path_len;
+  if (d >= PR_MAX_DEPTH) return;
   for (;;) {
     obj_t h;
     obj_t *cell;
@@ -2008,7 +2025,7 @@ static void sh_scan_cyc(obj_t o)
     sh_path_push(o);
     /* lab is not used past here: sh_cell below may move the table */
     if (h == SCM_PAIR_HDR) {
-      sh_scan_cyc(cell[0]);
+      sh_scan_cyc(cell[0], d + 1);
       o = cell[1];
       continue;
     }
@@ -2018,7 +2035,7 @@ static void sh_scan_cyc(obj_t o)
     }
     {
       size_t n = (size_t)(h >> 3), j;
-      for (j = 0; j < n; j++) sh_scan_cyc(cell[j]);
+      for (j = 0; j < n; j++) sh_scan_cyc(cell[j], d + 1);
       break;
     }
   }
@@ -2035,8 +2052,8 @@ static void sh_begin(obj_t o, int all_sharing)
   sh_next = 0;
   sh_path_len = 0;
   sh_on = 1;
-  if (all_sharing) sh_scan(o);
-  else sh_scan_cyc(o);
+  if (all_sharing) sh_scan(o, 0);
+  else sh_scan_cyc(o, 0);
 }
 
 static void sh_end(void)
@@ -2353,7 +2370,6 @@ static void fmt_double(char *buf, double d);
    price of not guessing high; a wasm stack is far smaller than 8 MB, so a
    program built for that target may still run out before the count does.
    One number, not a -D override: WCPL has no general #ifndef. [cco] */
-#define PR_MAX_DEPTH 10000
 static int pr_depth;
 
 static void pr_sink(prsink_t *sk, obj_t o, int writep);
@@ -2361,9 +2377,12 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep);
 static void pr_too_deep(void)
 {
   fflush(stdout);
+  /* [cco] PR_MAX_DEPTH counts calls and the innermost leaf costs one, so the deepest
+   * datum that prints is one less: at 10000 this said "deeper than 10000" and then
+   * refused a datum nested exactly 10000. */
   fprintf(stderr,
           "scmrt: datum nested deeper than %d while printing;"
-          " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH);
+          " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH - 1);
   exit(1);
 }
 
@@ -2840,7 +2859,10 @@ static void fmt_double(char *buf, double d)
 
 static void fmt_radix_int(char *buf, int64_t v, int radix)
 {
-  char tmp[40];
+  /* [cco] 64, because radix 2 of a uint64_t is 64 digits and the caller below
+   * passes values up to 2^53: at 40 this overflowed from 2^40 on. The sign goes
+   * straight to buf, so nothing else shares this buffer. */
+  char tmp[64];
   uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
   int n = 0, i = 0;
   if (uv == 0) tmp[n++] = '0';
