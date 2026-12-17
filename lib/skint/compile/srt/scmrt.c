@@ -2371,6 +2371,8 @@ static void fmt_double(char *buf, double d);
    program built for that target may still run out before the count does.
    One number, not a -D override: WCPL has no general #ifndef. [cco] */
 static int pr_depth;
+/* [cco] set when a stub stood in for a subtree; see pr_sink and pr_top */
+static int pr_deep;
 
 static void pr_sink(prsink_t *sk, obj_t o, int writep);
 
@@ -2590,12 +2592,33 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
 }
 
 /* Every call, the walk's own five included, comes through here. */
+/* [cco] Past the limit a stub stands in for the subtree and the walk records that it
+ * did, as the interpreter's wrdatum does: a stub replaces exactly one pr_sink call,
+ * so the brackets its caller opened still close and the rest of the datum prints.
+ * The boundary is unchanged -- calls run at pr_depth 0 to PR_MAX_DEPTH-1, so the
+ * deepest datum that prints is still PR_MAX_DEPTH-1, the leaf costing one. */
 static void pr_sink(prsink_t *sk, obj_t o, int writep)
 {
+  if (pr_depth >= PR_MAX_DEPTH) {
+    pr_deep = 1;
+    pr_str(sk, "###");
+    return;
+  }
   pr_depth = pr_depth + 1;
-  if (pr_depth > PR_MAX_DEPTH) pr_too_deep();
   pr_sink_1(sk, o, writep);
   pr_depth = pr_depth - 1;
+}
+
+/* [cco] The top of a print that is allowed to fail.  arg_error and error_raise
+ * deliberately do not come through here: they are already on their way out, and a
+ * truncated rendering of the offending object is exactly what they want -- the same
+ * reason the interpreter carries this in a return value and not a global. */
+static void pr_top(prsink_t *sk, obj_t o, int writep)
+{
+  pr_depth = 0;
+  pr_deep = 0;
+  pr_sink(sk, o, writep);
+  if (pr_deep) pr_too_deep();
 }
 
 /* [cco] R7RS 6.13.3: "display must not loop forever on self-referencing
@@ -2614,7 +2637,7 @@ void display_obj(obj_t o)
   sk.fp = stdout;
   sk.sp = NULL;
   sh_begin(o, 0);
-  pr_sink(&sk, o, 0);
+  pr_top(&sk, o, 0);
   sh_end();
 }
 
@@ -2623,7 +2646,7 @@ void write_obj(obj_t o)
   prsink_t sk;
   sk.fp = stdout;
   sk.sp = NULL;
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
 }
 
 /* Cold path for checked accessors (the $scmi:car family and its
@@ -4043,14 +4066,14 @@ void display_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
   sh_begin(o, 0);
-  pr_sink(&sk, o, 0);
+  pr_top(&sk, o, 0);
   sh_end();
 }
 
 void write_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
 }
 
 /* input-port-open? / output-port-open?.  These ask whether the port is open,
@@ -4084,7 +4107,7 @@ void write_circular_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
   sh_begin(o, 0);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
@@ -4094,7 +4117,7 @@ void write_circular_obj(obj_t o)
   sk.fp = stdout;
   sk.sp = NULL;
   sh_begin(o, 0);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
@@ -4102,7 +4125,7 @@ void write_shared_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
   sh_begin(o, 1);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
@@ -4112,7 +4135,7 @@ void write_shared_obj(obj_t o)
   sk.fp = stdout;
   sk.sp = NULL;
   sh_begin(o, 1);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
