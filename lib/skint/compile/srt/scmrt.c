@@ -3414,48 +3414,6 @@ static obj_t cstr_to_number(char *s, int radix, int *restricted)
         return (obj_t)0;
       }
       res = mk_fixnum(neg ? -v : v);
-#if 0 /* the correctly rounded flonum this used to answer instead */
-        /* Accumulating the value in a double rounds at every step once it
-           passes 2^53, and the error accumulates: 9354774461490524468284
-           came out an ulp away from the nearest double, so it was not equal
-           to the same digits written with a .0.  Radix ten is handed to
-           strtod, which rounds once, correctly; the other radices use the
-           exact integer when one fits, which also rounds once.  Only a token
-           too long for that -- past 2^59, so 15 hex digits or 20 decimal --
-           still walks the digits in a double. [cco] */
-        double dv = 0;
-        int have = 0;
-        if (radix == 10) {
-          char *e10 = NULL;
-          dv = strtod(ps, &e10);        /* ps carries the sign */
-          if (e10 && e10 != ps && *e10 == '\0') have = 1;
-          else dv = 0;
-        }
-        /* [cco] po2b_atod rounds once; the digit walk below rounded at every step */
-        if (!have && ovf
-            && (radix == 2 || radix == 4 || radix == 8 || radix == 16)) {
-          char *e2 = NULL;
-          int bb = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
-          dv = po2b_atod(ps, &e2, bb);
-          if (e2 && e2 != ps && *e2 == '\0') have = 1;
-          else dv = 0;
-        }
-        if (!have) {
-          if (!ovf) {
-            dv = (double)uv;
-          } else {
-            for (; *p; p++) {
-              int c = (unsigned char)*p, dig;
-              if (c >= '0' && c <= '9') dig = c - '0';
-              else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-              else dig = c - 'A' + 10;
-              dv = dv * radix + dig;
-            }
-          }
-          if (neg) dv = -dv;
-        }
-        res = mk_flonum(dv);
-#endif
       free(s);
       return apply_exness(res, exness);
     }
