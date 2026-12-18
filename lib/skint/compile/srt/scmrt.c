@@ -1920,17 +1920,10 @@ static int32_t sh_state(obj_t o)
 /* One pass before printing: a node met a second time is marked shared
    and not descended into again, which terminates on a cycle as well as
    on a shared tail.  The pair spine iterates, as rt_equal_rec's does. */
-/* [cco] The one depth limit for the printer and for the two scans that run ahead of
- * it; they must agree, or a node the scan never labelled could still be printed.
- * 4096 is the interpreter's CX_MAX_DEPTH, and the measurement says the same thing on
- * this side: with the check off, a cc-compiled printer dies between 10000 and 15000
- * on an 8 MB stack, so the 10000 this used to carry had no margin at all.  That the
- * old build reached about 14159 was luck rather than capability. */
+/* [cco] the one depth limit for the printer and the two scans ahead of it; they must agree */
 #define PR_MAX_DEPTH 4096
 
-/* [cco] d bounds the car direction, as PR_MAX_DEPTH bounds the printer: the cdr is a
- * loop here, so only nesting costs stack.  Without it this scan reached the bottom
- * of the C stack before the printer's own check was ever consulted. */
+/* [cco] d bounds the car direction; the cdr is a loop, so only nesting costs stack */
 static void sh_scan(obj_t o, int d)
 {
   if (d >= PR_MAX_DEPTH) return;
@@ -2007,10 +2000,7 @@ static void sh_path_drop(size_t to)
   }
 }
 
-/* [cco] bounded as sh_scan above.  The check sits before the first sh_path_push, so
- * there is nothing to drop on the way out.  Unlike the interpreter's stabcircular
- * this need not report that it stopped: no circular? reaches it, only the printer,
- * which has a check of its own. */
+/* [cco] bounded as sh_scan; the check precedes the first sh_path_push, so nothing to drop */
 static void sh_scan_cyc(obj_t o, int d)
 {
   size_t base = sh_path_len;
@@ -2178,9 +2168,7 @@ static void port_free(void *vp)
      one of the three the process did not open. [cco] */
   if (p->fp && p->fp != stdin && p->fp != stdout && p->fp != stderr
       && (p->kind == PORT_FIN || p->kind == PORT_FOUT)) fclose(p->fp);
-  /* [cco] okind, not kind: close_port has already written PORT_CLOSED over the live
-   * kind, so testing that one leaked the payload of every string or bytevector port
-   * the program had closed.  okind is set once at creation and never moves. */
+  /* [cco] okind, not kind: close_port has already written PORT_CLOSED over the live one */
   if (p->str && (p->okind == PORT_SIN || p->okind == PORT_SOUT
                  || p->okind == PORT_BIN
                  || p->okind == PORT_BOUT)) free(p->str);
@@ -2391,9 +2379,7 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep);
 static void pr_too_deep(void)
 {
   fflush(stdout);
-  /* [cco] PR_MAX_DEPTH counts calls and the innermost leaf costs one, so the deepest
-   * datum that prints is one less: at 10000 this said "deeper than 10000" and then
-   * refused a datum nested exactly 10000. */
+  /* [cco] PR_MAX_DEPTH counts calls and the leaf costs one, so the deepest datum is one less */
   fprintf(stderr,
           "scmrt: datum nested deeper than %d while printing;"
           " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH - 1);
@@ -2604,11 +2590,7 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
 }
 
 /* Every call, the walk's own five included, comes through here. */
-/* [cco] Past the limit a stub stands in for the subtree and the walk records that it
- * did, as the interpreter's wrdatum does: a stub replaces exactly one pr_sink call,
- * so the brackets its caller opened still close and the rest of the datum prints.
- * The boundary is unchanged -- calls run at pr_depth 0 to PR_MAX_DEPTH-1, so the
- * deepest datum that prints is still PR_MAX_DEPTH-1, the leaf costing one. */
+/* [cco] past the limit a stub replaces one pr_sink call, so the brackets still close */
 static void pr_sink(prsink_t *sk, obj_t o, int writep)
 {
   if (pr_depth >= PR_MAX_DEPTH) {
@@ -2621,10 +2603,7 @@ static void pr_sink(prsink_t *sk, obj_t o, int writep)
   pr_depth = pr_depth - 1;
 }
 
-/* [cco] The top of a print that is allowed to fail.  arg_error and error_raise
- * deliberately do not come through here: they are already on their way out, and a
- * truncated rendering of the offending object is exactly what they want -- the same
- * reason the interpreter carries this in a return value and not a global. */
+/* [cco] the top of a print that may fail; arg_error and error_raise deliberately bypass it */
 static void pr_top(prsink_t *sk, obj_t o, int writep)
 {
   pr_depth = 0;
@@ -2811,11 +2790,7 @@ obj_t string_to_symbol(obj_t o)
   if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   for (i = 0; i < p->len; i++) {
     uint32_t c = (uint32_t)p->chars[i];
-    /* [cco] U+0000 goes out as the overlong C0 80, the way Java spells it: a symbol
-     * name is kept as a NUL-terminated C string in rt_syms, so a bare 00 byte cut
-     * the name short on the way back -- symbol->string, write and display all
-     * stopped at the NUL although the symbol was interned under its full name.
-     * utf8_decode is lenient and reads C0 80 back as 0, so nothing else changes. */
+    /* [cco] U+0000 as the overlong C0 80: rt_syms is NUL-terminated and utf8_decode is lenient */
     if (c == 0) {
       buf[n++] = (char)0xc0;
       buf[n++] = (char)0x80;
@@ -2841,29 +2816,25 @@ obj_t string_to_symbol(obj_t o)
 }
 
 /* convert char to integer for any radix up to 16 */
-static int char_to_val(int c, unsigned radix)
+static int char_to_val(int c, int radix)
 {
   int d = -1;
   if (c >= '0' && c <= '9') d = c - '0';
   else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
   else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
-  return (d >= 0 && (unsigned)d < radix) ? d : -1;
+  return (d >= 0 && d < radix) ? d : -1;
 }
 
-/* [cco] The reader half of the same extension, ported verbatim from n.c beside
-   po2b_dtoa above: without it number->string in a power-of-two radix produced a
-   spelling string->number could not read, which is the round trip 6.2.7 requires.
-   Skint's own README documents the syntax (a radix point and an exponent in radix
-   2, 8 and 16), so the two sides now agree on both directions. */
+/* [cco] the reader half, ported from n.c beside po2b_dtoa: the round trip needs both */
 /* convert bin/qua/oct/hex floating-point notation to double
  * bbits: bits per mantissa digit (1=bin, 2=qua, 3=oct, 4=hex)
  * 'e' (ebase = eradix = 1<<bbits) or 'p' (ebase = 2, eradix = 10) */
-static double po2b_atod(const char *s, char **endp, unsigned bbits) 
+static double po2b_atod(const char *s, char **endp, int bbits) 
 {
   const char *p = s; uint64_t sig = 0; double d;
   int neg, dotpos = -1, ndigits = 0, hxcount = 0, echar; 
   int first_digit_idx = -1, first_digit_val = 0, sticky = 0;
-  long pexp = 0; unsigned base = 1 << bbits;
+  long pexp = 0; int base = 1 << bbits;
 
   while (isspace((unsigned char)*p)) ++p;
   neg = (*p == '-');
@@ -2902,7 +2873,7 @@ static double po2b_atod(const char *s, char **endp, unsigned bbits)
   if (echar == 'e' || echar == 'p') {
     const char *r = p + 1;
     int pneg = (*r == '-');
-    unsigned eradix = (echar == 'p') ? 10 : base;
+    int eradix = (echar == 'p') ? 10 : base;
     if (*r == '-' || *r == '+') r++;
     if (char_to_val(*r, eradix) >= 0) {
       pexp = 0;
@@ -2945,7 +2916,8 @@ static double po2b_atod(const char *s, char **endp, unsigned bbits)
 
     /* rounding logic (RNE) */
     /* total bits currently in sig: (digits - 1)*bbits + (msb_offset + 1) */
-    shift = ((hxcount - 1) * bbits + msb_offset + 1) - target_bits;
+    /* [cco] (int)bbits: WCPL will not assign an unsigned expression to an int */
+    shift = ((hxcount - 1) * (int)bbits + msb_offset + 1) - target_bits;
     if (shift > 0) {
       if (shift >= 64) {
         sticky |= (sig != 0);
@@ -2973,17 +2945,13 @@ static double po2b_atod(const char *s, char **endp, unsigned bbits)
     else if (d == 0.0) errno = ERANGE; /* subnormal underflow */
     return neg ? -d : d;
   }
+  /* unreachable: both arms of the if above return.  As in port_flags and eq_seen,
+   * WCPL wants the last statement of a non-void function to BE a return and does
+   * not look inside the if. [cco] */
+  return 0.0;
 }
 
-/* [cco] Ported verbatim from the interpreter's n.c (po2b_dtoa and its two helpers),
-   so that number->string in radix 2, 4, 8 and 16 answers what Skint answers and the
-   result reads back.  Before this a non-integral flonum fell through to fmt_double
-   and came out in DECIMAL digits -- (number->string 1.5 2) was "1.5", which radix 2
-   cannot read -- because the radix path was taken only when d == trunc(d).  6.2.7
-   requires the round trip for every radix; only the spelling is unspecified away
-   from ten.  The asserts are dropped, the srt having no assert(); the digit case is
-   the interpreter's, upper for an inexact value where fmt_radix_int stays lower for
-   an exact one. */
+/* [cco] ported verbatim from n.c so a power-of-two radix answers what Skint answers */
 /* binary (bbits=1) is the worst case for digit count: DBL_MANT_DIG = 53 */
 #define GN_DIG_MAX (1 + (DBL_MANT_DIG - 1) + 4)
 #define GN_BUFSIZE (DBL_MANT_DIG + GN_DIG_MAX + 32)
@@ -2991,23 +2959,23 @@ static double po2b_atod(const char *s, char **endp, unsigned bbits)
 static int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
 
 /* render the exponent in a specific radix (2 to 16) */
-static char *render_exp(long val, unsigned radix, char *out)
+static char *render_exp(long val, int radix, char *out)
 {
   char tmp[64];
   int i = 0, j = 0, neg = 0;
   if (val < 0) { neg = 1; val = -val; }
-  do { tmp[i++] = gn_digit(val % radix); val /= radix; } while (val > 0);
+  do { tmp[i++] = gn_digit((int)(val % (long)radix)); val /= (long)radix; } while (val > 0);
   if (neg) out[j++] = '-';
   while (i > 0) out[j++] = tmp[--i];
   out[j] = '\0';
   return out;
 }
 
-static char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, int mode, int prc) 
+static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar, int mode, int prc) 
 {
   double f, adj;
   int neg, e, rem, i, pos, ndig;
-  unsigned base = 1 << bbits;
+  int base = 1 << bbits;
   int dig[GN_DIG_MAX], last_nz;
   int len_std, len_shift, shift, fixed;
   long bin_exp_at_dot;
@@ -3130,12 +3098,12 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int e
   exp_part[0] = echar;
   if (echar == 'p') {
     /* 'p' format always uses decimal binary exponent */
-    sprintf(exp_part + 1, "%ld", bin_exp_at_dot); /* drop + for consistency */
+    sprintf(&exp_part[1], "%ld", bin_exp_at_dot); /* drop + for consistency */
   } else {
     /* 'e' format uses base-radix exponent */
     long base_exp = bin_exp_at_dot / (long)bbits;
     render_exp(base_exp, base, val_part); /* does not print '+' */
-    strcpy(exp_part + 1, val_part);
+    strcpy(&exp_part[1], val_part);
   }
 
   /* standard form length: "D.FFFF" + exp_part */
@@ -3249,9 +3217,7 @@ static void fmt_double(char *buf, double d)
 
 static void fmt_radix_int(char *buf, int64_t v, int radix)
 {
-  /* [cco] 64, because radix 2 of a uint64_t is 64 digits and the caller below
-   * passes values up to 2^53: at 40 this overflowed from 2^40 on. The sign goes
-   * straight to buf, so nothing else shares this buffer. */
+  /* [cco] 64: radix 2 of a uint64_t is 64 digits, and the caller passes up to 2^53 */
   char tmp[64];
   uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
   int n = 0, i = 0;
@@ -3279,11 +3245,8 @@ void *number_to_string(obj_t o, obj_t ro)
     fmt_radix_int(buf, fx_val(o), radix);
   } else if (is_flonum(o)) {
     double d = flo_val(o);
-    /* [cco] every power-of-two radix goes through po2b_dtoa, integral or not: the
-     * old test took the radix path only for a whole number and sent 1.5 to
-     * fmt_double, which writes decimal digits.  NaN and the infinities keep their
-     * decimal spelling, as po2b_dtoa declines them. */
-    unsigned bbits = (radix == 2) ? 1u : (radix == 4) ? 2u : (radix == 8) ? 3u : 4u;
+    /* [cco] every power-of-two radix goes through po2b_dtoa, integral or not */
+    int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
     if ((radix == 2 || radix == 4 || radix == 8 || radix == 16)
         && d == d && d < HUGE_VAL && d > -HUGE_VAL) {
       po2b_dtoa(d, buf, sizeof(buf), bbits, (radix == 16) ? 'p' : 'e', 'g', -1);
@@ -3372,23 +3335,49 @@ static int num_ci_eq(const char *s, const char *lower)
   return s[i] == '\0';
 }
 
-static obj_t cstr_to_number(char *s, int radix)
+/* [cco] apply an exactness prefix: #i always, #e only for a whole number in range */
+static obj_t apply_exness(obj_t res, int exness)
+{
+  if (res == (obj_t)0 || exness == 0) return res;
+  if (exness == 'i') {
+    if (is_fixnum(res)) return mk_flonum((double)fx_val(res));
+    return res;
+  }
+  if (is_flonum(res)) {
+    double dd = flo_val(res), tt = trunc(dd);
+    if (tt == dd && tt >= -536870912.0 && tt <= 536870911.0)
+      return mk_fixnum((int64_t)tt);
+    return (obj_t)0;
+  }
+  return res;
+}
+
+/* [cco] *restricted: a number by the syntax whose value cannot be held; result is #f */
+static obj_t cstr_to_number(char *s, int radix, int *restricted)
 {
   const char *p = s;
   const char *ps;                       /* after the prefix, sign kept */
   int neg = 0, any = 0, big = 0;
+  int gotradix = 0, exness = 0;          /* the two prefixes, in either order */
   int64_t v = 0;
   uint64_t uv = 0;                      /* the digits, exactly, while one fits */
   int ovf = 0;                          /* ... and whether one still does */
   double d;
   obj_t res = (obj_t)0;                 /* #f */
-  if (p[0] == '#') {
+  /* [cco] 7.1.1: one prefix of each kind, either order; a repeat of either is not a number */
+  while (p[0] == '#') {
     int c = (unsigned char)p[1];
     if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
     if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
+      if (gotradix) break;                    /* two radix prefixes: not a number */
+      gotradix = 1;
       radix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
       p += 2;
-    }
+    } else if (c == 'e' || c == 'i') {
+      if (exness) break;                      /* two exactness prefixes */
+      exness = c;
+      p += 2;
+    } else break;
   }
   /* What strtod and the infinity names below must be shown: the sign is
      part of the number, the prefix is not, and handing strtod the whole
@@ -3409,10 +3398,7 @@ static obj_t cstr_to_number(char *s, int radix)
       any = 1;
       if (!big) {
         v = v * radix + dig;
-        /* [cco] v is the MAGNITUDE -- the sign is in neg -- and the fixnum range is
-         * not symmetric, so the least fixnum has a magnitude one larger than the
-         * greatest.  Testing 536870911 for both made -536870912, which is a fixnum,
-         * come back a flonum, so no fixnum round-tripped through read. */
+        /* [cco] v is the magnitude, the sign is in neg, and the fixnum range is not symmetric */
         if (v > (neg ? 536870912LL : 536870911LL)) big = 1; /* beyond fixnum: double */
       }
       /* 2^59 leaves room for one more digit at any radix up to 16 */
@@ -3422,7 +3408,13 @@ static obj_t cstr_to_number(char *s, int radix)
       }
     }
     if (any && *q == '\0') {
-      if (big) {
+      if (big) { /* out of fixnum range: a restriction, not a flonum; see README */
+        if (restricted) *restricted = 1;
+        free(s);
+        return (obj_t)0;
+      }
+      res = mk_fixnum(neg ? -v : v);
+#if 0 /* the correctly rounded flonum this used to answer instead */
         /* Accumulating the value in a double rounds at every step once it
            passes 2^53, and the error accumulates: 9354774461490524468284
            came out an ulp away from the nearest double, so it was not equal
@@ -3437,6 +3429,15 @@ static obj_t cstr_to_number(char *s, int radix)
           char *e10 = NULL;
           dv = strtod(ps, &e10);        /* ps carries the sign */
           if (e10 && e10 != ps && *e10 == '\0') have = 1;
+          else dv = 0;
+        }
+        /* [cco] po2b_atod rounds once; the digit walk below rounded at every step */
+        if (!have && ovf
+            && (radix == 2 || radix == 4 || radix == 8 || radix == 16)) {
+          char *e2 = NULL;
+          int bb = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
+          dv = po2b_atod(ps, &e2, bb);
+          if (e2 && e2 != ps && *e2 == '\0') have = 1;
           else dv = 0;
         }
         if (!have) {
@@ -3454,11 +3455,9 @@ static obj_t cstr_to_number(char *s, int radix)
           if (neg) dv = -dv;
         }
         res = mk_flonum(dv);
-      } else {
-        res = mk_fixnum(neg ? -v : v);
-      }
+#endif
       free(s);
-      return res;
+      return apply_exness(res, exness);
     }
   }
   /* A leading-dot decimal -- .5, -.5, +.5, .5e2 -- has no digit before
@@ -3486,13 +3485,10 @@ static obj_t cstr_to_number(char *s, int radix)
     d = strtod(ps, &end);
     if (end && end != ps && *end == '\0') res = mk_flonum(d);
   }
-  /* [cco] the power-of-two radices take the same route through po2b_atod, so that
-   * what number->string wrote in radix 2, 4, 8 or 16 reads back.  An exact integer
-   * has already returned above, so only a token with a point or an exponent -- the
-   * spelling the README documents -- reaches this. */
+  /* [cco] the power-of-two radices read back through po2b_atod */
   if ((radix == 2 || radix == 4 || radix == 8 || radix == 16) && any) {
     char *end = NULL;
-    unsigned bbits = (radix == 2) ? 1u : (radix == 4) ? 2u : (radix == 8) ? 3u : 4u;
+    int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
     d = po2b_atod(ps, &end, bbits);
     if (end && end != ps && *end == '\0') res = mk_flonum(d);
   }
@@ -3500,7 +3496,7 @@ static obj_t cstr_to_number(char *s, int radix)
   else if (num_ci_eq(ps, "-inf.0")) res = mk_flonum(-HUGE_VAL);
   else if (num_ci_eq(ps, "+nan.0") || num_ci_eq(ps, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
   free(s);
-  return res;
+  return apply_exness(res, exness);
 }
 
 obj_t string_to_number(obj_t o, obj_t ro)
@@ -3510,7 +3506,7 @@ obj_t string_to_number(obj_t o, obj_t ro)
     int64_t r = fx_val(ro);
     if (r >= 2 && r <= 36) radix = (int)r;
   }
-  return cstr_to_number(str_obj_bytes(o), radix);
+  return cstr_to_number(str_obj_bytes(o), radix, NULL);
 }
 
 obj_t port_type(void)
@@ -3721,10 +3717,7 @@ static int os_remove(const char *name)
   return rc;
 }
 
-/* [cco] Is the name an existing regular file?  Asking the directory rather than
- * opening is the point: a file that is there but cannot be opened for reading still
- * exists.  A directory is not a file, which is what S_IFREG settles.  MSVC has no
- * S_ISREG, so the mask is spelled out. */
+/* [cco] existence of a regular file, not readability; MSVC has no S_ISREG */
 static int os_file_isreg(const char *name)
 {
   wchar_t *wn;
@@ -4390,6 +4383,7 @@ obj_t read_ahead(obj_t port, obj_t fold)
   int32_t c, cap = 32, len = 0, i;
   int32_t *buf;
   int numeric;
+  int restricted;
   obj_t res;
   /* skip whitespace and line comments */
   for (;;) {
@@ -4430,7 +4424,10 @@ obj_t read_ahead(obj_t port, obj_t fold)
     return RA_CHAR(46);
   }
   res = (obj_t)0;
-  if (numeric) res = cstr_to_number(ra_bytes(buf, len), 10);
+  restricted = 0;
+  if (numeric) res = cstr_to_number(ra_bytes(buf, len), 10, &restricted);
+  /* [cco] numeric tests only the first char, so + - ... must still become symbols */
+  if (restricted) { free(buf); return RA_CHAR(110); }
   if (!res) {
     char *s;
     if (fold) {

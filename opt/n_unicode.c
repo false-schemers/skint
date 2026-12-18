@@ -307,7 +307,7 @@ int udistance(const char *u8s, const char *u8e) {
 
 void *umemchr(const void *s, int c, size_t spn) {
   if (c < 0x80) {
-    return memchr(s, c, spn);
+    return (void *)memchr(s, c, spn); /* glibc _Generic adds const back on */
   } else { 
     char buf[4]; int cl = uencode(buf, c);
     return msearch(s, (int)spn, buf, cl);

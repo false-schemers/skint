@@ -182,7 +182,12 @@ long fxmulc(long x, long y, long *pc) {
 }
 
 long fxpow(long x, long y) { 
-  if (y < 0 || x == 0) return 0;
+  if (y < 0) { /* exact only for base 1 or -1; notes.md [34] */
+    if (x == 1) return 1;
+    if (x == -1) return (y & 1) ? -1 : 1;
+    return 0;
+  }
+  if (x == 0) return 0;
   else if (y == 0) return 1; else if (y == 1) return x;
   else { int64_t lx = x, ly = y, lz = 1;
     while (ly > 0) {
@@ -2123,14 +2128,15 @@ numt_t strtoreal(nump_t *zp, const char *str, char **endp, int radix)
 {
   const char *s = str, *e = NULL, *inex = NULL;
   int forceie = 0; /* -1=#i 1=#e */
+  int gotradix = 0; /* one of each kind, either order; a repeat is not a number */
   for (; s[0] == '#'; s += 2) {
     switch (s[1]) {
-      case 'b': case 'B': radix = 2; break;
-      case 'o': case 'O': radix = 8; break;
-      case 'd': case 'D': radix = 10; break;
-      case 'x': case 'X': radix = 16; break;
-      case 'e': case 'E': forceie = 1; break;
-      case 'i': case 'I': forceie = -1; break;
+      case 'b': case 'B': if (gotradix) goto err; gotradix = 1; radix = 2; break;
+      case 'o': case 'O': if (gotradix) goto err; gotradix = 1; radix = 8; break;
+      case 'd': case 'D': if (gotradix) goto err; gotradix = 1; radix = 10; break;
+      case 'x': case 'X': if (gotradix) goto err; gotradix = 1; radix = 16; break;
+      case 'e': case 'E': if (forceie) goto err; forceie = 1; break;
+      case 'i': case 'I': if (forceie) goto err; forceie = -1; break;
       default: goto err;
     }
   }

@@ -3100,8 +3100,9 @@ define_instruction(gcd) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
     long lx = get_fixnum(x), ly = get_fixnum(y);
-    if (likely(lx != FIXNUM_MIN && ly != FIXNUM_MIN)) ac = fixnum_obj(fxgcd(lx, ly));
-    else ac = hp_flonum_obj(flgcd((double)lx, (double)ly));
+    long g = fxgcd(lx, ly); /* in long: labs(FIXNUM_MIN) fits; notes.md [34] */
+    if (likely(g <= FIXNUM_MAX)) ac = fixnum_obj(g);
+    else ac = hp_flonum_obj((double)g);
   } else {
     double dx, dy;
     if (likely(is_flonum(x))) dx = get_flonum(x);

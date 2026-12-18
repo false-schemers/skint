@@ -570,12 +570,19 @@
 (define (truncate/ x y)
   (values (truncate-quotient x y) (truncate-remainder x y)))
 
+; abs on the way IN leaves the fixnum range for the least fixnum, and a towerless
+; build has no bignum behind it, so (lcm -536870912 0) came out 0.0 where it is 0.
+; A zero argument makes the result zero whatever the other is, so that case never
+; needs the gcd; the sign is taken once at the end.  Both builds answer the same.
 (define (lcm . args)
   (if (null? args) 1
-      (let loop ([x (abs (car args))] [args (cdr args)])
-        (if (null? args) x
-            (let* ([y (abs (car args))] [g (gcd x y)])
-              (loop (if (zero? g) g (* (quotient x g) y)) (cdr args)))))))
+      (let loop ([x (car args)] [args (cdr args)])
+        (if (null? args) (abs x)
+            (let ([y (car args)])
+              (if (or (zero? x) (zero? y))
+                  (loop 0 (cdr args))
+                  (let ([g (gcd x y)])
+                    (loop (* (quotient x g) y) (cdr args)))))))))
 
 (define rationalize ; Alan Bawden's algorithm
   (letrec

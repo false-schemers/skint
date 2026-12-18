@@ -1278,3 +1278,39 @@ over `struct stat` in `n.h` duplicated that and contradicted it: with `stat` red
 compile.  `stat_t` and `S_ISREG` were there to be used.  Only the Windows build was tried
 before that was found, which is the whole argument for compiling both arms of a platform
 split before believing either.
+
+### [34] Three numeric answers a towerless build got wrong
+
+A tower build hides a class of defect: an intermediate that leaves the fixnum range becomes a
+bignum and the result comes back exact anyway.  Without the tower the same intermediate
+becomes a flonum and the exactness is gone for good.  Three operations were losing values
+that way, and the suites did not notice because they pass either way.
+
+`gcd` refused both of its arguments at the least fixnum and went inexact, so
+`(gcd -536870912 6)` answered 2.0 where 2 is perfectly representable.  The guard was aimed at
+the wrong thing: `fxgcd` works in `long`, where the magnitude of the least fixnum is 2^29 and
+nothing overflows.  Only the result can fail to be a fixnum, and a gcd is never negative, so
+one test against the upper bound replaces it.  Two cases are still genuinely out of range and
+still go inexact, `(gcd lo 0)` and `(gcd lo lo)`, both 2^29.
+
+`expt` declined every negative exponent in `fxpow`, whose zero return the caller reads as "go
+inexact".  A negative exponent is exact for a base of 1 or -1 and for no other -- everything
+else is a fraction -- so those two are answered there.  The zero base keeps returning the
+sentinel, which is also its value, and `(expt 0 5)` depends on that.  Three callers were
+checked first: the towerless `expt` gains the exact answer, the tower's `expt` reaches the
+same value by a shorter route because it would have gone to the tower for it, and `fxexpt`
+rejects a negative exponent itself and so never sees the change.
+
+`lcm` is the one of the three that lives in Scheme, and it took `abs` of each argument on the
+way in, which leaves the range before `gcd` is ever reached.  The sign is now taken once at
+the end, and a zero argument short-circuits, since the result is zero whatever the other
+argument is and the gcd is not needed.  The edit is the same shape the compiled library's
+copy already had.
+
+None of this is a conformance fix.  6.2.2 permits an implementation to coerce a result it
+cannot produce exactly, and these three were within that permission.  What makes them worth
+changing is that the result was representable in each case and only a step on the way was
+not, so the implementation was unable only as written.
+
+The tower build is unchanged throughout: its `gcd` is a separate instruction, and the other
+two reach the same values they did before.

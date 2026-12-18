@@ -3899,6 +3899,15 @@
                      [else (scan (+ j 1))]))]
             [else (loop (+ i 1))]))))
 
+;; [cco] The arity here is FIXED, and several of these procedures take an optional
+;; argument that it cannot express: display, write, write-shared and write-char take
+;; a port, read-char, peek-char, read-line and flush-output-port take one too, and
+;; number->string and string->number take a radix.  The table is only consulted for
+;; a global that no library defines and that is not a DS prim, which a conforming
+;; program cannot reach -- (scheme write) defines display, so taking it as a value
+;; uses that definition and the optional port works (measured).  Expressing an
+;; optional would mean teaching ds-make-wrapper! about one, which is not worth it
+;; for a path with no caller; it is written down so the next reader is not misled.
 (define (ds-wrapper-arity name)
   (cond [(memq name '(substring vector-set! string-set!
                       subutf8->string substring->utf8)) 3]

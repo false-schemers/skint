@@ -297,6 +297,17 @@
         (define (sub-read-exactness-marker ec)
           (let ([t (get-token (read-char p))])
             (unless (string? t) (r-error p "random token after number prefix --" t))
+            ;; One prefix of each kind is allowed and in either order, so the token may
+            ;; still carry the OTHER kind -- #e#x10 and #x#e10 are both numbers -- but a
+            ;; second of the same kind is not.  string->number cannot tell, since it does
+            ;; not know one was consumed here, so #x#x10 used to read as 16.
+            (when (and (char=? (string-ref t 0) #\#) (not (= (string-length t) 1)))
+              (let ([c2 (string-ref t 1)])
+                (if (memv ec '(#\b #\B #\o #\O #\d #\D #\x #\X))
+                    (when (memv c2 '(#\b #\B #\o #\O #\d #\D #\x #\X))
+                      (r-error p "two radix prefixes" t))
+                    (when (memv c2 '(#\e #\E #\i #\I))
+                      (r-error p "two exactness prefixes" t)))))
             (let* ([radix (case ec
                             [(#\b #\B) 2] [(#\o #\O) 8]
                             [(#\d #\D) 10] [(#\x #\X) 16] [else #f])]
@@ -392,6 +403,8 @@
                   [(char=? c #\[) (sub-read-list c close-bracket #t)]
                   [(char=? c #\]) close-bracket]
                   [(char=? c #\.) dot]
+                  ;; the scanner met a number it cannot represent; it says so as the host does
+                  [(char=? c #\n) (r-error p "unsupported number syntax (implementation restriction)")]
                   [(char=? c #\') (list 'quote (sub-read-carefully))]
                   [(char=? c #\`) (list 'quasiquote (sub-read-carefully))]
                   [(char=? c #\,)
