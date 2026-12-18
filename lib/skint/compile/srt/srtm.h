@@ -43,7 +43,7 @@ extern uint64_t literal_number(const char *text, int32_t radix);
 extern uint64_t literal_number_try(const char *text, int32_t radix);
 
 /* TAKES OWNERSHIP of s: it is freed before the call returns */
-extern uint64_t cstring_to_number(char *s, int32_t radix);
+extern uint64_t cstring_to_number(char *s, int32_t radix, int32_t *restricted);
 
 /* Two numbers this module owns a kind for, compared BY VALUE, which is
  * what eqv? means for two exact numbers that are =.  Answers 0 for

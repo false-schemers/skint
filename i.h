@@ -460,6 +460,10 @@ declare_instruction(meme,       "A2",           0,  "meme",                     
 declare_instruction(assq,       "A3",           0,  "assq",                     '2', AUTOGL)
 declare_instruction(assv,       "A4",           0,  "assv",                     '2', AUTOGL)
 declare_instruction(asse,       "A5",           0,  "asse",                     '2', AUTOGL)
+/* [cco] three-state halves of equal?/member/assoc, reached via (skint hidden) -- notes.md [32] */
+declare_instruction(eq3,        "Aa",           0,  "%equal",                   '2', AUTOGL)
+declare_instruction(mem3,       "Ab",           0,  "%member",                  '2', AUTOGL)
+declare_instruction(ass3,       "Ac",           0,  "%assoc",                   '2', AUTOGL)
 declare_instruction(ltail,      "A6",           0,  "list-tail",                '2', AUTOGL)
 declare_instruction(lpair,      "A7",           0,  "last-pair",                '1', AUTOGL)
 declare_instruction(lrev,       "A8",           0,  "reverse",                  '1', AUTOGL)
@@ -582,7 +586,7 @@ declare_instruction(void,       "Y9",           0,  "void",                     
 declare_instruction(funp,       "K0",           0,  "procedure?",               '1', AUTOGL)
 
 /* port instructions */
-declare_instruction(pp,         "Pp\0'7",       0,  "%port?",                   'b', AUTOGL)
+declare_instruction(pp,         "Pp\0'(i15)",   0,  "%port?",                   'b', AUTOGL)
 declare_instruction(cin,        "Pi",           0,  "%current-input-port",      '0', AUTOGL)
 declare_instruction(cout,       "Po",           0,  "%current-output-port",     '0', AUTOGL)
 declare_instruction(cerr,       "Pe",           0,  "%current-error-port",      '0', AUTOGL)

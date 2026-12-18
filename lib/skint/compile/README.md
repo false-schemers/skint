@@ -49,6 +49,11 @@ without a *val*.
 A second call compiles independently of the first; nothing of one program's
 module carries into the next.
 
+A library the program imports is read once and kept for the life of the compiler
+library, so a second `compile-program` call in the same session does not see a
+library file edited between the two. A host that compiles once per process, which
+is what the command-line compiler does, never meets this.
+
 `(cp-optimize)` → *exact integer*
 
 The optimization level, an exact integer from 0 to 3. The default is 1 and is
@@ -56,7 +61,11 @@ what the compiler does. Level 0 skips the unit dedup: identical MARV funcs are
 not collapsed, so the module is around 1.6 times the size, and a program with
 thousands of machine-generated top-level forms or `cond` clauses compiles in a
 fraction of the time -- a 5000-clause `cond` in 33 s rather than over 300. Hand
-written programs do not reach the sizes where this shows. Levels 2 and 3 are
+written programs do not reach the sizes where this shows. What level 0 skips is the
+dedup and nothing else, so it helps the shapes whose cost is there and no others: a
+large `case` compiles into one procedure rather than many, so its time is in the
+compile itself and level 0 does not move it -- measured, a 5000-clause `case` takes
+about 370 s at either level. Levels 2 and 3 are
 accepted and validated, and are not yet interpreted. It is an error to set the
 parameter to anything else.
 
@@ -156,6 +165,15 @@ These `(scheme ...)` libraries are provided: base, box, case-lambda, char,
 complex, cxr, file, inexact, lazy, process-context, r5rs, r5rs-null, read,
 time, write.
 
+The libraries a compiled program imports may export identifiers whose names begin
+with two per cent signs, beyond the ones the report lists. They exist for the
+libraries' own use, they are undocumented by design, and a program must not refer
+to them: what they are and whether they are there at all can change between
+releases. The two per cent signs are the whole of the convention, in the spirit of
+the leading underscores C reserves for its implementation, and they are chosen so
+that a name a program might plausibly pick does not collide with one of them. One
+per cent sign carries no such meaning and is an ordinary name.
+
 A set of `(srfi ...)` libraries is provided as well, and of Skint's own
 libraries `(skint fx)` and `(skint fl)`. `clib/` beside this file is the
 authority on which libraries a compiled program gets; the ones with a file of
@@ -239,6 +257,16 @@ was built with Unicode support, so the interpreter remains the oracle here.
 The one part of that section R7RS does not require is the final sigma: a
 `string-downcase` may map an upper-case sigma to the ordinary lower-case form
 in every position, which is what happens here.
+
+#### Argument counts
+
+A call whose argument count does not match the procedure is refused when the module
+is built, wherever the call appears. R7RS makes a wrong count an error only when the
+call is made, so a program with such a call in a branch that never runs is legal and
+is refused here anyway. Checking what it can before the program runs is what a
+whole-program compiler is for, and the check has no run-time cost, so the trade is
+deliberate; a program that wants the call to exist unreached can put it behind a
+procedure the compiler cannot see through, such as one reached through `apply`.
 
 #### Errors
 

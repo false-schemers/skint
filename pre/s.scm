@@ -570,12 +570,19 @@
 (define (truncate/ x y)
   (values (truncate-quotient x y) (truncate-remainder x y)))
 
+; abs on the way IN leaves the fixnum range for the least fixnum, and a towerless
+; build has no bignum behind it, so (lcm -536870912 0) came out 0.0 where it is 0.
+; A zero argument makes the result zero whatever the other is, so that case never
+; needs the gcd; the sign is taken once at the end.  Both builds answer the same.
 (define (lcm . args)
   (if (null? args) 1
-      (let loop ([x (abs (car args))] [args (cdr args)])
-        (if (null? args) x
-            (let* ([y (abs (car args))] [g (gcd x y)])
-              (loop (if (zero? g) g (* (quotient x g) y)) (cdr args)))))))
+      (let loop ([x (car args)] [args (cdr args)])
+        (if (null? args) (abs x)
+            (let ([y (car args)])
+              (if (or (zero? x) (zero? y))
+                  (loop 0 (cdr args))
+                  (let ([g (gcd x y)])
+                    (loop (* (quotient x g) y) (cdr args)))))))))
 
 (define rationalize ; Alan Bawden's algorithm
   (letrec
@@ -1543,7 +1550,7 @@
 
 ; integrables:
 ;
-; (%port? x (andmask 7)) +
+; (%port? x (andmask 15)) +
 ; (output-port? x)
 ; (input-port-open? p)
 ; (output-port-open? p)
@@ -1572,7 +1579,7 @@
 ; (get-output-bytevector p)
 
 (define (port? x) (fixnum? (%port? x)))
-(define (textual-port? x) (eqv? (%port? x 4) 0))
+(define (textual-port? x) (eqv? (%port? x 8) 8))
 (define (binary-port? x) (eqv? (%port? x 4) 4))
 
 (define %current-failure-handler-parameter
@@ -2088,7 +2095,11 @@
              (r-error p "unexpected char in \\x escape sequence" c)]
             [(> cc max-char-hex-digits)
              (r-error p "\\x escape sequence is too long")]
-            [else (read-char p) (loop (peek-char p) (cons c l) (+ cc 1))])))
+            ;; a leading zero is not a digit of the value, so it is kept in l for
+            ;; \x0; to read as nul, but not counted against the length limit
+            [else (read-char p)
+                  (loop (peek-char p) (cons c l)
+                        (if (and (eqv? cc 0) (char=? c #\0)) cc (+ cc 1)))])))
             
   ; body of %read
   (let ([form (sub-read port)])

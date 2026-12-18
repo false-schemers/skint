@@ -1183,3 +1183,193 @@ times on the unfixed tower and passes clean on the fixed one.
 
 The same code is in two places, lib/skint/compile/srt/tower/utower.c for
 compiled programs and work/utower/tower.c standalone, and both carry the fix.
+
+### [31] A closed port is both directions and both types
+
+Two findings against the port predicates, and the second is a decision rather than a fix.
+
+equal? of two distinct procedures answered #t whenever their captured values matched.
+R7RS 6.1 does not say distinct procedures must differ -- eqv? returns #f only for
+procedures that "would behave differently ... for some arguments", and it lists
+(eqv? (lambda (x) x) (lambda (x) x)) and the gen-loser pair as unspecified.  What it does
+prescribe is that equal? "returns the same as eqv? when applied to ... procedures", and
+the case in hand, (gen-counter) twice, is prescribed eqv?-#f because those two closures
+hold separate counters.  iseqv already answered #f; equal? walked the captured slots like
+a vector and said #t.  Both walks now settle a closure as unequal once identity has been
+ruled out, which is one line in boundequal and one in stabequal.  The conventions differ
+between those two and it is worth not confusing them: a negative result means NOT EQUAL in
+boundequal, where isequal's -1 will later mean "do not know".
+
+The second: closing a binary port made it report itself textual.  Open, a bytevector port
+was textual #f binary #t; closed, textual #t binary #f.  It did not lose its type, it
+gained the wrong one, because textual-port? was the ABSENCE of SPT_BINARY and the closed
+sentinel carries no binary bit.  No reading of the report defends that answer -- a reading
+on which a closed port keeps its type wants #f #t, and one on which it has no type wants
+#f #f.
+
+Two fixes were tried.  The first made textual a flag of its own, SPT_TEXT, and marked both
+closed sentinels input, output, textual and binary at once, which 6.13.1 permits in as many
+words: "Whether the input and output port types are disjoint is implementation-dependent",
+and the same sentence for textual and binary.  It answered every predicate #t for a closed
+port of any kind.  That conforms, but it loses information a caller may want and it
+disagreed with the compiled runtime, whose port_flags switches on the port's original kind.
+
+What is in the tree instead keeps the port's identity.  A closed port's payload has been
+freed and the cell that held it is dead -- cip and cop were already writing NULL there --
+so they now write the flags the port had while open, and the %port? instruction reads them
+back when it finds either closed sentinel.  A closed port then answers exactly as it did
+while open, except that input-port-open? and output-port-open? say #f.  The guard on the
+store matters: 6.13.1 says closing twice has no effect, and without it a second close would
+save the sentinel's own flags over the real ones.
+
+SPT_TEXT stays, because textual as the absence of binary is what produced the wrong answer
+in the first place, and the six textual port types now say so.  The sentinels keep one
+direction each, so input-port? and output-port? need no two-step: they read the vtable's
+own flags, which is what control-10 settled.  Only textual-port? and binary-port? go
+through %port?, so the two-step lives in one instruction.
+
+The cost is two pointer comparisons on the %port? path and one honest regression in
+diagnosis: the dead cell held NULL before, so a stray dereference of a closed port's data
+faulted at address zero, and now it would fault at a small integer instead.  Nothing
+dereferences it -- every closed-port stub ignores its argument -- and the alternative is a
+sentinel per direction and type, which means renumbering the table.
+
+The auditor's twelve closed-port checks pass with this, where the first attempt left them
+diverging by design, and the interpreter and a compiled program now agree.
+
+### [32] Bounding the walks over a datum, and where the policy lives
+
+Four walks descend a datum's car direction one C frame per level: the printer, the two
+sharing pre-passes, and the unbounded half of equal?.  A datum nested deeply enough in that
+direction exhausted the C stack and the process died on a signal.  boundequal needed
+nothing -- its fuel is spent once per object compared, so it can never descend further than
+the fuel it started with.
+
+The recursion stays, because it is fast and small, and the cdr direction is already a loop
+in all four: a list of any length and a vector of any width cost no stack at all.  What is
+added is a limit, and the rule that reaching it is not an answer.
+
+Two things were measured before the constant was chosen, and both changed the result.
+
+The stack was the first.  Neither makefile set one, so MSVC reserved 1 MB where Linux and
+macOS give 8, and the same source died about eight times earlier on Windows.  The reserve
+is now matched to the Un*x default and the three builds agree:
+
+              MSVC /O2   gcc -O2   gcc -O0
+    printer      22000     30000     12000
+    equal?      100000   >100000    100000
+
+The second was the no-optimiser build, which is the binding case and the one a limit must
+be safe in.  10000 was the first candidate, to agree with the compiled runtime's
+PR_MAX_DEPTH, and 12000 is where that build dies, so it was rejected for 4096 -- about a
+third of the worst case.  Nothing a program is likely to hold nests that deep in the car
+direction.
+
+The printer writes a stub, `###`, in place of a subtree it will not descend into, and
+records that it did.  A stub replaces exactly one wrdatum call, so every bracket its caller
+opened is still closed and the rest of the datum prints: `#(1 (((((((###))))))) 2)` with the
+limit turned down to 8.  The three entry points hand that back and the instruction fails.
+Nothing unwinds mid-stream, which is the point of a stub over an early return.
+
+equal? needed no flag: the three states fit in the result, -1 for do not know.  ismember and
+isassoc answer the same way, with the found object through a pointer, so that all three C
+entry points share one convention and none of them decides what -1 should cost.  The
+instructions read the status and fail.  Beside each sits a %-prefixed instruction over the
+same walk -- %equal, %member, %assoc -- that hands -1 back as a value instead; a Scheme
+equal? that keeps its worklist on the heap calls those first and only does the slow thing
+when the answer is -1.  They are reached through (skint hidden) and are not named in
+pre/s.scm, so they cost no regeneration.
+
+Two details of the shape, for whoever changes it next.  The flag travels in the return value
+of the three oportput* entry points rather than in a file-scope variable, and the deciding
+reason is that cxi_failactype prints the offending object through this very walk: a global
+set by the stub would have the failure printer failing again on its way out.  And the
+status-and-pointer pair that ismember and isassoc now use is the house shape already --
+fxifdv at n.h:286 returns 1 or 0 to say which out-parameter it filled.
+
+The limit is #ifndef-guarded so a build can lower it; a target with a smaller stack than the
+8 MB assumed here wants that.  Turning it down is also the only practical way to see the
+stub, since at 4096 the output of a failing write runs past the 8192-byte file-port buffer,
+and a failure never reaches the flush.
+
+Two things the plan for this did not foresee.
+
+circular? has no printer after it.  The pre-pass alone was going to report a structure as
+acyclic whenever the cycle lay below the cut, which is a wrong answer where there used to
+be a crash.  stabcircular now says whether it stopped short, is_circular answers -1, and the
+instruction fails; a cycle found above the cut is still a definite yes.  The printer still
+needs nothing from it, and the reason is worth keeping: this walk treats a block's last slot
+as a loop where the printer recurses into it, so it always reaches at least as deep, and
+anything cut here was already stubbed there.
+
+The other is that equal? now refuses depths between 4096 and the 60000 it used to manage.
+That is a real narrowing, accepted because the limit must hold in every build and because
+the data in that range is generated or adversarial.  The named remedy is a heap-based
+comparer in Scheme over %equal, which is what these primitives are for.
+
+### [33] file-exists? asks whether a file is there, not whether it opens
+
+`file-exists?` was `fopen(path, "r")`, with the handle closed again and the result taken as
+the answer.  That tests readability, and the report asks for existence: "The file-exists?
+procedure returns #t if the named file exists at the time the procedure is called, and #f
+otherwise."  A regular file that is present but cannot be opened is the case that comes
+apart, and it is not hypothetical -- measured on a mode-000 file, `fopen` with "r" fails
+where `stat` succeeds and reports S_ISREG.  That file exists, and the old answer was #f.
+
+The new path is a `ustat` cover beside `ufopen`, `uremove` and `urename`: a macro onto
+`stat` in an ASCII build, and in a Unicode build a wrapper that converts the UTF-8 name
+with MultiByteToWideChar and calls `_wstat` on Windows, plain `stat` elsewhere, shaped
+exactly like `uremove`.
+
+Two things to record, because both were got wrong first.
+
+A directory is not a file.  Answering #t for `"."` because a reviewer's test expected it is
+not a reading of the sentence above; `st_mode` is what settles it, through `S_ISREG`, and a
+directory is excluded.  Nor is a locked file a counterexample in the other direction: on
+Windows the CRT reports ENOENT for one, and when the C library says the name is not there,
+that is the answer -- there is nothing to look behind.
+
+The abstraction was already in the tree.  `s.h` defines `stat_t` per platform and maps
+`stat` to `_stat` on MSVC and to `stat64` wherever `_LFS64_LARGEFILE` is set, and it
+supplies `S_ISREG` and `S_ISDIR` for MSVC, which lacks them.  A fresh `ustat_t` typedef
+over `struct stat` in `n.h` duplicated that and contradicted it: with `stat` redirected to
+`stat64`, the struct the call wants is `struct stat64`, so the Linux build would not
+compile.  `stat_t` and `S_ISREG` were there to be used.  Only the Windows build was tried
+before that was found, which is the whole argument for compiling both arms of a platform
+split before believing either.
+
+### [34] Three numeric answers a towerless build got wrong
+
+A tower build hides a class of defect: an intermediate that leaves the fixnum range becomes a
+bignum and the result comes back exact anyway.  Without the tower the same intermediate
+becomes a flonum and the exactness is gone for good.  Three operations were losing values
+that way, and the suites did not notice because they pass either way.
+
+`gcd` refused both of its arguments at the least fixnum and went inexact, so
+`(gcd -536870912 6)` answered 2.0 where 2 is perfectly representable.  The guard was aimed at
+the wrong thing: `fxgcd` works in `long`, where the magnitude of the least fixnum is 2^29 and
+nothing overflows.  Only the result can fail to be a fixnum, and a gcd is never negative, so
+one test against the upper bound replaces it.  Two cases are still genuinely out of range and
+still go inexact, `(gcd lo 0)` and `(gcd lo lo)`, both 2^29.
+
+`expt` declined every negative exponent in `fxpow`, whose zero return the caller reads as "go
+inexact".  A negative exponent is exact for a base of 1 or -1 and for no other -- everything
+else is a fraction -- so those two are answered there.  The zero base keeps returning the
+sentinel, which is also its value, and `(expt 0 5)` depends on that.  Three callers were
+checked first: the towerless `expt` gains the exact answer, the tower's `expt` reaches the
+same value by a shorter route because it would have gone to the tower for it, and `fxexpt`
+rejects a negative exponent itself and so never sees the change.
+
+`lcm` is the one of the three that lives in Scheme, and it took `abs` of each argument on the
+way in, which leaves the range before `gcd` is ever reached.  The sign is now taken once at
+the end, and a zero argument short-circuits, since the result is zero whatever the other
+argument is and the gcd is not needed.  The edit is the same shape the compiled library's
+copy already had.
+
+None of this is a conformance fix.  6.2.2 permits an implementation to coerce a result it
+cannot produce exactly, and these three were within that permission.  What makes them worth
+changing is that the result was representable in each case and only a step on the way was
+not, so the implementation was unable only as written.
+
+The tower build is unchanged throughout: its `gcd` is a separate instruction, and the other
+two reach the same values they did before.

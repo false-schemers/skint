@@ -69,6 +69,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <time.h>
+#include <sys/stat.h>              /* os_file_isreg; wcpl has it too */
 /* The glibc test has to NEST inside a __WCPL__ one rather than stand on
    its own: WCPL requires every #if condition to mention __WCPL__, and
    skips an inactive branch whole, so it never reads the inner test.  A
@@ -207,7 +208,7 @@ typedef uint64_t obj_t;
 #if !defined(__WCPL__)
 /* $srtm services (renamed by the block above) */
 void format_double(char *buf, double d);
-obj_t cstring_to_number(char *s, int32_t radix);
+obj_t cstring_to_number(char *s, int32_t radix, int32_t *restricted);
 int32_t tower_eqv(obj_t a, obj_t b);
 int32_t tower_text(obj_t o, char *buf, int32_t cap, int32_t radix);
 obj_t literal_number(const char *text, int32_t radix);
@@ -1913,9 +1914,14 @@ static int rt_equal_rec(obj_t a, obj_t b)
             eq_work_push(ca[0], cb[0]);          /* the car, for later */
             a = ca[1];                           /* the cdr, now */
             b = cb[1];
+          } else if (((ha >> 1) & 3) == MTAG_CLOSURE) {
+            /* [cco] R7RS 6.1: equal? answers as eqv? does for procedures, and a == b
+             * is settled above, so two distinct closures are unequal however their
+             * captures compare.  This used to skip cell 0, the code pointer, and walk
+             * the display like a vector, which made (gen-counter) twice equal?. */
+            verdict = 0;
           } else {
-            j = ((ha >> 1) & 3) == MTAG_CLOSURE ? 1 : 0;
-            for (; j < n; j++)
+            for (j = 0; j < n; j++)
               eq_work_push(((obj_t *)(uintptr_t)a)[j],
                            ((obj_t *)(uintptr_t)b)[j]);
             done = 1;
@@ -2051,8 +2057,13 @@ static int32_t sh_state(obj_t o)
 /* One pass before printing: a node met a second time is marked shared
    and not descended into again, which terminates on a cycle as well as
    on a shared tail.  The pair spine iterates, as rt_equal_rec's does. */
-static void sh_scan(obj_t o)
+/* [cco] the one depth limit for the printer and the two scans ahead of it; they must agree */
+#define PR_MAX_DEPTH 4096
+
+/* [cco] d bounds the car direction; the cdr is a loop, so only nesting costs stack */
+static void sh_scan(obj_t o, int d)
 {
+  if (d >= PR_MAX_DEPTH) return;
   for (;;) {
     obj_t h;
     obj_t *cell;
@@ -2065,7 +2076,7 @@ static void sh_scan(obj_t o)
     lab = sh_cell(o, &fresh);
     if (!fresh) { *lab = -1; return; }
     if (h == SCM_PAIR_HDR) {
-      sh_scan(cell[0]);
+      sh_scan(cell[0], d + 1);
       o = cell[1];
       continue;
     }
@@ -2075,7 +2086,7 @@ static void sh_scan(obj_t o)
     }
     {
       size_t n = (size_t)(h >> 3), j;
-      for (j = 0; j < n; j++) sh_scan(cell[j]);
+      for (j = 0; j < n; j++) sh_scan(cell[j], d + 1);
       return;
     }
   }
@@ -2126,9 +2137,11 @@ static void sh_path_drop(size_t to)
   }
 }
 
-static void sh_scan_cyc(obj_t o)
+/* [cco] bounded as sh_scan; the check precedes the first sh_path_push, so nothing to drop */
+static void sh_scan_cyc(obj_t o, int d)
 {
   size_t base = sh_path_len;
+  if (d >= PR_MAX_DEPTH) return;
   for (;;) {
     obj_t h;
     obj_t *cell;
@@ -2148,7 +2161,7 @@ static void sh_scan_cyc(obj_t o)
     sh_path_push(o);
     /* lab is not used past here: sh_cell below may move the table */
     if (h == SCM_PAIR_HDR) {
-      sh_scan_cyc(cell[0]);
+      sh_scan_cyc(cell[0], d + 1);
       o = cell[1];
       continue;
     }
@@ -2158,7 +2171,7 @@ static void sh_scan_cyc(obj_t o)
     }
     {
       size_t n = (size_t)(h >> 3), j;
-      for (j = 0; j < n; j++) sh_scan_cyc(cell[j]);
+      for (j = 0; j < n; j++) sh_scan_cyc(cell[j], d + 1);
       break;
     }
   }
@@ -2175,8 +2188,8 @@ static void sh_begin(obj_t o, int all_sharing)
   sh_next = 0;
   sh_path_len = 0;
   sh_on = 1;
-  if (all_sharing) sh_scan(o);
-  else sh_scan_cyc(o);
+  if (all_sharing) sh_scan(o, 0);
+  else sh_scan_cyc(o, 0);
 }
 
 static void sh_end(void)
@@ -2292,9 +2305,10 @@ static void port_free(void *vp)
      one of the three the process did not open. [cco] */
   if (p->fp && p->fp != stdin && p->fp != stdout && p->fp != stderr
       && (p->kind == PORT_FIN || p->kind == PORT_FOUT)) fclose(p->fp);
-  if (p->str && (p->kind == PORT_SIN || p->kind == PORT_SOUT
-                 || p->kind == PORT_BIN
-                 || p->kind == PORT_BOUT)) free(p->str);
+  /* [cco] okind, not kind: close_port has already written PORT_CLOSED over the live one */
+  if (p->str && (p->okind == PORT_SIN || p->okind == PORT_SOUT
+                 || p->okind == PORT_BIN
+                 || p->okind == PORT_BOUT)) free(p->str);
   if (p->ibuf) free(p->ibuf);
   free(p);
 }
@@ -2496,17 +2510,19 @@ static void pr_bars(prsink_t *sk, const char *s)
    price of not guessing high; a wasm stack is far smaller than 8 MB, so a
    program built for that target may still run out before the count does.
    One number, not a -D override: WCPL has no general #ifndef. [cco] */
-#define PR_MAX_DEPTH 10000
 static int pr_depth;
+/* [cco] set when a stub stood in for a subtree; see pr_sink and pr_top */
+static int pr_deep;
 
 static void pr_sink(prsink_t *sk, obj_t o, int writep);
 
 static void pr_too_deep(void)
 {
   fflush(stdout);
+  /* [cco] PR_MAX_DEPTH counts calls and the leaf costs one, so the deepest datum is one less */
   fprintf(stderr,
           "scmrt: datum nested deeper than %d while printing;"
-          " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH);
+          " the printer recurses on the C stack\n", (int)PR_MAX_DEPTH - 1);
   exit(1);
 }
 
@@ -2723,12 +2739,26 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
 }
 
 /* Every call, the walk's own five included, comes through here. */
+/* [cco] past the limit a stub replaces one pr_sink call, so the brackets still close */
 static void pr_sink(prsink_t *sk, obj_t o, int writep)
 {
+  if (pr_depth >= PR_MAX_DEPTH) {
+    pr_deep = 1;
+    pr_str(sk, "###");
+    return;
+  }
   pr_depth = pr_depth + 1;
-  if (pr_depth > PR_MAX_DEPTH) pr_too_deep();
   pr_sink_1(sk, o, writep);
   pr_depth = pr_depth - 1;
+}
+
+/* [cco] the top of a print that may fail; arg_error and error_raise deliberately bypass it */
+static void pr_top(prsink_t *sk, obj_t o, int writep)
+{
+  pr_depth = 0;
+  pr_deep = 0;
+  pr_sink(sk, o, writep);
+  if (pr_deep) pr_too_deep();
 }
 
 /* [cco] R7RS 6.13.3: "display must not loop forever on self-referencing
@@ -2747,7 +2777,7 @@ void display_obj(obj_t o)
   sk.fp = stdout;
   sk.sp = NULL;
   sh_begin(o, 0);
-  pr_sink(&sk, o, 0);
+  pr_top(&sk, o, 0);
   sh_end();
 }
 
@@ -2756,7 +2786,7 @@ void write_obj(obj_t o)
   prsink_t sk;
   sk.fp = stdout;
   sk.sp = NULL;
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
 }
 
 /* Cold path for checked accessors (the $scmi:car family and its
@@ -2930,7 +2960,11 @@ obj_t string_to_symbol(obj_t o)
   if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
   for (i = 0; i < p->len; i++) {
     uint32_t c = (uint32_t)p->chars[i];
-    if (c < 0x80) {
+    /* [cco] U+0000 as the overlong C0 80: rt_syms is NUL-terminated and utf8_decode is lenient */
+    if (c == 0) {
+      buf[n++] = (char)0xc0;
+      buf[n++] = (char)0x80;
+    } else if (c < 0x80) {
       buf[n++] = (char)c;
     } else if (c < 0x800) {
       buf[n++] = (char)(0xc0 | (c >> 6));
@@ -3213,6 +3247,19 @@ static int os_remove(const char *name)
   return rc;
 }
 
+/* [cco] existence of a regular file, not readability; MSVC has no S_ISREG */
+static int os_file_isreg(const char *name)
+{
+  wchar_t *wn;
+  struct _stat st;
+  int rc;
+  wn = os_widen(name);
+  if (!wn) return 0;
+  rc = _wstat(wn, &st);
+  free(wn);
+  return rc == 0 && (st.st_mode & _S_IFMT) == _S_IFREG;
+}
+
 static const char *os_getenv(const char *name)
 {
   wchar_t *wn, *wv;
@@ -3270,6 +3317,13 @@ static FILE *os_fopen(const char *name, const char *mode)
 
 static int os_remove(const char *name) { return remove(name); }
 
+/* [cco] existence of a regular file, not readability; see the Windows arm above */
+static int os_file_isreg(const char *name)
+{
+  struct stat st;
+  return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 static const char *os_getenv(const char *name) { return getenv(name); }
 
 static const char *os_envv(int32_t i)
@@ -3295,6 +3349,13 @@ static FILE *os_fopen(const char *name, const char *mode)
 }
 
 static int os_remove(const char *name) { return remove(name); }
+
+/* [cco] existence of a regular file, not readability; see the Windows arm above */
+static int os_file_isreg(const char *name)
+{
+  struct stat st;
+  return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+}
 
 static const char *os_getenv(const char *name) { return getenv(name); }
 
@@ -3855,6 +3916,7 @@ obj_t read_ahead(obj_t port, obj_t fold)
   int32_t c, cap = 32, len = 0, i;
   int32_t *buf;
   int numeric;
+  int32_t restricted;
   obj_t res;
   /* skip whitespace and line comments */
   for (;;) {
@@ -3900,8 +3962,12 @@ obj_t read_ahead(obj_t port, obj_t fold)
      parse and answers the pending mark, and the compiled reader's
      site turns that into the number with a reserve of its own (see
      RA_PENDING in srt/tower/srtm.c).  Without the tower there is no
-     such number, and the token interns as a symbol. [cco] */
-  if (numeric) res = cstring_to_number(ra_bytes(buf, len), 10);
+     such number to keep, and the parse reports a restriction in its
+     place. [cco] */
+  restricted = 0;
+  if (numeric) res = cstring_to_number(ra_bytes(buf, len), 10, &restricted);
+  /* [cco] numeric tests only the first char, so + - ... must still become symbols */
+  if (restricted) { free(buf); return RA_CHAR(110); }
   if (!res) {
     char *s;
     if (fold) {
@@ -3952,14 +4018,14 @@ void display_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
   sh_begin(o, 0);
-  pr_sink(&sk, o, 0);
+  pr_top(&sk, o, 0);
   sh_end();
 }
 
 void write_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
 }
 
 /* input-port-open? / output-port-open?.  These ask whether the port is open,
@@ -3993,7 +4059,7 @@ void write_circular_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
   sh_begin(o, 0);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
@@ -4003,7 +4069,7 @@ void write_circular_obj(obj_t o)
   sk.fp = stdout;
   sk.sp = NULL;
   sh_begin(o, 0);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
@@ -4011,7 +4077,7 @@ void write_shared_obj_port(obj_t po, obj_t o)
 {
   prsink_t sk = port_sink(po);
   sh_begin(o, 1);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
@@ -4021,17 +4087,16 @@ void write_shared_obj(obj_t o)
   sk.fp = stdout;
   sk.sp = NULL;
   sh_begin(o, 1);
-  pr_sink(&sk, o, 1);
+  pr_top(&sk, o, 1);
   sh_end();
 }
 
 int32_t file_exists_p(obj_t o)
 {
   char *name = str_obj_bytes(o);
-  FILE *fp = os_fopen(name, "r");
+  int32_t r = (int32_t)os_file_isreg(name);
   free(name);
-  if (fp) { fclose(fp); return 1; }
-  return 0;
+  return r;
 }
 
 int32_t delete_file_p(obj_t o)

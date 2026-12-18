@@ -307,7 +307,7 @@ int udistance(const char *u8s, const char *u8e) {
 
 void *umemchr(const void *s, int c, size_t spn) {
   if (c < 0x80) {
-    return memchr(s, c, spn);
+    return (void *)memchr(s, c, spn); /* glibc _Generic adds const back on */
   } else { 
     char buf[4]; int cl = uencode(buf, c);
     return msearch(s, (int)spn, buf, cl);
@@ -1038,6 +1038,27 @@ int uremove(const char *fname)
   if (wpath != wbuf) free(wpath);
 #else
   ret = remove(fname);
+#endif
+  return ret;
+}
+
+/* stat of a file with utf-8 name */
+int ustat(const char *fname, stat_t *st)
+{
+  int ret;
+#ifdef _WIN32
+  int wlen;
+  wchar_t wbuf[FILENAME_MAX], *wpath;
+  wlen = MultiByteToWideChar(CP_UTF8, 0, fname, -1, NULL, 0);
+  if (wlen == 0) return -1; /* empty or invalid UTF-8 */
+  if (wlen <= FILENAME_MAX) wpath = wbuf;
+  else wpath = (wchar_t*)malloc(wlen * sizeof(wchar_t));
+  if (!wpath) return -1;
+  MultiByteToWideChar(CP_UTF8, 0, fname, -1, wpath, wlen);
+  ret = _wstat(wpath, st);
+  if (wpath != wbuf) free(wpath);
+#else
+  ret = stat(fname, st);
 #endif
   return ret;
 }

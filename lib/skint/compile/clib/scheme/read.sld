@@ -46,7 +46,7 @@
           (only (skint) fixnum? flonum? fx+ fx<=?)
           (only (scheme base)
             let let* letrec begin cond case else when unless and or quote set!
-            define-record-type apply raise %error-object
+            define-record-type apply raise %%error-object
             car cdr cons list pair? null? not eq? eqv? memv assoc
             set-car! set-cdr! vector-length vector-ref vector-set!
             list->vector list->string string-length string-ref
@@ -64,7 +64,7 @@
   (begin
 
     ;; -- read errors: raise a base error object (see header note).
-    (define (read-error p msg . args) (raise (%error-object 'read msg args)))
+    (define (read-error p msg . args) (raise (%%error-object 'read msg args)))
     (define-syntax r-error
       (syntax-rules () [(_ p msg a ...) (read-error p msg a ...)]))
 
@@ -164,8 +164,11 @@
             (let ([c (peek-char p)])
               (cond [(and in-string? (eqv? c #\;))
                      (read-char p) (rev-digits->char l)]
+                    ;; a leading zero is not a digit of the value: it stays in l, so
+                    ;; \x0; still reads as nul, but it is not counted against the limit
                     [(and (char? c) (char-hexdigit? c) (< cc max-char-hex-digits))
-                     (read-char p) (loop (cons c l) (+ cc 1))]
+                     (read-char p)
+                     (loop (cons c l) (if (and (eqv? cc 0) (eqv? c #\0)) cc (+ cc 1)))]
                     [(and (not in-string?) (or (eof-object? c) (char-delimiter? c)))
                      (rev-digits->char l)]
                     [else (r-error p "invalid char in \\x escape sequence" c)]))))
@@ -294,6 +297,17 @@
         (define (sub-read-exactness-marker ec)
           (let ([t (get-token (read-char p))])
             (unless (string? t) (r-error p "random token after number prefix --" t))
+            ;; One prefix of each kind is allowed and in either order, so the token may
+            ;; still carry the OTHER kind -- #e#x10 and #x#e10 are both numbers -- but a
+            ;; second of the same kind is not.  string->number cannot tell, since it does
+            ;; not know one was consumed here, so #x#x10 used to read as 16.
+            (when (and (char=? (string-ref t 0) #\#) (not (= (string-length t) 1)))
+              (let ([c2 (string-ref t 1)])
+                (if (memv ec '(#\b #\B #\o #\O #\d #\D #\x #\X))
+                    (when (memv c2 '(#\b #\B #\o #\O #\d #\D #\x #\X))
+                      (r-error p "two radix prefixes" t))
+                    (when (memv c2 '(#\e #\E #\i #\I))
+                      (r-error p "two exactness prefixes" t)))))
             (let* ([radix (case ec
                             [(#\b #\B) 2] [(#\o #\O) 8]
                             [(#\d #\D) 10] [(#\x #\X) 16] [else #f])]
@@ -389,6 +403,8 @@
                   [(char=? c #\[) (sub-read-list c close-bracket #t)]
                   [(char=? c #\]) close-bracket]
                   [(char=? c #\.) dot]
+                  ;; the scanner met a number it cannot represent; it says so as the host does
+                  [(char=? c #\n) (r-error p "unsupported number syntax (implementation restriction)")]
                   [(char=? c #\') (list 'quote (sub-read-carefully))]
                   [(char=? c #\`) (list 'quasiquote (sub-read-carefully))]
                   [(char=? c #\,)

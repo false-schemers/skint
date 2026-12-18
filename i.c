@@ -335,6 +335,9 @@ obj *vm_initialize_modules(obj *r, obj *sp, obj *hp)
 #define fail(msg) do { ac = (obj)msg; musttail return cxi_fail(IARGS); } while (0)
 #define failtype(x, msg) do { ac = (x); spush((obj)msg); musttail return cxi_failactype(IARGS); } while (0) 
 #define failactype(msg) do { spush((obj)msg); musttail return cxi_failactype(IARGS); } while (0) 
+/* [cco] a walk stopped at CX_MAX_DEPTH (n.c); %equal and friends answer -1 instead -- notes.md [32] */
+#define faildeep() fail("datum is nested too deeply to write")
+#define faildeepeq() fail("datum is nested too deeply to compare")
 
 /* why this frame is pushed, and guarded: see doc/internals/notes.md [3] */
 #define push_failing_frame() do {\
@@ -969,8 +972,16 @@ define_instruction(isv) {
 }
 
 define_instruction(ise) {
+  obj x = ac, y = spop(); int e = isequal(x,y);
+  if (unlikely(e < 0)) faildeepeq();
+  ac = bool_obj(e);
+  gonexti(); 
+}
+
+/* [cco] the same walk as equal?, answering -1 unknown / 0 no / 1 yes -- notes.md [32] */
+define_instruction(eq3) {
   obj x = ac, y = spop();
-  ac = bool_obj(isequal(x,y));
+  ac = fixnum_obj(isequal(x,y));
   gonexti(); 
 }
 
@@ -1093,8 +1104,18 @@ define_instruction(memv) {
 }
 
 define_instruction(meme) {
-  obj l = spop(); ckl(l);
-  ac = ismember(ac, l); /* FIXME: inline? */
+  obj l = spop(), res = 0; int e; ckl(l);
+  e = ismember(ac, l, &res); /* FIXME: inline? */
+  if (unlikely(e < 0)) faildeepeq();
+  ac = e ? res : 0;
+  gonexti();
+}
+
+/* [cco] -1 too deep, else the tail or #f; a found value is always a pair, never a fixnum */
+define_instruction(mem3) {
+  obj l = spop(), res = 0; int e; ckl(l);
+  e = ismember(ac, l, &res);
+  ac = e < 0 ? fixnum_obj(-1) : (e ? res : 0);
   gonexti();
 }
 
@@ -1134,8 +1155,18 @@ define_instruction(assv) {
 }
 
 define_instruction(asse) {
-  obj l = spop(); ckl(l);
-  ac = isassoc(ac, l); /* FIXME: inline? */
+  obj l = spop(), res = 0; int e; ckl(l);
+  e = isassoc(ac, l, &res); /* FIXME: inline? */
+  if (unlikely(e < 0)) faildeepeq();
+  ac = e ? res : 0;
+  gonexti();
+}
+
+/* [cco] as mem3 above */
+define_instruction(ass3) {
+  obj l = spop(), res = 0; int e; ckl(l);
+  e = isassoc(ac, l, &res);
+  ac = e < 0 ? fixnum_obj(-1) : (e ? res : 0);
   gonexti();
 }
 
@@ -1174,7 +1205,10 @@ define_instruction(lrevi) {
 }
 
 define_instruction(circp) {
-  ac = bool_obj(is_circular(ac));
+  int circ = is_circular(ac);
+  /* [cco] too deep to tell is not an answer, so it fails as the writers do */
+  if (unlikely(circ < 0)) fail("datum is nested too deeply to test for cycles");
+  ac = bool_obj(circ);
   gonexti();
 }
 
@@ -3066,8 +3100,9 @@ define_instruction(gcd) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
     long lx = get_fixnum(x), ly = get_fixnum(y);
-    if (likely(lx != FIXNUM_MIN && ly != FIXNUM_MIN)) ac = fixnum_obj(fxgcd(lx, ly));
-    else ac = hp_flonum_obj(flgcd((double)lx, (double)ly));
+    long g = fxgcd(lx, ly); /* in long: labs(FIXNUM_MIN) fits; notes.md [34] */
+    if (likely(g <= FIXNUM_MAX)) ac = fixnum_obj(g);
+    else ac = hp_flonum_obj((double)g);
   } else {
     double dx, dy;
     if (likely(is_flonum(x))) dx = get_flonum(x);
@@ -3695,10 +3730,17 @@ define_instruction(void) {
 }
 
 define_instruction(pp) {
-  int mask; cxtype_port_t *vt; obj m = spop(); 
+  int mask, spt; cxtype_port_t *vt; obj m = spop(); 
   ckk(m); mask = get_fixnum(m); vt = portvt(ac);
   if (!vt) ac = bool_obj(0);
-  else ac = fixnum_obj((int)vt->spt & mask);
+  else {
+    /* [cco] a closed port answers for what it was: cip/cop left its flags in the data cell */
+    if (vt == (cxtype_port_t *)IPORT_CLOSED_NTAG ||
+        vt == (cxtype_port_t *)OPORT_CLOSED_NTAG)
+      spt = (int)(uintptr_t)objptr_from_obj(ac)[0];
+    else spt = (int)vt->spt;
+    ac = fixnum_obj(spt & mask);
+  }
   gonexti();
 }
 
@@ -3874,8 +3916,11 @@ define_instruction(cip) {
   cxtype_iport_t *vt; ckr(ac);
   vt = iportvt(ac); assert(vt);
   vt->free(iportdata(ac));
+  /* [cco] keep the flags in the freed payload's cell; guarded, since closing twice must
+   * not save the sentinel's own over them (R7RS 6.13.1) -- notes.md [31] */
+  if (vt != (cxtype_iport_t *)IPORT_CLOSED_NTAG)
+    objptr_from_obj(ac)[0] = (obj)(uintptr_t)vt->spt;
   objptr_from_obj(ac)[-1] = (obj)IPORT_CLOSED_NTAG;
-  objptr_from_obj(ac)[0]  = (obj)NULL;
   gonexti();
 }
 
@@ -3883,8 +3928,10 @@ define_instruction(cop) {
   cxtype_oport_t *vt; ckw(ac);
   vt = oportvt(ac); assert(vt);
   vt->free(oportdata(ac));
+  /* [cco] the flags are kept in the vacated data cell; see cip above */
+  if (vt != (cxtype_oport_t *)OPORT_CLOSED_NTAG)
+    objptr_from_obj(ac)[0] = (obj)(uintptr_t)vt->spt;
   objptr_from_obj(ac)[-1] = (obj)OPORT_CLOSED_NTAG;
-  objptr_from_obj(ac)[0]  = (obj)NULL;
   gonexti();
 }
 
@@ -4164,16 +4211,17 @@ define_instruction(wrb) {
   gonexti();
 }
 
+/* [cco] the stub is already at the port when this fails, as with any mid-print error */
 define_instruction(wrcd) {
   obj x = ac, y = spop(); ckw(y);
-  oportputcircular(x, y, 1);
+  if (unlikely(oportputcircular(x, y, 1))) faildeep();
   ac = void_obj();
   gonexti();
 }
 
 define_instruction(wrcw) {
   obj x = ac, y = spop(); ckw(y);
-  oportputcircular(x, y, 0);
+  if (unlikely(oportputcircular(x, y, 0))) faildeep();
   ac = void_obj();
   gonexti();
 }
@@ -4187,14 +4235,14 @@ define_instruction(wrnl) {
 
 define_instruction(wrhw) {
   obj x = ac, y = spop(); ckw(y);
-  oportputshared(x, y, 0);
+  if (unlikely(oportputshared(x, y, 0))) faildeep();
   ac = void_obj();
   gonexti();
 }
 
 define_instruction(wriw) {
   obj x = ac, y = spop(); ckw(y);
-  oportputsimple(x, y, 0);
+  if (unlikely(oportputsimple(x, y, 0))) faildeep();
   ac = void_obj();
   gonexti();
 }
@@ -4678,10 +4726,10 @@ define_instruction(scall44) {
 }
 
 define_instruction(fexis) {
-  FILE *f; cks(ac);
-  f = ufopen(string_chars(ac), "r");
-  if (f != NULL) fclose(f);
-  ac = bool_obj(f != NULL);
+  /* [cco] a regular file that is there, which is not the same as one that opens for
+   * reading -- s.h supplies stat_t and S_ISREG on every target */
+  stat_t st; cks(ac);
+  ac = bool_obj(ustat(string_chars(ac), &st) == 0 && S_ISREG(st.st_mode));
   gonexti(); 
 }
 

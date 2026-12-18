@@ -411,10 +411,14 @@
     ;; point: exported as error-object it shadowed that name in every
     ;; program, and a conforming one that defines its own -- R7RS does not
     ;; reserve it -- stopped compiling with "invalid identifier access".
-    ;; (scheme base) still exports one name the report does not, which
-    ;; only a library of its own for the record type would mend.
-    (rename error-object %error-object)
-    %unwind-all!
+    ;; Both are spelled with TWO per cent signs, which the compiler's libraries
+    ;; reserve for names of their own: one per cent sign is a name a program might
+    ;; plausibly pick, and `%error-object' and `%unwind-all!' did collide with
+    ;; conforming programs that defined them.  R7RS reserves nothing, so this makes
+    ;; a collision implausible rather than impossible, which is the most an
+    ;; implementation can do for itself.  See the README.
+    (rename error-object %%error-object)
+    (rename %unwind-all! %%unwind-all!)
     (rename %cover-values values)
     (rename %cover-call-with-values call-with-values)
     features
@@ -895,12 +899,19 @@
 (define (truncate/ x y)
   (values (truncate-quotient x y) (truncate-remainder x y)))
 
+;; as gcd above: abs on the way in left the fixnum range for the least fixnum, so
+;; (lcm -536870912 0) came out 0.0 where it is 0.  A zero argument makes the
+;; result zero whatever the other is, so that case never needs the gcd at all,
+;; and the sign is taken once at the end.
 (define (lcm . args)
   (if (null? args) 1
-      (let loop ([x (abs (car args))] [args (cdr args)])
-        (if (null? args) x
-            (let* ([y (abs (car args))] [g (gcd x y)])
-              (loop (if (zero? g) g (* (quotient x g) y)) (cdr args)))))))
+      (let loop ([x (car args)] [args (cdr args)])
+        (if (null? args) (abs x)
+            (let ([y (car args)])
+              (if (or (zero? x) (zero? y))
+                  (loop 0 (cdr args))
+                  (let ([g (gcd x y)])
+                    (loop (* (quotient x g) y) (cdr args)))))))))
 
 (define rationalize ; Alan Bawden's algorithm
   (letrec
@@ -1498,12 +1509,16 @@
     ;; gcd and the string orderings: no compiled-runtime
     ;; primitive exists for them, and none is needed -- they are
     ;; ordinary Scheme over modulo/abs and the char orderings.
+    ;; abs on the way IN left the fixnum range for the least fixnum -- (abs -2^29)
+    ;; is 2^29, one past the greatest -- and every modulo after it was inexact, so
+    ;; (gcd -536870912 6) came out 2.0.  modulo already brings the pair into range
+    ;; whatever the signs, so the sign is taken once, at the end, and only a result
+    ;; that is genuinely not representable overflows now.
     (define (gcd . args)
       (let loop ([a 0] [args args])
-        (if (null? args) a
-            (loop (let ([b (abs (car args))])
-                    (let loop2 ([x a] [y b])
-                      (if (zero? y) x (loop2 y (modulo x y)))))
+        (if (null? args) (abs a)
+            (loop (let loop2 ([x a] [y (car args)])
+                    (if (zero? y) x (loop2 y (modulo x y))))
                   (cdr args)))))
 
     (define (%string-cmp a b)

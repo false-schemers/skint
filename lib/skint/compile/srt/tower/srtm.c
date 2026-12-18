@@ -386,13 +386,17 @@ static obj_t tower_parse_token(const char *text, int radix);
    TAKES OWNERSHIP of (it frees s before returning).  Split out of
    string_to_number so the reader's token scanner can reach it without
    first building a string object on the heap. [cco] */
-obj_t cstring_to_number(char *s, int radix)
+obj_t cstring_to_number(char *s, int radix, int32_t *restricted)
 {
   const char *start = s;                /* past a radix prefix, sign and all */
   const char *p;
   int neg = 0, any = 0, big = 0;
   int64_t v = 0;
   obj_t res = (obj_t)0;                 /* #f */
+  /* [cco] the tower holds every number this syntax can spell, so the
+     restriction the towerless copy of this entry reports is never
+     reported here. */
+  if (restricted) *restricted = 0;
   if (s[0] == '#' && (s[1] == 'b' || s[1] == 'o' || s[1] == 'd' || s[1] == 'x')) {
     radix = (s[1] == 'b') ? 2 : (s[1] == 'o') ? 8 : (s[1] == 'd') ? 10 : 16;
     start = s + 2;
@@ -412,7 +416,8 @@ obj_t cstring_to_number(char *s, int radix)
       any = 1;
       if (!big) {
         v = v * radix + dig;
-        if (v > 536870911LL) big = 1;   /* beyond fixnum: go double */
+        /* [cco] v is the magnitude, the sign is in neg, and the fixnum range is not symmetric */
+        if (v > (neg ? 536870912LL : 536870911LL)) big = 1;  /* beyond fixnum: the tower's */
       }
     }
     if (any && *q == '\0' && !big) {
@@ -451,7 +456,7 @@ obj_t string_to_number(obj_t o, obj_t ro)
      block of its own: WCPL wants the last statement of a non-void
      function to be an explicit return, and a block ending in one does
      not count. [cco] */
-  res = cstring_to_number(str_obj_bytes(o), radix);
+  res = cstring_to_number(str_obj_bytes(o), radix, NULL);
   if (res == RA_PENDING) { ra_stash_drop(); res = (obj_t)0; }   /* #f */
   return res;
 }

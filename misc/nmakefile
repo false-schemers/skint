@@ -76,8 +76,13 @@ uninstall:
     $(UNINSTALL) "$(PREFIX)\bin\$(EXE)"
 
 # Rules
+# [cco] /stack: the default reserve is 1 MB, where Linux and macOS give 8, so the
+# same deeply nested datum crashed the printer about eight times earlier here
+# than there.  The walks over a datum's car direction are bounded now, and one
+# bound has to mean the same thing on every target, so the reserve is matched to
+# the Un*x default.  Reserve, not commit: the pages are taken as they are used.
 $(EXE): $(OBJECTS)
-    $(CC) $(LDFLAGS) $(OBJECTS) /Fe$(EXE) /link /subsystem:console
+    $(CC) $(LDFLAGS) $(OBJECTS) /Fe$(EXE) /link /subsystem:console /stack:8388608
 
 .c.obj:
     $(CC) $(CFLAGS) /c $<

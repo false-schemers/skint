@@ -438,6 +438,7 @@ extern int *stringrcat(int sc, obj pso[]);
 #define utotitle toupper
 #define utofold  tolower
 #define ufopen fopen
+#define ustat stat /* s.h maps this to _stat or stat64 per platform */
 #define uremove remove
 #define urename rename
 #define ugetenv getenv
@@ -561,7 +562,7 @@ extern const int *symsdata(int sym);
 
 /* extras shared by every kind of code */
 #define are_fixnums(o1, o2) (is_fixnum(o1) && is_fixnum(o2))
-#define is_noncircular(o) (!is_circular(o))
+#define is_noncircular(o) (is_circular(o) == 0) /* [cco] -1 is "cannot tell" */
 #define bytevector_ref(o, i) (*bytevector_refp(o, i))
 #define is_record(o) (is_typed(o) && record_rtd(o) != TUPLE_RTD)
 #ifdef OPT_TOWER
@@ -603,7 +604,10 @@ typedef enum {
 typedef struct { /* extends cxtype_t */
   const char *tname;
   void (*free)(void*);
-  enum { SPT_INPUT = 1, SPT_OUTPUT = 2, SPT_IO = 3, SPT_BINARY = 4 } spt;
+  /* [cco] SPT_TEXT is explicit, not "not SPT_BINARY", which answered a closed binary
+   * port textual; a closed port keeps its flags in its data cell -- notes.md [31] */
+  enum { SPT_INPUT = 1, SPT_OUTPUT = 2, SPT_IO = 3, SPT_BINARY = 4,
+         SPT_TEXT = 8 } spt;
   int  (*getch)(void*);
   int  (*ungetch)(int, void*);
   int  (*putch)(int, void*);
@@ -734,14 +738,16 @@ extern int is_circular(obj x);
 extern int iseqv(obj x, obj y);
 extern obj ismemv(obj x, obj l);
 extern obj isassv(obj x, obj l);
+/* [cco] all three answer -1 unknown / 0 no / 1 yes; see n.c */
 extern int isequal(obj x, obj y);
-extern obj ismember(obj x, obj l);
-extern obj isassoc(obj x, obj l);
+extern int ismember(obj x, obj l, obj *pres);
+extern int isassoc(obj x, obj l, obj *pres);
 
 /* S-expression writers */
-extern void oportputsimple(obj x, obj p, int disp);
-extern void oportputcircular(obj x, obj p, int disp);
-extern void oportputshared(obj x, obj p, int disp);
+/* [cco] answer 1 if a stub was written for a subtree past CX_MAX_DEPTH, else 0 */
+extern int oportputsimple(obj x, obj p, int disp);
+extern int oportputcircular(obj x, obj p, int disp);
+extern int oportputshared(obj x, obj p, int disp);
 
 /* 'generic' writer for flonums; returns 0 or -1 on invalid radix */
 extern int wrdn(double n, int radix, int mode, int prc, int (*pf)(int, void*), void *pd);
