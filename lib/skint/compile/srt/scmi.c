@@ -493,6 +493,14 @@ obj_t gabs_slow(obj_t a)
    is a flonum (no bignums in this runtime) */
 obj_t expt_slow(obj_t a, obj_t b)
 {
+  /* [cco] A negative exponent is exact for a base of 1 or -1 and for no other:
+   * anything else is a fraction this runtime cannot hold.  Declining the whole
+   * case made (expt -1 -2) answer 1.0 where the value is plainly 1. */
+  if (is_fixnum(a) && is_fixnum(b) && fx_val(b) < 0) {
+    int64_t base = fx_val(a);
+    if (base == 1) return mk_fixnum(1);
+    if (base == -1) return mk_fixnum((fx_val(b) & 1) ? -1 : 1);
+  }
   if (is_fixnum(a) && is_fixnum(b) && fx_val(b) >= 0) {
     int64_t base = fx_val(a), e = fx_val(b), z = 1;
     /* every factor in play is range-checked before it can be
