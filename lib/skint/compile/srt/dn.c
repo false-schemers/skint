@@ -44,6 +44,7 @@
 #define dntostr            dn_dntostr
 #define format_double      dn_format_double
 #define fmt_radix_int      dn_fmt_radix_int
+#define strncmp_ci         dn_strncmp_ci
 #endif
 
 /* [cco] The C11 name for this is DBL_DECIMAL_DIG, and n.h guards that name for
@@ -394,6 +395,19 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
     strcat(buf, exp_part);
   }
   return buf;
+}
+
+/* Case folded, n chars at most: the compare the number syntax needs, which
+   is case-insensitive throughout (R7RS 7.1.1).  n.c keeps it beside the
+   number code for the same reason, and neither strcasecmp nor _stricmp is
+   available in all three compilers this file is built with.  Copied from
+   n.c:442 rather than written again. */
+int strncmp_ci(const char *s1, const char *s2, size_t n)
+{
+  int c1, c2, d = 0; const char *e1 = s1+n;
+  do { c1 = *s1++; c2 = *s2++; d = (int)((unsigned)tolower(c1) - (unsigned)tolower(c2)); }
+  while (!d && c1 && c2 && s1 < e1);
+  return d;
 }
 
 /* THE READ DISPATCH, which is n.c's strtodn: a power-of-two radix goes to

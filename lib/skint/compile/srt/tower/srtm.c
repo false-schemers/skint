@@ -271,40 +271,52 @@ obj_t native_obj(cxtype_t *t, void *payload);
    is 35 rather than 36 BY DESIGN: 'z' is kept back for an exponent marker in a
    future inexact notation, hence the interpreter's 10 + 'z' - 'a'.
    The digits themselves come from the tower, which is what wrdn, wrbn and wrfn
-   are to the interpreter: flotostr answers an infinity's name in any radix and
+   are to the interpreter: $dn answers an infinity's name in any radix and
    po2b_dtoa's digits in 2, 4, 8 and 16, and NULL where an inexact has no
    syntax.  A refusal is domain_error, which prints and leaves. */
+/* THE RADIX ARGUMENT of string->number, checked as the interpreter checks it
+   (i.c:3413, ston): absent means ten, and a radix outside 2 to 35 is an error
+   rather than a fall back to ten.  35 is its bound, and by design -- 'z' is
+   kept for an exponent marker in a future inexact notation, which is why the
+   interpreter spells the bound 10 + 'z' - 'a'.
+   number->string does not use this: its two copies check at different points,
+   because their interpreters do. */
+static int radix_arg(obj_t ro)
+{
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  if (radix < 2 || radix > 10 + 'z' - 'a')
+    domain_error("argument is not a valid radix");
+  return radix;
+}
+
 void *number_to_string(obj_t o, obj_t ro)
 {
   char buf[1200];
-  int radix = 10;
-  if (is_fixnum(ro)) radix = (int)fx_val(ro);
-  /* [cco] the type before the radix, which is the order the interpreter checks
-     in (its ckn precedes the radix test) */
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  /* the type before the radix, which is the order ntos checks in */
   if (!is_fixnum(o) && !is_flonum(o) && !is_bignum(o) && !is_fatnum(o))
     arg_error(o, "a number");
+  /* [cco] THE RADIX IS CHECKED FOR AN INEXACT TOO, which is one of the two
+     places the two copies of this entry differ on purpose: the tower's ntos
+     takes a flonum in radix ten down the decimal fast path and checks the
+     radix on every other route (opt/i_tower.c:1038), so an infinity in radix
+     36 is an error here where the towerless copy answers "+inf.0". */
   if (!(is_flonum(o) && radix == 10)
       && (radix < 2 || radix > 10 + 'z' - 'a'))
     domain_error("argument is not a valid radix");
-  /* a kind of this module's own is spelled by the tower's formatter */
+  /* [cco] and the other place: a kind of this module's own is spelled by the
+     tower's formatter, as wrbn and wrfn spell one for the interpreter, and a
+     kind that formatter refuses has no text in this radix -- an inexact
+     complex outside 2, 8, 10 and 16, which is its answer as well */
   if (tower_text(o, buf, (int32_t)sizeof(buf), (int32_t)radix) >= 0)
     return (void *)strpay_from_ascii(buf, strlen(buf));
-  /* [cco] and one that refused has no text in this radix: an inexact complex
-     outside 2, 8, 10 and 16, which is the interpreter's answer as well */
   if (is_bignum(o) || is_fatnum(o))
     domain_error("argument is not a valid radix for inexact number");
   buf[0] = '\0';
   if (is_fixnum(o)) {
     fmt_radix_int(buf, fx_val(o), radix);
-  } else if (is_flonum(o)) {
-    double d = flo_val(o);
-    if (radix == 10) {
-      format_double(buf, d);
-    } else if (flotostr(buf, sizeof(buf), d, radix) == NULL) {
-      domain_error("argument is not a valid radix for inexact number");
-    }
-  } else {
-    arg_error(o, "a number");   /* the type test above leaves nothing here */
+  } else if (dntostr(buf, sizeof(buf), flo_val(o), radix) == NULL) {
+    domain_error("argument is not a valid radix for inexact number");
   }
   return (void *)strpay_from_ascii(buf, strlen(buf));
 }
@@ -395,15 +407,8 @@ obj_t cstring_to_number(char *s, int radix, int32_t *restricted)
 
 obj_t string_to_number(obj_t o, obj_t ro)
 {
-  int radix = 10;
+  int radix = radix_arg(ro);
   obj_t res;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    /* [cco] the interpreter's ston checks the radix rather than falling back to
-       ten, and 35 is its bound for the reason number_to_string gives */
-    if (r < 2 || r > 10 + 'z' - 'a') domain_error("argument is not a valid radix");
-    radix = (int)r;
-  }
   /* this entry answers immediates, so a number the tower kept for the
      reader is no answer here; $s2n is the allocating route and the one
      the compiler emits for string->number.  The body is not wrapped in a
@@ -2012,16 +2017,9 @@ void *s2n_hreserved(void *r, void *hp, obj_t str, obj_t ro)
 {
   fatnum4_t f4;
   fatnum4r_t z;
-  int radix = 10;
+  int radix = radix_arg(ro);
   char *bytes;
   numt_t t;
-  if (is_fixnum(ro)) {
-    int64_t v = fx_val(ro);
-    /* [cco] as string_to_number above: the interpreter checks rather than
-       falling back to ten */
-    if (v < 2 || v > 10 + 'z' - 'a') domain_error("argument is not a valid radix");
-    radix = (int)v;
-  }
   bytes = str_obj_bytes(str);
   t = parse_text(&f4, bytes, (int32_t)radix);
   free(bytes);

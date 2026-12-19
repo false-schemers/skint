@@ -41,6 +41,7 @@
 #define string_to_number   srtm_string_to_number
 /* $dn's, not this module's: a number and its text is one layer down */
 #define strtodn            dn_strtodn
+#define strncmp_ci         dn_strncmp_ci
 #define dnfmtsize          dn_dnfmtsize
 #define dntostr            dn_dntostr
 #define format_double      dn_format_double
@@ -169,6 +170,7 @@ void pay_charge(size_t n);
 void pay_discharge(size_t n);
 /* $dn services (renamed by the block above) */
 double strtodn(const char *str, int radix, char **ep);
+int strncmp_ci(const char *s1, const char *s2, size_t n);
 size_t dnfmtsize(int radix);
 char *dntostr(char *buf, size_t len, double x, int radix);
 void format_double(char *buf, double d);
@@ -186,26 +188,41 @@ void fmt_radix_int(char *buf, int64_t v, int radix);
    A refusal here is domain_error, which prints and leaves.  The interpreter
    raises instead, and a handler can catch it; compiled code has no exception
    machinery, as README.md says of every other error. */
+/* THE RADIX ARGUMENT of string->number, checked as the interpreter checks it
+   (i.c:3413, ston): absent means ten, and a radix outside 2 to 35 is an error
+   rather than a fall back to ten.  35 is its bound, and by design -- 'z' is
+   kept for an exponent marker in a future inexact notation, which is why the
+   interpreter spells the bound 10 + 'z' - 'a'.
+   number->string does not use this: its two copies check at different points,
+   because their interpreters do. */
+static int radix_arg(obj_t ro)
+{
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  if (radix < 2 || radix > 10 + 'z' - 'a')
+    domain_error("argument is not a valid radix");
+  return radix;
+}
+
 void *number_to_string(obj_t o, obj_t ro)
 {
   char buf[1200];
-  int radix = 10;
-  if (is_fixnum(ro)) radix = (int)fx_val(ro);
-  buf[0] = '\0';
-  if (is_flonum(o)) {
-    /* [cco] $dn answers an infinity's name in any radix and refuses one an
-       inexact has no text in, which is the order dntostr has in n.c */
-    if (dntostr(buf, sizeof(buf), flo_val(o), radix) == NULL)
-      domain_error("argument is not a valid radix for inexact number");
-  } else if (!is_fixnum(o)) {
-    /* [cco] the type before the radix, which is the order both interpreters
-       check in; this answered the string "0" for anything that is not a
-       number, where Skint says "argument is not a number" */
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  /* the type before the radix, which is the order ntos checks in */
+  if (!is_fixnum(o) && !is_flonum(o))
     arg_error(o, "a number");
-  } else if (radix < 2 || radix > 10 + 'z' - 'a') {
-    domain_error("argument is not a valid radix");
-  } else {
+  /* [cco] A FLONUM'S RADIX IS NOT RANGE-CHECKED HERE, and this is one of the
+     two places the two copies of this entry differ on purpose: the towerless
+     ntos sends a flonum straight to intos (i.c:3397), which has no check of
+     its own, so an infinity answers its name whatever the radix and a finite
+     one is refused by the formatter rather than by a test.  The tower's ntos
+     checks every route but one, and tower/srtm.c follows it. */
+  buf[0] = '\0';
+  if (is_fixnum(o)) {
+    if (radix < 2 || radix > 10 + 'z' - 'a')
+      domain_error("argument is not a valid radix");
     fmt_radix_int(buf, fx_val(o), radix);
+  } else if (dntostr(buf, sizeof(buf), flo_val(o), radix) == NULL) {
+    domain_error("argument is not a valid radix for inexact number");
   }
   return (void *)strpay_from_ascii(buf, strlen(buf));
 }
@@ -232,20 +249,130 @@ int32_t tower_eqv(obj_t a, obj_t b)
   return 0;
 }
 
-/* Case is not significant in Scheme number syntax (R7RS 7.1.1), so the
-   radix prefixes and the infinities have to be matched either way.  Neither
-   strcasecmp nor _stricmp is available in all three compilers this file is
-   built with, and tolower would pull in <ctype.h> for one comparison, so the
-   fold is done here.  `lower' must be a lower-case literal. [cco] */
-static int num_ci_eq(const char *s, const char *lower)
+/* ------------------------------------------------------------------ */
+/* THE NUMBER PARSER, in the shape n.c gives it.
+ *
+ * The interpreter's towerless parser is three entries, and so is this one:
+ * strtoreal reads the prefixes and decides which of the other two the token
+ * belongs to, strtoint reads an exact and strtoflo an inexact (n.c:2090,
+ * 2107, 2127).  What decides the route is a set of characters that mark
+ * inexact notation IN THIS RADIX -- a dot, an exponent marker, and the
+ * letters the infinities and NaNs start with.  Deciding before parsing is
+ * what makes the awkward cases fall out rather than need testing for: a
+ * leading-dot decimal routes on its dot, "1e2" in radix 16 is the integer
+ * 482 because e is a digit there and not a marker, and "0x10" has no marker
+ * at all, so it is read as an integer and fails on the x.
+ *
+ * Two things here are NOT the interpreter's, and both are deliberate.
+ * n.c's strtoint is strtol, which swallows C's 0x tag at base 16 and makes
+ * (string->number "0x10" 16) the number 16 there; the walk below is this
+ * module's own and answers #f, which is what a tower build answers and what
+ * Scheme has syntax for.  And strtoflo below refuses a token that C would
+ * read and Scheme would not -- inf, nan, infinity -- where n.c's reaches
+ * strtod and accepts them.  Neither laxity is reproduced. [cco]
+ */
+
+/* The characters that mark inexact notation, by radix; NULL for a radix in
+   which no inexact number can be written at all (n.c:2143). */
+static const char *num_inex_markers(int radix)
 {
-  int i = 0;
-  for (; lower[i]; i++) {
-    int c = (unsigned char)s[i];
+  if (radix == 2 || radix == 4 || radix == 8) return ".eEpPiInN";
+  if (radix == 10) return ".eEiInN";
+  if (radix == 16) return ".pPiInN";
+  return NULL;
+}
+
+/* The radix and exactness prefixes: one of each kind, in either order, and a
+   repeat of either is not a number (R7RS 7.1.1).  Answers where the number
+   itself starts -- sign and all, which is what both readers below want --
+   or NULL if the prefixes do not parse. */
+static const char *num_prefixes(const char *p, int *pradix, int *pexness)
+{
+  int gotradix = 0, exness = 0;
+  while (p[0] == '#') {
+    int c = (unsigned char)p[1];
     if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
-    if (c != (unsigned char)lower[i]) return 0;
+    if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
+      if (gotradix) return NULL;
+      gotradix = 1;
+      *pradix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
+      p += 2;
+    } else if (c == 'e' || c == 'i') {
+      if (exness) return NULL;
+      exness = c;
+      p += 2;
+    } else {
+      return NULL;
+    }
   }
-  return s[i] == '\0';
+  *pexness = exness;
+  return p;
+}
+
+/* AN EXACT INTEGER, or 0 for a token that is not one.  This is n.c's
+   strtoint in this module's terms, and the one difference is the one the
+   banner gives: the digits are walked here rather than handed to strtol.
+   A value past the fixnum range is a restriction rather than an answer --
+   this runtime has no bignums -- and *restricted says so, which is how the
+   reader tells a number it cannot hold from text that is not a number. */
+static obj_t strtoint(const char *ps, int radix, int32_t *restricted)
+{
+  const char *p = ps;
+  int neg = 0, any = 0, big = 0;
+  int64_t v = 0;
+  if (*p == '+') p++;
+  else if (*p == '-') { neg = 1; p++; }
+  for (; *p; p++) {
+    int c = (unsigned char)*p, dig;
+    if (c >= '0' && c <= '9') dig = c - '0';
+    else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'Z') dig = c - 'A' + 10;
+    else return (obj_t)0;
+    if (dig >= radix) return (obj_t)0;
+    any = 1;
+    if (!big) {
+      v = v * radix + dig;
+      /* v is the magnitude, the sign is in neg, and the fixnum range is not
+         symmetric: the least fixnum is one past the greatest */
+      if (v > (neg ? 536870912LL : 536870911LL)) big = 1;
+    }
+  }
+  if (!any) return (obj_t)0;
+  if (big) {
+    if (restricted) *restricted = 1;
+    return (obj_t)0;
+  }
+  return mk_fixnum(neg ? -v : v);
+}
+
+/* AN INEXACT, or 0 for a token that is not one: n.c's strtoflo, which is the
+   four named spellings and then $dn's read dispatch.
+   The shape test before that dispatch is this module's own.  C's strtod
+   reads more than Scheme writes -- inf, nan, infinity, and a 0x hexadecimal
+   -- so the token has to look like a Scheme decimal before it is handed
+   over: an optional sign, then a digit, or a dot and a digit. */
+static obj_t strtoflo(const char *ps, int radix)
+{
+  const char *p = ps;
+  const char *end = NULL;
+  double d;
+  int eno;
+  if (strncmp_ci(ps, "+inf.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL);
+  if (strncmp_ci(ps, "-inf.0", 6) == 0 && ps[6] == 0) return mk_flonum(-HUGE_VAL);
+  if (strncmp_ci(ps, "+nan.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (strncmp_ci(ps, "-nan.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (*p == '+' || *p == '-') p++;
+  if (*p == '.') p++;
+  if (*p < '0' || *p > '9') return (obj_t)0;
+  if (num_inex_markers(radix) == NULL) return (obj_t)0;
+  /* errno is saved around the dispatch: text that is not a number is #f
+     here and not an error, so nothing of the parse may leak out */
+  eno = errno;
+  d = strtodn(ps, radix, (char **)&end);
+  if (errno != 0 || end == ps || end == NULL || *end != 0) d = 0.0, end = NULL;
+  errno = eno;
+  if (end == NULL) return (obj_t)0;
+  return mk_flonum(d);
 }
 
 /* [cco] apply an exactness prefix: #i always, #e only for a whole number in range */
@@ -268,125 +395,31 @@ static obj_t apply_exness(obj_t res, int exness)
 /* [cco] *restricted: a number by the syntax whose value cannot be held; result is #f */
 obj_t cstring_to_number(char *s, int radix, int32_t *restricted)
 {
-  const char *p = s;
-  const char *ps;                       /* after the prefix, sign kept */
-  int neg = 0, any = 0, big = 0;
-  int gotradix = 0, exness = 0;          /* the two prefixes, in either order */
-  int64_t v = 0;
-  uint64_t uv = 0;                      /* the digits, exactly, while one fits */
-  int ovf = 0;                          /* ... and whether one still does */
-  double d;
+  const char *ps;                       /* after the prefixes, sign kept */
+  const char *inex;
+  const char *t;
+  int exness = 0;
   obj_t res = (obj_t)0;                 /* #f */
-  /* [cco] 7.1.1: one prefix of each kind, either order; a repeat of either is not a number */
-  while (p[0] == '#') {
-    int c = (unsigned char)p[1];
-    if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
-    if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
-      if (gotradix) break;                    /* two radix prefixes: not a number */
-      gotradix = 1;
-      radix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
-      p += 2;
-    } else if (c == 'e' || c == 'i') {
-      if (exness) break;                      /* two exactness prefixes */
-      exness = c;
-      p += 2;
-    } else break;
+  ps = num_prefixes(s, &radix, &exness);
+  if (ps == NULL || *ps == 0) { free(s); return (obj_t)0; }
+  /* THE ROUTE, which is strtoreal's (n.c:2143): a token with a marker of
+     inexact notation in it is an inexact, one without is an exact, and #i
+     or #e says so outright -- except that #e over an inexact spelling is
+     still read as one and converted afterwards, which is what apply_exness
+     does with it. */
+  inex = NULL;
+  if (num_inex_markers(radix) != NULL) {
+    for (t = ps; *t; t++) if (strchr(num_inex_markers(radix), *t)) { inex = t; break; }
   }
-  /* What strtod and the infinity names below must be shown: the sign is
-     part of the number, the prefix is not, and handing strtod the whole
-     token made every #d-prefixed decimal -- #d1.5, #d.5, #d1e2 -- come
-     back as #f. [cco] */
-  ps = p;
-  if (*p == '+') p++;
-  else if (*p == '-') { neg = 1; p++; }
-  {
-    const char *q = p;
-    for (; *q; q++) {
-      int c = (unsigned char)*q, dig;
-      if (c >= '0' && c <= '9') dig = c - '0';
-      else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-      else if (c >= 'A' && c <= 'Z') dig = c - 'A' + 10;
-      else break;
-      if (dig >= radix) break;
-      any = 1;
-      if (!big) {
-        v = v * radix + dig;
-        /* [cco] v is the magnitude, the sign is in neg, and the fixnum range is not symmetric */
-        if (v > (neg ? 536870912LL : 536870911LL)) big = 1; /* beyond fixnum: double */
-      }
-      /* 2^59 leaves room for one more digit at any radix up to 16 */
-      if (!ovf) {
-        if (uv > ((uint64_t)1 << 59)) ovf = 1;
-        else uv = uv * (uint64_t)radix + (uint64_t)dig;
-      }
-    }
-    if (any && *q == '\0') {
-      if (big) { /* out of fixnum range: a restriction, not a flonum; see README */
-        if (restricted) *restricted = 1;
-        free(s);
-        return (obj_t)0;
-      }
-      res = mk_fixnum(neg ? -v : v);
-      free(s);
-      return apply_exness(res, exness);
-    }
-  }
-  /* A leading-dot decimal -- .5, -.5, +.5, .5e2 -- has no digit before
-     the integer scan breaks, so `any` stayed 0 and the strtod fallback
-     below was skipped and the whole token rejected.  Admit the token
-     when it looks like a Scheme decimal: an optional sign (already
-     consumed), an optional dot, then a digit.  Testing the shape here
-     rather than dropping the guard keeps strtod away from the spellings
-     C accepts and Scheme does not, such as inf, nan and infinity. */
-  {
-    const char *t = p;
-    if (*t == '.') t += 1;
-    if (*t >= '0' && *t <= '9') any = 1;
-  }
-  /* C's strtod also reads the hexadecimal form 0x10, which Scheme does
-     not: (string->number "0x10") is #f.  The integer scan stops at the
-     'x' with a digit already seen, so without this the token would reach
-     strtod and come back as 16.0.
-     [cco] This clears `any`, so it shuts the po2b_atod arm below as well, and
-     that is deliberate: the only token with an x in a power-of-two radix is C's
-     own 0x tag, which Scheme has no spelling for.  A TOWERLESS INTERPRETER
-     ANSWERS 16 HERE, because its exact reader is strtol, which swallows the
-     tag at base 16; a tower one answers #f, and so does this.  The lax answer
-     is the C library's and not Scheme's, so it is not reproduced. */
-  {
-    const char *t = p;
-    for (; *t; t += 1) if (*t == 'x' || *t == 'X') { any = 0; break; }
-  }
-  /* [cco] one dispatch for every radix an inexact can be written in, which
-     is $dn's strtodn: the C library for ten, po2b_atod for the powers of
-     two.  errno is saved around it because a parse is not an error here --
-     the answer for text that is not a number is #f. */
-  if (any && (radix == 2 || radix == 4 || radix == 8
-              || radix == 10 || radix == 16)) {
-    char *end = NULL;
-    int eno = errno;
-    d = strtodn(ps, radix, &end);
-    if (errno == 0 && end != ps && *end == '\0') res = mk_flonum(d);
-    errno = eno;
-  }
-  if (num_ci_eq(ps, "+inf.0")) res = mk_flonum(HUGE_VAL);
-  else if (num_ci_eq(ps, "-inf.0")) res = mk_flonum(-HUGE_VAL);
-  else if (num_ci_eq(ps, "+nan.0") || num_ci_eq(ps, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (exness == 'i') res = strtoflo(ps, radix);
+  else if (inex != NULL) res = strtoflo(ps, radix);
+  else res = strtoint(ps, radix, restricted);
   free(s);
   return apply_exness(res, exness);
 }
-
 obj_t string_to_number(obj_t o, obj_t ro)
 {
-  int radix = 10;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    /* [cco] the interpreter's ston checks the radix rather than falling back to
-       ten, and 35 is its bound for the reason number_to_string gives */
-    if (r < 2 || r > 10 + 'z' - 'a') domain_error("argument is not a valid radix");
-    radix = (int)r;
-  }
-  return cstring_to_number(str_obj_bytes(o), radix, NULL);
+  return cstring_to_number(str_obj_bytes(o), radix_arg(ro), NULL);
 }
 
 /* ------------------------------------------------------------------ */

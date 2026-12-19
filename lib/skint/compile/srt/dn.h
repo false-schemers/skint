@@ -17,9 +17,14 @@
 #pragma module "dn"
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* the buffer a radix-ten double needs, n.h's DN_DEC_BUFSIZE */
 #define DN_DEC_BUFSIZE (16 + 17 + 32)
+
+/* case-folded compare over at most n characters, which number syntax needs
+ * throughout; the same entry n.c:442 keeps beside its own number code */
+extern int strncmp_ci(const char *s1, const char *s2, size_t n);
 
 /* an inexact number from its text in radix 2, 4, 8, 10 or 16; errno is
  * EDOM when nothing was read, and zero when something was */
