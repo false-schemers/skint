@@ -1197,15 +1197,23 @@
 (define (ds-rt-prefix name)
   (if (memq name ds-srtm-macros) "$srtm:" "$scmi:"))
 
-;; The tower build has one module more: $utower is the numerical tower
-;; itself, which only C calls.  Including it is what puts its adapter on
-;; the target compiler's command line, and leaving it out of a program
+;; $dn is a number and its text -- the two radix dispatches over a double
+;; and the covers on them -- and every program carries it, with or without
+;; the tower, because every program writes doubles.  It is the compiled
+;; runtime's n.c, which the interpreter compiles into every build for the
+;; same reason: the tower adds kinds of number, not ways of writing one.
+;;
+;; The tower build has one module more again: $utower is the numerical
+;; tower itself, which only C calls.  Including it is what puts its adapter
+;; on the target compiler's command line, and leaving it out of a program
 ;; without the tower is what keeps the tower out of that program.
 (define (ds-srtm-includes)
   (if (ds-tower?)
-      '((include system $tower $utower)
+      '((include system $dn)
+        (include system $tower $utower)
         (include system $tower $srtm))
-      '((include system $srtm))))
+      '((include system $dn)
+        (include system $srtm))))
 
 ;; The runtime entry points $srtm owns rather than $scmrt.  Written down
 ;; as a list, because the IL spells a call by its name alone and the

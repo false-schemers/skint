@@ -20,6 +20,7 @@
 #if defined(__WCPL__)
 #pragma module "srtm"
 #include "scmrt.h"
+#include "dn.h"
 #endif
 
 /* The tower.  The header is srt/utower.h, a directory up from this
@@ -49,7 +50,11 @@
 #if !defined(__WCPL__)
 #define number_to_string   srtm_number_to_string
 #define string_to_number   srtm_string_to_number
-#define format_double      srtm_format_double
+/* $dn's, not this module's: a number and its text is one layer down */
+#define dnfmtsize          dn_dnfmtsize
+#define dntostr            dn_dntostr
+#define format_double      dn_format_double
+#define fmt_radix_int      dn_fmt_radix_int
 #define cstring_to_number  srtm_cstring_to_number
 #define tower_eqv          srtm_tower_eqv
 #define isqrt_slow_hreserved srtm_isqrt_slow_hreserved
@@ -164,6 +169,10 @@ static obj_t tower_compare(ncmp_t c, obj_t x, obj_t y);
 /* defined at the end of this file and used by number->string above it */
 int32_t tower_text(obj_t o, char *buf, int32_t cap, int32_t radix);
 
+/* the two kinds this module owns, declared here for the same reason */
+static int is_bignum(obj_t o);
+static int is_fatnum(obj_t o);
+
 /* The object representation, copied from scmrt.c rather than written
    again: a fixnum is the 30-bit payload in the low word tagged 3, a
    flonum the bitwise complement of a double, and the conversion has a
@@ -241,6 +250,11 @@ typedef struct cxtype_s {
 char *str_obj_bytes(obj_t o);
 void *strpay_from_ascii(const char *s, size_t n);
 void *arg_error(obj_t bad, const char *what);
+/* $dn services (renamed by the block above) */
+size_t dnfmtsize(int radix);
+char *dntostr(char *buf, size_t len, double x, int radix);
+void format_double(char *buf, double d);
+void fmt_radix_int(char *buf, int64_t v, int radix);
 obj_t string_type(void);
 void pay_charge(size_t n);
 void pay_discharge(size_t n);
@@ -249,111 +263,48 @@ int32_t rt_is_objptr(obj_t o);
 obj_t native_obj(cxtype_t *t, void *payload);
 #endif
 
-/* Skint-style flonum formatting: the shortest decimal that
-   round-trips (found via %.*e at increasing precision), in
-   fixed notation when the decimal exponent is in [-4, 15],
-   scientific (d[.ddd]e<exp>, no '+', no leading zeros)
-   otherwise; integral fixed values get a trailing .0 */
-void format_double(char *buf, double d)
-{
-  char tmp[64], digs[24];
-  int prec, e = 0, nd = 0, neg = 0;
-  char *p;
-  if (d != d) { strcpy(buf, "+nan.0"); return; }
-  if (d == HUGE_VAL) { strcpy(buf, "+inf.0"); return; }
-  if (d == -HUGE_VAL) { strcpy(buf, "-inf.0"); return; }
-  if (d == 0.0) { strcpy(buf, signbit(d) ? "-0.0" : "0.0"); return; }
-  if (d < 0) { neg = 1; d = -d; }
-  for (prec = 1; prec <= 17; prec++) {
-    sprintf(tmp, "%.*e", prec - 1, d);
-    if (strtod(tmp, NULL) == d) break;
-  }
-  /* tmp is like "2.500e+10": collect digits and the exponent */
-  p = tmp;
-  while (*p && *p != 'e') {
-    if (*p >= '0' && *p <= '9') digs[nd++] = *p;
-    p++;
-  }
-  e = atoi(p + 1);
-  digs[nd] = '\0';
-  p = buf;
-  if (neg) *p++ = '-';
-  if (e >= -4 && e <= 15) {
-    if (e >= 0) {
-      int i;
-      for (i = 0; i <= e; i++) *p++ = (i < nd) ? digs[i] : '0';
-      if (nd > e + 1) {
-        *p++ = '.';
-        for (i = e + 1; i < nd; i++) *p++ = digs[i];
-      } else {
-        *p++ = '.'; *p++ = '0';
-      }
-    } else {
-      int i;
-      *p++ = '0'; *p++ = '.';
-      for (i = 0; i < -e - 1; i++) *p++ = '0';
-      for (i = 0; i < nd; i++) *p++ = digs[i];
-    }
-  } else {
-    int i;
-    *p++ = digs[0];
-    if (nd > 1) {
-      *p++ = '.';
-      for (i = 1; i < nd; i++) *p++ = digs[i];
-    }
-    *p++ = 'e';
-    if (e < 0) { *p++ = '-'; e = -e; }
-    else *p++ = '+';   /* the experiment marker: see the banner */
-    sprintf(p, "%d", e);
-    return;
-  }
-  *p = '\0';
-}
-
-static void fmt_radix_int(char *buf, int64_t v, int radix)
-{
-  char tmp[40];
-  uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-  int n = 0, i = 0;
-  if (uv == 0) tmp[n++] = '0';
-  while (uv != 0) {
-    uint32_t d = (uint32_t)(uv % (uint64_t)radix);
-    tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
-    uv /= (uint64_t)radix;
-  }
-  if (v < 0) buf[i++] = '-';
-  while (n > 0) buf[i++] = tmp[--n];
-  buf[i] = '\0';
-}
-
+/* [cco] WHAT THE TOWER INTERPRETER ANSWERS, case for case (opt/i_tower.c:1035).
+   Its ntos takes a flonum in radix 10 down the decimal fast path and checks the
+   radix on every other route, which is why an infinity in radix 36 is an error
+   here where the towerless build answers "+inf.0" -- the two interpreters
+   really do differ, and each half of this runtime follows its own.  The bound
+   is 35 rather than 36 BY DESIGN: 'z' is kept back for an exponent marker in a
+   future inexact notation, hence the interpreter's 10 + 'z' - 'a'.
+   The digits themselves come from the tower, which is what wrdn, wrbn and wrfn
+   are to the interpreter: flotostr answers an infinity's name in any radix and
+   po2b_dtoa's digits in 2, 4, 8 and 16, and NULL where an inexact has no
+   syntax.  A refusal is domain_error, which prints and leaves. */
 void *number_to_string(obj_t o, obj_t ro)
 {
   char buf[1200];
   int radix = 10;
+  if (is_fixnum(ro)) radix = (int)fx_val(ro);
+  /* [cco] the type before the radix, which is the order the interpreter checks
+     in (its ckn precedes the radix test) */
+  if (!is_fixnum(o) && !is_flonum(o) && !is_bignum(o) && !is_fatnum(o))
+    arg_error(o, "a number");
+  if (!(is_flonum(o) && radix == 10)
+      && (radix < 2 || radix > 10 + 'z' - 'a'))
+    domain_error("argument is not a valid radix");
   /* a kind of this module's own is spelled by the tower's formatter */
-  {
-    int32_t r10 = is_fixnum(ro) ? (int32_t)fx_val(ro) : 10;
-    if (tower_text(o, buf, (int32_t)sizeof(buf), r10) >= 0)
-      return (void *)strpay_from_ascii(buf, strlen(buf));
-  }
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
-  }
+  if (tower_text(o, buf, (int32_t)sizeof(buf), (int32_t)radix) >= 0)
+    return (void *)strpay_from_ascii(buf, strlen(buf));
+  /* [cco] and one that refused has no text in this radix: an inexact complex
+     outside 2, 8, 10 and 16, which is the interpreter's answer as well */
+  if (is_bignum(o) || is_fatnum(o))
+    domain_error("argument is not a valid radix for inexact number");
   buf[0] = '\0';
   if (is_fixnum(o)) {
     fmt_radix_int(buf, fx_val(o), radix);
   } else if (is_flonum(o)) {
     double d = flo_val(o);
-    if (radix != 10 && d == d && d != HUGE_VAL && d != -HUGE_VAL
-        && d == trunc(d) && fabs(d) <= 9007199254740992.0) {
-      fmt_radix_int(buf, (int64_t)d, radix);
-      strcat(buf, ".0");
-    } else {
+    if (radix == 10) {
       format_double(buf, d);
+    } else if (flotostr(buf, sizeof(buf), d, radix) == NULL) {
+      domain_error("argument is not a valid radix for inexact number");
     }
   } else {
-    strcpy(buf, "0");
+    arg_error(o, "a number");   /* the type test above leaves nothing here */
   }
   return (void *)strpay_from_ascii(buf, strlen(buf));
 }
@@ -448,7 +399,10 @@ obj_t string_to_number(obj_t o, obj_t ro)
   obj_t res;
   if (is_fixnum(ro)) {
     int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
+    /* [cco] the interpreter's ston checks the radix rather than falling back to
+       ten, and 35 is its bound for the reason number_to_string gives */
+    if (r < 2 || r > 10 + 'z' - 'a') domain_error("argument is not a valid radix");
+    radix = (int)r;
   }
   /* this entry answers immediates, so a number the tower kept for the
      reader is no answer here; $s2n is the allocating route and the one
@@ -2063,7 +2017,10 @@ void *s2n_hreserved(void *r, void *hp, obj_t str, obj_t ro)
   numt_t t;
   if (is_fixnum(ro)) {
     int64_t v = fx_val(ro);
-    if (v >= 2 && v <= 36) radix = (int)v;
+    /* [cco] as string_to_number above: the interpreter checks rather than
+       falling back to ten */
+    if (v < 2 || v > 10 + 'z' - 'a') domain_error("argument is not a valid radix");
+    radix = (int)v;
   }
   bytes = str_obj_bytes(str);
   t = parse_text(&f4, bytes, (int32_t)radix);

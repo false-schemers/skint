@@ -21,6 +21,7 @@
 #if defined(__WCPL__)
 #pragma module "srtm"
 #include "scmrt.h"
+#include "dn.h"
 #endif
 
 /* The standard headers are included for both dialects, as the other
@@ -32,19 +33,24 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
-#include <float.h>                /* DBL_MANT_DIG, for po2b_dtoa */
-#include <errno.h>                /* ERANGE, for po2b_atod */
-#include <ctype.h>                /* tolower, for po2b_atod */
+#include <float.h>                /* DBL_MAX, in number->string */
+#include <errno.h>                /* what $dn's reader reports through */
 
 #if !defined(__WCPL__)
 #define number_to_string   srtm_number_to_string
 #define string_to_number   srtm_string_to_number
-#define format_double      srtm_format_double
+/* $dn's, not this module's: a number and its text is one layer down */
+#define strtodn            dn_strtodn
+#define dnfmtsize          dn_dnfmtsize
+#define dntostr            dn_dntostr
+#define format_double      dn_format_double
+#define fmt_radix_int      dn_fmt_radix_int
 #define cstring_to_number  srtm_cstring_to_number
 #define tower_eqv              srtm_tower_eqv
 #define tower_text         srtm_tower_text
 #define literal_number     srtm_literal_number
 #define literal_number_try srtm_literal_number_try
+#define domain_error       scmrt_domain_error
 #define pay_charge         scmrt_pay_charge
 #define pay_discharge      scmrt_pay_discharge
 #define add_slow               srtm_add_slow
@@ -157,456 +163,49 @@ static int64_t fx_val(obj_t o)
 char *str_obj_bytes(obj_t o);
 void *strpay_from_ascii(const char *s, size_t n);
 void *arg_error(obj_t bad, const char *what);
+void *domain_error(const char *msg);
 obj_t string_type(void);
 void pay_charge(size_t n);
 void pay_discharge(size_t n);
+/* $dn services (renamed by the block above) */
+double strtodn(const char *str, int radix, char **ep);
+size_t dnfmtsize(int radix);
+char *dntostr(char *buf, size_t len, double x, int radix);
+void format_double(char *buf, double d);
+void fmt_radix_int(char *buf, int64_t v, int radix);
 #endif
 
-/* convert char to integer for any radix up to 16 */
-static int char_to_val(int c, int radix)
-{
-  int d = -1;
-  if (c >= '0' && c <= '9') d = c - '0';
-  else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
-  else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
-  return (d >= 0 && d < radix) ? d : -1;
-}
-
-/* [cco] the reader half, ported from n.c beside po2b_dtoa: the round trip needs both */
-/* convert bin/qua/oct/hex floating-point notation to double
- * bbits: bits per mantissa digit (1=bin, 2=qua, 3=oct, 4=hex)
- * 'e' (ebase = eradix = 1<<bbits) or 'p' (ebase = 2, eradix = 10) */
-static double po2b_atod(const char *s, char **endp, int bbits) 
-{
-  const char *p = s; uint64_t sig = 0; double d;
-  int neg, dotpos = -1, ndigits = 0, hxcount = 0, echar; 
-  int first_digit_idx = -1, first_digit_val = 0, sticky = 0;
-  long pexp = 0; int base = 1 << bbits;
-
-  while (isspace((unsigned char)*p)) ++p;
-  neg = (*p == '-');
-  if (*p == '-' || *p == '+') ++p;
-
-  /* parse mantissa */
-  for (;; ++p) {
-    int c = (unsigned char)*p;
-    int d = (c == '.' && dotpos < 0) ? -2 : char_to_val(c, base);
-    if (d == -1) break; /* not a valid digit */
-    if (d == -2) { dotpos = ndigits; continue; }
-    if (d != 0 || first_digit_idx >= 0) {
-      if (first_digit_idx < 0) {
-        first_digit_idx = ndigits;
-        first_digit_val = d;
-      }
-      /* keep as many digits as fits in 60 bits to prevent uint64_t overflow */
-      if ((hxcount + 1) * bbits <= 60) {
-        sig = (sig << bbits) | (unsigned)d;
-        hxcount++;
-      } else if (d > 0) {
-        sticky = 1;
-      }
-    }
-    ++ndigits;
-  }
-
-  if (ndigits == 0) {
-    if (endp) *endp = (char *)s;
-    errno = EDOM; return 0.0;
-  }
-  if (dotpos < 0) dotpos = ndigits;
-
-  /* parse exponent */
-  echar = tolower((unsigned char)*p);
-  if (echar == 'e' || echar == 'p') {
-    const char *r = p + 1;
-    int pneg = (*r == '-');
-    int eradix = (echar == 'p') ? 10 : base;
-    if (*r == '-' || *r == '+') r++;
-    if (char_to_val(*r, eradix) >= 0) {
-      pexp = 0;
-      while (1) {
-        int d = char_to_val(*r, eradix);
-        if (d < 0) break;
-        if (pexp < 1000000) pexp = pexp * eradix + d;
-        ++r;
-      }
-      if (pneg) pexp = -pexp;
-      p = r;
-    }
-  }
-  if (endp) *endp = (char *)p;
-
-  if (first_digit_idx < 0) { 
-    return neg ? -0.0 : 0.0;
-  } else {
-    int msb_offset = 0;
-    int temp_v = first_digit_val;
-    int target_bits, shift, round_bit;
-    long ldx, exp_msb, binary_pexp;
-
-    /* MSB offset within the first digit (e.g., octal '7' is 2, binary '1' is 0) */
-    while (temp_v >>= 1) ++msb_offset;
-    /* calculate binary weight */
-    binary_pexp = (echar == 'p') ? pexp : pexp * (long)bbits;
-    ldx = binary_pexp + (long)(dotpos - 1 - first_digit_idx) * (long)bbits;
-    ldx -= (long)(hxcount - 1) * (long)bbits;
-    /* binary weight of the MSB */
-    exp_msb = ldx + (long)(hxcount - 1) * (long)bbits + msb_offset;
-
-    /* determine precision (IEEE 754 double) */
-    if (exp_msb >= (long)DBL_MIN_EXP - 1) {
-      target_bits = DBL_MANT_DIG;
-    } else {
-      target_bits = (int)(exp_msb - (long)(DBL_MIN_EXP - DBL_MANT_DIG - 1));
-      if (target_bits < 0) target_bits = 0;
-    }
-
-    /* rounding logic (RNE) */
-    /* total bits currently in sig: (digits - 1)*bbits + (msb_offset + 1) */
-    /* [cco] (int)bbits: WCPL will not assign an unsigned expression to an int */
-    shift = ((hxcount - 1) * (int)bbits + msb_offset + 1) - target_bits;
-    if (shift > 0) {
-      if (shift >= 64) {
-        sticky |= (sig != 0);
-        sig = 0; round_bit = 0;
-      } else {
-        sticky |= ((sig & ((UINT64_C(1) << (shift - 1)) - 1)) != 0);
-        round_bit = (int)((sig >> (shift - 1)) & 1);
-        sig >>= shift;
-      }
-      if (round_bit && (sticky || (sig & 1))) {
-        sig++;
-        if (target_bits > 0 && (sig >= (UINT64_C(1) << target_bits))) {
-          sig >>= 1; ldx++;
-        }
-      }
-      ldx += shift;
-    } else if (shift < 0) {
-      sig <<= -shift;
-      ldx += shift;
-    }
-
-    /* result */
-    d = ldexp((double)sig, (int)ldx);
-    if (d <= -HUGE_VAL || d >= HUGE_VAL) errno = ERANGE;
-    else if (d == 0.0) errno = ERANGE; /* subnormal underflow */
-    return neg ? -d : d;
-  }
-  /* unreachable: both arms of the if above return.  As in port_flags and eq_seen,
-   * WCPL wants the last statement of a non-void function to BE a return and does
-   * not look inside the if. [cco] */
-  return 0.0;
-}
-
-/* [cco] ported verbatim from n.c so a power-of-two radix answers what Skint answers */
-/* binary (bbits=1) is the worst case for digit count: DBL_MANT_DIG = 53 */
-#define GN_DIG_MAX (1 + (DBL_MANT_DIG - 1) + 4)
-#define GN_BUFSIZE (DBL_MANT_DIG + GN_DIG_MAX + 32)
-
-static int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
-
-/* render the exponent in a specific radix (2 to 16) */
-static char *render_exp(long val, int radix, char *out)
-{
-  char tmp[64];
-  int i = 0, j = 0, neg = 0;
-  if (val < 0) { neg = 1; val = -val; }
-  do { tmp[i++] = gn_digit((int)(val % (long)radix)); val /= (long)radix; } while (val > 0);
-  if (neg) out[j++] = '-';
-  while (i > 0) out[j++] = tmp[--i];
-  out[j] = '\0';
-  return out;
-}
-
-static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar, int mode, int prc) 
-{
-  double f, adj;
-  int neg, e, rem, i, pos, ndig;
-  int base = 1 << bbits;
-  int dig[GN_DIG_MAX], last_nz;
-  int len_std, len_shift, shift, fixed;
-  long bin_exp_at_dot;
-  char exp_part[64], val_part[64];
-
-
-  if (x != x || x >= HUGE_VAL || x <= -HUGE_VAL) return NULL;
-  if (x < 0.0 || (x == 0.0 && 1.0/x < 0.0)) { neg = 1; x = -x; } 
-  else neg = 0;
-  if (x == 0.0) { strcpy(buf, neg ? "-0.0" : "0.0"); return buf; }
-
-  f = frexp(x, &e);
-
-  /* normalize leading digit */
-  if (mode == 'a' && bbits == 4) {
-    /* special %a-like hex printing */
-    if (e < DBL_MIN_EXP) { /* denormal case: l.d. is 0 */
-      rem = e - (DBL_MIN_EXP-1); 
-    } else { /* normal case: leading digit is 1 */
-      rem = 1; 
-    }
-  } else {
-    /* normalize leading digit to be in [1, 2^bbits) */
-    rem = e % (int)bbits;
-    if (rem <= 0) rem += bbits;
-  }
-
-  adj = ldexp(f, rem);
-  bin_exp_at_dot = (long)e - rem;
-  
-  if (mode == 'f') { /* switch to g if out of safe f range */
-    long emin = -DBL_MANT_DIG, emax = DBL_MANT_DIG;
-    if (bin_exp_at_dot < emin || bin_exp_at_dot > emax) mode = 'g';
-  }
-  
-  /* exp at dot in terms of bbit digits */
-  shift = (int)(bin_exp_at_dot / (long)bbits);
-
-  /* NB: leading dig holds 'rem' bits, calc total count */
-  ndig = 1 + (DBL_MANT_DIG - rem + bbits - 1) / bbits;
-
-  /* extract digits */
-  for (i = 0; i < GN_DIG_MAX; ++i) dig[i] = 0;
-  for (i = 0; i < ndig; ++i) {
-    int d = (int)adj;
-    dig[i] = d;
-    adj = ldexp(adj - (double)d, bbits);
-  }
-
-  /* optional nearest, ties-to-even rounding */
-  if (prc >= 0) {
-    int rnd_idx;
-    if (mode == 'f') rnd_idx = shift + prc + 1;
-    else if (mode == 'e' || mode == 'a') rnd_idx = prc + 1;
-    else /* 'g' */ rnd_idx = prc > 0 ? prc : 1;
-    /* normal rounding region: rnd_idx inside digit array */
-    if (rnd_idx > 0 && rnd_idx < ndig) {
-      int round_digit = dig[rnd_idx];
-      int half = base >> 1;
-      int is_half = (round_digit == half);
-      int round_up = 0;
-      /* check if the tail is exactly half */
-      if (is_half) {
-        for (i = rnd_idx+1; i < ndig; ++i) {
-          if (dig[i] != 0) { is_half = 0; break; }
-        }
-      }
-      /* decide rounding direction */
-      if (round_digit > half) {
-        round_up = 1; /* strictly greater than half */
-      } else if (is_half) {
-        /* ties-to-even: check previous digit */
-        if ((dig[rnd_idx-1] & 1) != 0)
-          round_up = 1; /* previous digit is odd */
-      }
-      if (round_up) { /* propagate carry */
-        for (i = rnd_idx-1; i >= 0; --i) {
-          dig[i]++;
-          if (dig[i] < (int)base) break;
-          dig[i] = 0;
-        }
-        if (i < 0) { /* overflow past leading digit */
-          dig[0] = 1;
-          bin_exp_at_dot += bbits;
-          ++shift;
-        }
-      }
-      ndig = rnd_idx;
-    } else if (rnd_idx <= 0) { /* tiny magnitude case */
-      int half = base >> 1;
-      int round_up = 0;
-      if (rnd_idx == 0) {
-        if (dig[0] > half) {
-          round_up = 1;
-        } else if (dig[0] == half) {
-          for (i = 1; i < ndig; ++i) {
-            if (dig[i] != 0) { round_up = 1; break; }
-          }
-        }
-      }
-      if (round_up) { 
-        /* round up to smallest printable unit */
-        dig[0] = 1;
-        bin_exp_at_dot = (long)(-prc) * bbits;
-        shift = -prc;
-        ndig = 1;
-      } else {
-        /* round down to zero */
-        strcpy(buf, neg ? "-0.0" : "0.0");
-        return buf;
-      }
-    }
-  }
-
-  /* trim trailing zeroes */
-  last_nz = ndig - 1;
-  while (last_nz > 0 && dig[last_nz] == 0) --last_nz;
-
-  /* prepare exponent string */
-  exp_part[0] = echar;
-  if (echar == 'p') {
-    /* 'p' format always uses decimal binary exponent */
-    sprintf(&exp_part[1], "%ld", bin_exp_at_dot); /* drop + for consistency */
-  } else {
-    /* 'e' format uses base-radix exponent */
-    long base_exp = bin_exp_at_dot / (long)bbits;
-    render_exp(base_exp, base, val_part); /* does not print '+' */
-    strcpy(&exp_part[1], val_part);
-  }
-
-  /* standard form length: "D.FFFF" + exp_part */
-  if (last_nz == 0) len_std = 1 + (int)strlen(exp_part);
-  else len_std = 1 + 1 + last_nz + (int)strlen(exp_part);
-  /* we 'pessimize' len_std to widen the 'fixed' range */
-  len_std += (bin_exp_at_dot >= 0) ? 3 : 2; /* as if '+' is there */
-
-  /* shifted form length */
-  if (shift >= 0) {
-    int digits_before_dot = shift + 1;
-    int digits_after_dot = (last_nz > shift) ? (last_nz - shift) : 1;
-    len_shift = digits_before_dot + 1 + digits_after_dot;
-  } else {
-    int abs_shift = -shift;
-    len_shift = 2 + (abs_shift - 1) + (last_nz + 1);
-  }
-
-  pos = 0;
-  if (neg) buf[pos++] = '-';
-
-  if (mode == 'f') fixed = 1;
-  else if (mode == 'e' || mode == 'a') fixed = 0;
-  else fixed = (len_shift <= len_std);
-
-  if (fixed) {
-    if (shift >= 0) {
-      for (i = 0; i <= shift || i <= last_nz; i++) {
-        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0);
-        if (i == shift) buf[pos++] = '.';
-      }
-      if (buf[pos-1] == '.') buf[pos++] = '0';
-    } else {
-      int abs_shift = -shift;
-      buf[pos++] = '0'; buf[pos++] = '.';
-      for (i = 0; i < abs_shift - 1; i++) buf[pos++] = '0';
-      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
-    }
-    buf[pos] = '\0';
-  } else {
-    buf[pos++] = gn_digit(dig[0]);
-    if (last_nz > 0) {
-      buf[pos++] = '.';
-      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
-    }
-    buf[pos] = '\0';
-    strcat(buf, exp_part);
-  }
-  return buf;
-}
-
-/* Skint-style flonum formatting: the shortest decimal that
-   round-trips (found via %.*e at increasing precision), in
-   fixed notation when the decimal exponent is in [-4, 15],
-   scientific (d[.ddd]e<exp>, no '+', no leading zeros)
-   otherwise; integral fixed values get a trailing .0 */
-void format_double(char *buf, double d)
-{
-  char tmp[64], digs[24];
-  int prec, e = 0, nd = 0, neg = 0;
-  char *p;
-  if (d != d) { strcpy(buf, "+nan.0"); return; }
-  if (d == HUGE_VAL) { strcpy(buf, "+inf.0"); return; }
-  if (d == -HUGE_VAL) { strcpy(buf, "-inf.0"); return; }
-  if (d == 0.0) { strcpy(buf, signbit(d) ? "-0.0" : "0.0"); return; }
-  if (d < 0) { neg = 1; d = -d; }
-  for (prec = 1; prec <= 17; prec++) {
-    sprintf(tmp, "%.*e", prec - 1, d);
-    if (strtod(tmp, NULL) == d) break;
-  }
-  /* tmp is like "2.500e+10": collect digits and the exponent */
-  p = tmp;
-  while (*p && *p != 'e') {
-    if (*p >= '0' && *p <= '9') digs[nd++] = *p;
-    p++;
-  }
-  e = atoi(p + 1);
-  digs[nd] = '\0';
-  p = buf;
-  if (neg) *p++ = '-';
-  if (e >= -4 && e <= 15) {
-    if (e >= 0) {
-      int i;
-      for (i = 0; i <= e; i++) *p++ = (i < nd) ? digs[i] : '0';
-      if (nd > e + 1) {
-        *p++ = '.';
-        for (i = e + 1; i < nd; i++) *p++ = digs[i];
-      } else {
-        *p++ = '.'; *p++ = '0';
-      }
-    } else {
-      int i;
-      *p++ = '0'; *p++ = '.';
-      for (i = 0; i < -e - 1; i++) *p++ = '0';
-      for (i = 0; i < nd; i++) *p++ = digs[i];
-    }
-  } else {
-    int i;
-    *p++ = digs[0];
-    if (nd > 1) {
-      *p++ = '.';
-      for (i = 1; i < nd; i++) *p++ = digs[i];
-    }
-    *p++ = 'e';
-    if (e < 0) { *p++ = '-'; e = -e; }
-    sprintf(p, "%d", e);
-    return;
-  }
-  *p = '\0';
-}
-
-static void fmt_radix_int(char *buf, int64_t v, int radix)
-{
-  char tmp[40];
-  uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
-  int n = 0, i = 0;
-  if (uv == 0) tmp[n++] = '0';
-  while (uv != 0) {
-    uint32_t d = (uint32_t)(uv % (uint64_t)radix);
-    tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
-    uv /= (uint64_t)radix;
-  }
-  if (v < 0) buf[i++] = '-';
-  while (n > 0) buf[i++] = tmp[--n];
-  buf[i] = '\0';
-}
-
+/* [cco] WHAT THE TOWERLESS INTERPRETER ANSWERS, case for case (i.c:3394).  Its
+   ntos sends a fixnum to itos, which checks the radix, and a flonum straight to
+   intos, which does not -- so an infinity answers its name whatever the radix,
+   and a finite flonum is whatever dntostr makes of it: the decimal text in
+   radix 10, po2b_dtoa's digits in 2, 4, 8 and 16, and a refusal anywhere else.
+   The bound on an exact radix is 35 rather than 36 BY DESIGN: 'z' is kept back
+   for an exponent marker in a future inexact notation, which is why the
+   interpreter spells it 10 + 'z' - 'a'.
+   A refusal here is domain_error, which prints and leaves.  The interpreter
+   raises instead, and a handler can catch it; compiled code has no exception
+   machinery, as README.md says of every other error. */
 void *number_to_string(obj_t o, obj_t ro)
 {
   char buf[1200];
   int radix = 10;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
-  }
+  if (is_fixnum(ro)) radix = (int)fx_val(ro);
   buf[0] = '\0';
-  if (is_fixnum(o)) {
-    fmt_radix_int(buf, fx_val(o), radix);
-  } else if (is_flonum(o)) {
-    double d = flo_val(o);
-    /* [cco] every power-of-two radix goes through po2b_dtoa, integral or not */
-    int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
-    if ((radix == 2 || radix == 4 || radix == 8 || radix == 16)
-        && d == d && d < HUGE_VAL && d > -HUGE_VAL) {
-      po2b_dtoa(d, buf, sizeof(buf), bbits, (radix == 16) ? 'p' : 'e', 'g', -1);
-    } else if (radix != 10 && d == d && d != HUGE_VAL && d != -HUGE_VAL
-               && d == trunc(d) && fabs(d) <= 9007199254740992.0) {
-      /* [cco] a radix that is neither ten nor a power of two: an inexact is an
-         error there, and an integral value still has digits worth printing */
-      fmt_radix_int(buf, (int64_t)d, radix);
-      strcat(buf, ".0");
-    } else {
-      format_double(buf, d);
-    }
+  if (is_flonum(o)) {
+    /* [cco] $dn answers an infinity's name in any radix and refuses one an
+       inexact has no text in, which is the order dntostr has in n.c */
+    if (dntostr(buf, sizeof(buf), flo_val(o), radix) == NULL)
+      domain_error("argument is not a valid radix for inexact number");
+  } else if (!is_fixnum(o)) {
+    /* [cco] the type before the radix, which is the order both interpreters
+       check in; this answered the string "0" for anything that is not a
+       number, where Skint says "argument is not a number" */
+    arg_error(o, "a number");
+  } else if (radix < 2 || radix > 10 + 'z' - 'a') {
+    domain_error("argument is not a valid radix");
   } else {
-    strcpy(buf, "0");
+    fmt_radix_int(buf, fx_val(o), radix);
   }
   return (void *)strpay_from_ascii(buf, strlen(buf));
 }
@@ -747,22 +346,28 @@ obj_t cstring_to_number(char *s, int radix, int32_t *restricted)
   /* C's strtod also reads the hexadecimal form 0x10, which Scheme does
      not: (string->number "0x10") is #f.  The integer scan stops at the
      'x' with a digit already seen, so without this the token would reach
-     strtod and come back as 16.0. */
+     strtod and come back as 16.0.
+     [cco] This clears `any`, so it shuts the po2b_atod arm below as well, and
+     that is deliberate: the only token with an x in a power-of-two radix is C's
+     own 0x tag, which Scheme has no spelling for.  A TOWERLESS INTERPRETER
+     ANSWERS 16 HERE, because its exact reader is strtol, which swallows the
+     tag at base 16; a tower one answers #f, and so does this.  The lax answer
+     is the C library's and not Scheme's, so it is not reproduced. */
   {
     const char *t = p;
     for (; *t; t += 1) if (*t == 'x' || *t == 'X') { any = 0; break; }
   }
-  if (radix == 10 && any) {
+  /* [cco] one dispatch for every radix an inexact can be written in, which
+     is $dn's strtodn: the C library for ten, po2b_atod for the powers of
+     two.  errno is saved around it because a parse is not an error here --
+     the answer for text that is not a number is #f. */
+  if (any && (radix == 2 || radix == 4 || radix == 8
+              || radix == 10 || radix == 16)) {
     char *end = NULL;
-    d = strtod(ps, &end);
-    if (end && end != ps && *end == '\0') res = mk_flonum(d);
-  }
-  /* [cco] the power-of-two radices read back through po2b_atod */
-  if ((radix == 2 || radix == 4 || radix == 8 || radix == 16) && any) {
-    char *end = NULL;
-    int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
-    d = po2b_atod(ps, &end, bbits);
-    if (end && end != ps && *end == '\0') res = mk_flonum(d);
+    int eno = errno;
+    d = strtodn(ps, radix, &end);
+    if (errno == 0 && end != ps && *end == '\0') res = mk_flonum(d);
+    errno = eno;
   }
   if (num_ci_eq(ps, "+inf.0")) res = mk_flonum(HUGE_VAL);
   else if (num_ci_eq(ps, "-inf.0")) res = mk_flonum(-HUGE_VAL);
@@ -776,7 +381,10 @@ obj_t string_to_number(obj_t o, obj_t ro)
   int radix = 10;
   if (is_fixnum(ro)) {
     int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
+    /* [cco] the interpreter's ston checks the radix rather than falling back to
+       ten, and 35 is its bound for the reason number_to_string gives */
+    if (r < 2 || r > 10 + 'z' - 'a') domain_error("argument is not a valid radix");
+    radix = (int)r;
   }
   return cstring_to_number(str_obj_bytes(o), radix, NULL);
 }

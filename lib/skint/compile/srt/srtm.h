@@ -1,9 +1,10 @@
 /* srtm.h -- the $srtm module's services as seen from the other C
  * modules of the runtime.
  *
- * Two of $srtm's entry points are called from C rather than from MARV
- * code: $scmrt's writer needs a double formatted, and its reader's
- * token scanner needs a number parsed out of bytes it already holds.
+ * One of $srtm's entry points is called from C rather than from MARV
+ * code: $scmrt's reader's token scanner needs a number parsed out of
+ * bytes it already holds.  Formatting a double is $dn's, a layer down,
+ * and srt/dn.h declares it.
  * The other two, number->string and string->number, are declared to
  * MARV in srt/srtm.mvh and appear here for the modules that call them
  * from C.
@@ -23,8 +24,6 @@
 
 extern void *number_to_string(uint64_t o, uint64_t radix);
 extern uint64_t string_to_number(uint64_t o, uint64_t radix);
-/* writes at most 1200 bytes, the longest written double plus a sign */
-extern void format_double(char *buf, double d);
 /* The written form of a number this module owns a kind for: the length
  * written, or -1 when the object is not one of its kinds.  The fixed
  * runtime's writer and reader cannot know what a tower number looks

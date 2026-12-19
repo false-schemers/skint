@@ -1,0 +1,19 @@
+;;; dn.mvh -- a number and its text, as a module of every build.
+;;;
+;;; This interface declares nothing: $dn is C, and only C calls it --
+;;; both implementations of $srtm and $scmrt's writer reach it through
+;;; srt/dn.h.  The module exists because MARV finds an adapter beside
+;;; the interface it belongs to, so including it is what puts
+;;; srt/dn.c on the target compiler's command line.  $utower is
+;;; arranged the same way; the difference is that this one is
+;;; included by every program, with or without the tower, because
+;;; every program writes doubles.
+;;;
+;;; What it holds is what n.c holds for the interpreter: po2b_atod and
+;;; po2b_dtoa, the read and write dispatches over them (strtodn,
+;;; dnfmtsize, dntostr), and the covers the callers wanted.  Keeping
+;;; it in one place is the arrangement opt/n_tower.c already relies
+;;; on, having no flonum text of its own.
+
+(interface $dn
+)

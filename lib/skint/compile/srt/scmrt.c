@@ -56,6 +56,7 @@
 #if defined(__WCPL__)
 #pragma module "scmrt"
 #include "srtm.h"
+#include "dn.h"
 #endif
 
 /* this is for MS headers; shouldn't affect others, as skint's s.h does it */
@@ -139,7 +140,7 @@
 /* $srtm, the swappable math module: the compiler picks which
  * implementation is linked, so these four names are declared, never
  * defined, here. */
-#define format_double      srtm_format_double
+#define format_double      dn_format_double
 #define cstring_to_number  srtm_cstring_to_number
 #define tower_eqv          srtm_tower_eqv
 #define tower_text         srtm_tower_text
@@ -206,7 +207,7 @@
 typedef uint64_t obj_t;
 
 #if !defined(__WCPL__)
-/* $srtm services (renamed by the block above) */
+/* $dn's service, and $srtm's below it (both renamed by the block above) */
 void format_double(char *buf, double d);
 obj_t cstring_to_number(char *s, int32_t radix, int32_t *restricted);
 int32_t tower_eqv(obj_t a, obj_t b);
