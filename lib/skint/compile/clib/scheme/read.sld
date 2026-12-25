@@ -308,14 +308,13 @@
                       (r-error p "two radix prefixes" t))
                     (when (memv c2 '(#\e #\E #\i #\I))
                       (r-error p "two exactness prefixes" t)))))
-            (let* ([radix (case ec
-                            [(#\b #\B) 2] [(#\o #\O) 8]
-                            [(#\d #\D) 10] [(#\x #\X) 16] [else #f])]
-                   [n (string->number t radix)])
-              (cond [(not n) (r-error p "invalid number syntax" t)]
-                    [(memv ec '(#\e #\E)) (if (flonum? n) (exact n) n)]
-                    [(memv ec '(#\i #\I)) (if (fixnum? n) (inexact n) n)]
-                    [else n]))))
+            ;; The prefix goes back on the token and string->number reads both kinds,
+            ;; so read and string->number answer one syntax.  Applying the exactness
+            ;; here instead made them disagree: #e1.5 was #f from string->number and
+            ;; 1.5 from read, since (exact 1.5) is not an error in a compiled program.
+            (let* ([s (string-append (list->string (list #\# ec)) t)]
+                   [n (string->number s)])
+              (if n n (r-error p "invalid number syntax" s)))))
 
         (define (sub-read-datum-label)
           (when simple? (r-error p "#N=/#N# notation is not allowed in this mode"))

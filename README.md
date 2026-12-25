@@ -107,6 +107,11 @@ with R7RS Small, but has the following known limitations and deviations from the
 
   *  fixnums are 30 bit long, flonums are doubles
   *  no support for bignums/rational/complex numbers (unless compiled with the `OPT_TOWER` / `--use-tower` option)
+  *  an exact constant the build cannot represent is refused rather than coerced, which is the
+     first of the two answers R7RS permits (6.2.3): without the tower, `read` raises an
+     implementation restriction for `536870912` and `string->number` answers `#f` for it (6.2.7).
+     An exactness prefix is applied first, so `#i536870912` is `536870912.0`, and an inexact
+     constant out of range goes to an infinity, so `1e400` is `+inf.0` in every build
   *  no support for Unicode; strings are 8-bit clean, use system locale (unless compiled with the `OPT_UNICODE` / `--use-unicode` option)
   *  source code literals cannot be circular (R7RS allows this)
   
@@ -117,7 +122,12 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      R7RS has no `<decimal R>` for any R but 10 (7.1.1) and so asks for `#f`: `#x1.8` is 1.5,
      `#o1e2` is 64.0 and `#x1.8p-1` is 0.75. After `e` the exponent is read in the radix in force and
      scales by it, so `#b1e10` is 4.0 and `#b1e2` is `#f`; after `p` it is decimal and scales by a
-     power of two. `p` belongs to these radices only -- after a decimal, as in `1p3`, it is an error
+     power of two. `p` belongs to these radices only -- after a decimal, as in `1p3`, it is an error.
+     `number->string` writes the same notation for an inexact number in these radices, so
+     `(number->string 1.5 16)` is `"1.8"` and `(number->string 64.0 8)` is `"100.0"`, and after `e` the
+     exponent is again in the radix in force: `(number->string 1152921504606846976.0 2)` is `"1e111100"`.
+     Digits above nine are lower case in every radix, for an exact and an inexact number alike.
+     `write-hexadecimal-float` of `(srfi 270)` writes them upper, a case that SRFI leaves open
   *  the walks over a datum descend 4096 levels and then stop rather than running out of C stack:
      `write`, `display`, `write-simple`, `write-shared`, `equal?`, `member`, `assoc` and `circular?`
      raise an error on anything nested deeper. Only the car direction counts -- the cdr direction is
@@ -125,9 +135,26 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      put `###` in place of the subtree they did not reach, so what was already written stays readable.
      `%equal`, `%member` and `%assoc` in `(skint hidden)` run the same walks and answer `-1` for the
      same condition instead of raising, which is what a heap-based replacement in Scheme is built on
+  *  `write` labels the nodes of a cycle that its scan runs into and the chain that reached them,
+     which covers a cycle through the cdr direction and one through a car. A cycle that closes
+     through a branch off the chain leaves the rest of the chain unlabelled, so with `v` = `(t)`,
+     `u` = `(v)` and `t` = `(A . u)`, `(write (list t u))` prints `(#0=(A (#0#)) ((#0#)))` and `u`,
+     which is on the cycle, appears twice. R7RS 6.13.3 asks for a label on every object of the
+     cycle. The output is finite and reads back to the same graph up to sharing; `write-shared`
+     labels all of it
   *  `string-upcase`, `string-downcase` and `string-foldcase` apply the simple character mappings, so the
      result always has the length of the argument; R7RS specifies the full algorithms, under which it may not
      (`ß` uppercases to `SS`). `string-ci=?` and its relatives follow, being defined over `string-foldcase`
+
+Where R7RS leaves the behaviour unspecified, SKINT answers as follows:
+
+  *  the operands of a procedure call are evaluated right to left
+  *  an escape from a `dynamic-wind` before thunk runs the after thunk. R7RS calls the effect of
+     using a captured continuation to leave the extent of a before or after thunk unspecified
+     (6.10), and SKINT treats the extent as entered once before is called
+  *  `(expt -inf.0 +inf.0)` and `(expt -inf.0 -inf.0)` are `+nan.0+nan.0i` with the tower: the
+     parity of an infinite exponent decides the sign and there is none, so neither a real
+     answer nor an infinity is available
 
 Here are some details on SKINT's interactive Read-Eval-Print-Loop (REPL) and evaluation/libraries support:
 

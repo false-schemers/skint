@@ -1046,14 +1046,16 @@ static stab_t *stabfree(stab_t *p) {
   if (p) { free(p->v); free(p->r); free(p); }
   return NULL; 
 }
-static int stabnew(obj o, stab_t *p, int circ) {
+/* [cco] *pwas answers "was there and unmarked", i.e. still on the path -- notes.md [40] */
+static int stabnew(obj o, stab_t *p, int circ, int *pwas) {
+  if (pwas) *pwas = 0;
   if (!o || notaptr(o) || notobjptr(o) || (circ && isaptr(objptr_from_obj(o)[-1]))) return 0;
   /* a closure is opaque; cell 0 is payload in an PACKED_MTAG block, not a tag */
   else if (circ && obj_is_blkhdr(objptr_from_obj(o)[-1], CLOSURE_MTAG)) return 0;
   else { /* v[i] is 0 or heap obj, possibly with lower bit set if it's not new */
     unsigned long h = (unsigned long)o; size_t sz = p->sz, i, j;
     for (i = h & (sz-1); p->v[i]; i = (i-1) & (sz-1))
-      if ((p->v[i] & ~1) == o) { p->v[i] |= 1; return 0; }
+      if ((p->v[i] & ~1) == o) { if (pwas && !(p->v[i] & 1)) *pwas = 1; p->v[i] |= 1; return 0; }
     if (p->u == p->maxu) { /* rehash */
       size_t nsz = sz * 2; obj *nv = cxm_cknull(calloc(nsz, sizeof(obj)), "stabnew");
       for (i = 0; i < sz; ++i) if (p->v[i] & ~1) {
@@ -1089,19 +1091,19 @@ static void stabpopp(stab_t *p) {
 
 /* [cco] answers 1 if it stopped short; circular? needs that, the printer does not -- notes.md [32] */
 static int stabcircular(obj o, stab_t *p, int d) {
-  int deep = 0;
+  int deep = 0, onpath = 0;
   if (d >= CX_MAX_DEPTH) return 1;
-  tail: if (stabnew(o, p, 1)) {
+  tail: if (stabnew(o, p, 1, &onpath)) {
     obj *op = objptr_from_obj(o), fo = op[-1];
     if (notaptr(fo)) { 
       obj *fop = op + size_from_obj(fo);
       stabpushp(0, p); while (op+1 < fop) deep |= stabcircular(*op++, p, d+1); stabpopp(p); 
       if (op+1 == fop) { stabpushp(o, p); o = *op; goto tail; }
     } 
-  } else {
+  } else { /* [cco] o's chain stays in the table when o is on the path -- notes.md [40] */
     obj *r = p->r; if (r) {
       obj *op = r+2, *fop = op+r[0];
-      while (fop > op && fop[-1] != 0) stabdelifu(*--fop, p); 
+      while (fop > op && fop[-1] != 0) { --fop; if (!onpath) stabdelifu(*fop, p); }
       r[0] = fop - op;
     }
   }
@@ -1109,7 +1111,7 @@ static int stabcircular(obj o, stab_t *p, int d) {
 }
 static void stabshared(obj o, stab_t *p, int d) {
   if (d >= CX_MAX_DEPTH) return; /* [cco] as stabcircular above */
-  tail: if (stabnew(o, p, 0)) {
+  tail: if (stabnew(o, p, 0, NULL)) {
     obj *op = objptr_from_obj(o), fo = op[-1];
     if (notaptr(fo)) { 
       obj *fop = op + size_from_obj(fo); 
@@ -1553,9 +1555,21 @@ static void wrdatum1(obj o, wenv_t *e) {
   } else if (is_null(o)) {
     wrs("()", e);
   } else if (is_pair(o)) {
+    /* [cco] a labelled tail stays in the spine loop -- notes.md [37] */
+    long extra = 0;
     wrc('(', e); wrdatum(pair_car(o), e);
-    while (is_pair(pair_cdr(o)) && !stabref(pair_cdr(o), e->pst, 0)) { wrc(' ', e); o = pair_cdr(o);  wrdatum(pair_car(o), e); }
-    if (!is_null(pair_cdr(o))) { wrs(" . ", e); wrdatum(pair_cdr(o), e); }
+    for (;;) {
+      obj d = pair_cdr(o); long r;
+      if (!is_pair(d)) { if (!is_null(d)) { wrs(" . ", e); wrdatum(d, e); } break; }
+      r = stabref(d, e->pst, 1); /* 0 when not shared; updates as wrdatum1 would */
+      if (r == 0) { wrc(' ', e); o = d; wrdatum(pair_car(o), e); continue; }
+      wrs(" . ", e);
+      { char buf[30]; sprintf(buf, (r < 0) ? "#%ld#" : "#%ld=", (r < 0) ? -r-1 : r-1); wrs(buf, e); }
+      if (r < 0) break;
+      wrc('(', e); ++extra;
+      o = d; wrdatum(pair_car(o), e);
+    }
+    while (extra-- > 0) wrc(')', e);
     wrc(')', e);
   } else if (is_char(o)) {
     int c = get_char(o);
@@ -1855,15 +1869,16 @@ double po2b_atod(const char *s, char **endp, unsigned bbits)
 /* buffer must handle the worst-case scenario (binary, right before f->g switch) */
 #define GN_BUFSIZE (DBL_MANT_DIG + GN_DIG_MAX + 32)
 
-static int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
+/* [cco] upper case only in mode 'a', which is where SRFI 270 goes -- notes.md [39] */
+static int gn_digit(int x, int uc) { return (char)(x < 10 ? ('0' + x) : ((uc ? 'A' : 'a') + (x - 10))); }
 
 /* render the exponent in a specific radix (2 to 16) */
-static char *render_exp(long val, unsigned radix, char *out) 
+static char *render_exp(long val, unsigned radix, char *out, int uc) 
 {
   char tmp[64];
   int i = 0, j = 0, neg = 0;
   if (val < 0) { neg = 1; val = -val; }
-  do { tmp[i++] = gn_digit(val % radix); val /= radix; } while (val > 0);
+  do { tmp[i++] = gn_digit(val % radix, uc); val /= radix; } while (val > 0);
   if (neg) out[j++] = '-';
   while (i > 0) out[j++] = tmp[--i];
   out[j] = '\0';
@@ -1879,6 +1894,7 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
 {
   double f, adj;
   int neg, e, rem, i, pos, ndig;
+  int uc = (mode == 'a'); /* [cco] the case SRFI 270 wants */
   unsigned base = 1 << bbits;
   int dig[GN_DIG_MAX], last_nz;
   int len_std, len_shift, shift, fixed;
@@ -2009,7 +2025,7 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
   } else {
     /* 'e' format uses base-radix exponent */
     long base_exp = bin_exp_at_dot / (long)bbits;
-    render_exp(base_exp, base, val_part); /* does not print '+' */
+    render_exp(base_exp, base, val_part, uc); /* does not print '+' */
     strcpy(exp_part + 1, val_part);
   }
 
@@ -2039,7 +2055,7 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
   if (fixed) {
     if (shift >= 0) {
       for (i = 0; i <= shift || i <= last_nz; i++) {
-        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0);
+        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0, uc);
         if (i == shift) buf[pos++] = '.';
       }
       if (buf[pos-1] == '.') buf[pos++] = '0';
@@ -2047,14 +2063,14 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
       int abs_shift = -shift;
       buf[pos++] = '0'; buf[pos++] = '.';
       for (i = 0; i < abs_shift - 1; i++) buf[pos++] = '0';
-      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
   } else {
-    buf[pos++] = gn_digit(dig[0]);
+    buf[pos++] = gn_digit(dig[0], uc);
     if (last_nz > 0) {
       buf[pos++] = '.';
-      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
     strcat(buf, exp_part);

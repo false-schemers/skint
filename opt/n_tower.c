@@ -2494,7 +2494,7 @@ static char *bntostr_po2(char *buffer, size_t len, const bignum_t *n, int bbits)
         digit |= (n->limb[limb_idx + 1] << (limb_bits - offset));
       }
       digit &= mask;
-      *--ptr = gn_digit((int)digit);
+      *--ptr = gn_digit((int)digit, 0); /* [cco] an exact integer: lower case */
       bit_pos += bbits;
     }
   }
@@ -2561,14 +2561,14 @@ static size_t bntostr_small(char *out, const bignum_t *n, size_t req_digits, int
     if (digits_to_write == 0) {
       do {
         if (tmp_pos == 0) break;
-        tmp[--tmp_pos] = gn_digit((int)(val % radix));
+        tmp[--tmp_pos] = gn_digit((int)(val % radix), 0);
         val /= radix;
       } while (val > 0);
     } else {
       int d;
       for (d = 0; d < chunk_digits; d++) {
         if (tmp_pos == 0) break;
-        tmp[--tmp_pos] = gn_digit((int)(val % radix));
+        tmp[--tmp_pos] = gn_digit((int)(val % radix), 0);
         val /= radix;
       }
     }
@@ -6836,7 +6836,7 @@ static char *inttostr(char *buffer, size_t len, numt_t xt, const nump_t *xp, int
     char *pc = buffer + len;
     for (*--pc = 0; lx > 0; lx /= radix) {
       int d = (int)(lx % radix);
-      *--pc = d < 10 ? '0' + d : 'A' + d-10;
+      *--pc = d < 10 ? '0' + d : 'a' + d-10; /* [cco] lower, as every other digit path -- notes.md [39] */
     }
     if (getfix(xp) == 0) *--pc = '0';
     else if (getfix(xp) < 0 && pc > buffer) *--pc = '-';
@@ -8989,9 +8989,15 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
         case 1: return setflo(zp, -1.0); /* odd */
         default: ; /* neither; fall thru */
       }
-    /* +flonum^flonum: just call pow */
-    if (isflo(xt) && getflo(xp) >= 0.0)
-      return setflo(zp, pow(getflo(xp), getflo(yp)));
+    /* real base, real exponent: pow, as a towerless build does -- notes.md [36] */
+    if (isreal(xt)) {
+      double dx = isflo(xt) ? getflo(xp) : rattod(xt, xp), dy = getflo(yp);
+      if (dx > 0.0 && (isflo(xt) || dx < HUGE_VAL))
+        return setflo(zp, pow(dx, dy));
+      if (dx < 0.0 && (isflo(xt) || dx > -HUGE_VAL)
+       && dy > -HUGE_VAL && dy < HUGE_VAL && dy == floor(dy))
+        return setflo(zp, pow(dx, dy));
+    }
     /* else fall thru */
   } else if (israt(yt)) {
     /* 0^y = 0 for y >= 0; fail if y < 0 */

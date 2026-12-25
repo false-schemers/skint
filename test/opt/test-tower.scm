@@ -13464,4 +13464,9 @@
 (test #t (= (inexact (- (expt 2 1024))) -inf.0))
 (test #t (= (inexact (- (expt 2 64) 1)) 18446744073709551616.0))
 
+; every exact number spells the digits above nine in one case
+(test "deadbeef0000000000000000" (number->string (* 3735928559 (expt 2 64)) 16))
+(test "ff/10" (number->string 255/16 16))
+(test 255/16 (string->number (number->string 255/16 16) 16))
+
 (test-end)

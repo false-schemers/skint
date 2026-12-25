@@ -1373,3 +1373,211 @@ not, so the implementation was unable only as written.
 
 The tower build is unchanged throughout: its `gcd` is a separate instruction, and the other
 two reach the same values they did before.
+
+### [35] Decoding a byte string that may not be UTF-8
+
+`opt/n_unicode.c`, `udecode_bounded` and `newsdatan`.
+
+Two decoders live in this file. `udecode` is branch-free and checks nothing: it reads the
+length of a sequence out of a table indexed by the first byte, then reads that many bytes
+whatever they hold. `udecode_check` tests each continuation byte and answers U+FFFD for a
+sequence that is not well formed, advancing one byte so that a scan still makes progress.
+Both were written for payloads that are known to be valid UTF-8, which is what every string
+block holds, and `udecode` is the one used on them.
+
+`newsdatan` is the exception, because the bytes it is handed need not be a string yet. It is
+how `utf8->string` builds its result, through the `s8tos` instruction, and a bytevector may
+hold any bytes at all. It scanned with `udecode`, and that was wrong in two ways. A first
+byte in the range 0x80 to 0xBF, or 0xF8 to 0xFF, has no length in the table, so `udecode`
+advanced by nothing and the scan did not terminate. A first byte that announces a longer
+sequence than the payload has left made `udecode` read past the end of the block, and the
+byte count it returned was larger than the payload, so the copy that followed read past the
+end again and the string kept bytes that were never given to it.
+
+A one-byte sentinel was added to bytevector payloads earlier for a related reason, and it
+covers a read of one byte past the data but not of two or three. `(utf8->string #u8(240))`
+asks for four bytes from a payload of one.
+
+The decode in `newsdatan` is now bounded. `udecode_bounded` takes the end of the range as
+well as the cursor, reads the sequence length from the same table, and answers U+FFFD after
+one byte whenever the length is zero or larger than what remains. Only then does it call
+`udecode_check`, which by that point cannot reach past the end, since it reads no more bytes
+than the length the table gave. The scan and the copy use the same function, so the count
+the first pass computes is the one the second pass writes.
+
+A result that holds U+FFFD is re-encoded rather than copied, which the function already did
+for input that contained an encoded U+FFFD of its own, so broken input now produces a string
+block that is valid UTF-8 like every other. `string-length` counts one character for each
+replacement, and `string->utf8` of the result gives the three bytes of U+FFFD.
+
+`cleansymname` reads the same way over a range and was changed with it. Its input reaches it
+through the reader, which has already re-encoded what it read, so no input it can be given
+today is broken. The change is there so that the property is not relied on from a distance.
+
+R7RS does not say what `utf8->string` does with bytes that are not valid UTF-8, and neither
+does it require the replacement character. The towerless build copies the bytes verbatim,
+one character to a byte, and that is unchanged.
+
+### [36] A real base raised to an inexact power
+
+`opt/n_tower.c`, `gnumexpt`, the inexact-exponent branch.
+
+A towerless build sends `(expt x y)` to the `pow` instruction, which converts both arguments
+to doubles and calls the C library. The tower took that route only when the base was a
+flonum and not negative. Every other real base with an inexact exponent fell through to
+`bncpowddtodd`, which raises an exact complex number to a double power by way of logarithms,
+and that is the wrong instrument for the job. The two builds answered differently, the
+towerless one more accurately:
+
+    (expt 2 3.0)      7.999999999999998    against  8.0
+    (expt 10 2.0)     100.00000000000004   against  100.0
+    (expt 2 53.0)     9007199254740986.0   against  9007199254740992.0
+    (expt 100 0.5)    10.000000000000002   against  10.0
+    (expt 1/2 3.0)    0.12500000000000003  against  0.125
+
+Two answers were worse than inaccurate. `(expt 2 1024.0)` gave a finite number smaller than
+the largest double, where the result is out of range and `pow` reports an overflow.
+`(expt -2 3.0)` and `(expt -2.0 3.0)` gave a complex number with a tiny or zero imaginary
+part, because the real-result test at the end of the function asks for a positive base and a
+negative one cannot pass it, even with an integral exponent.
+
+The branch now converts a real base to a double and calls `pow`, which is what the towerless
+build does with the same arguments. An exact base goes through `rattod`, so a ratnum is
+converted once rather than raised through its parts. A negative base is allowed only for an
+integral exponent, since a fractional power of a negative number is complex and the exact
+path answers that correctly. Two cases are left to the exact path: an exact base that is too
+large for a double, where `pow` would see an infinity and the exact path still answers, as
+`(expt (expt 10 400) 0.5)` does, and an exact base that is too small, where it would see a
+zero. An inexact base keeps its own infinities, since `pow` handles those.
+
+6.2.6 defines `expt` for a nonzero base as e raised to the power of the exponent times the
+logarithm of the base, which is what the exact path computes, so what was there was not a
+violation. 6.2.3 requires an exact result only when both arguments are exact integers, and
+that path is elsewhere in the function and unchanged. What makes the difference worth
+removing is that the more accurate answer was already in the tree, in the build without the
+tower.
+
+### [37] A labelled tail does not nest the walk
+
+`n.c`, `wrdatum1`, the pair branch; and `pr_sink_1` in the compiled runtime.
+
+The printer bounds its descent at 4096 levels, and note [32] records why: the walk runs on
+the C stack, so a datum nested deeper than that is refused rather than allowed to exhaust it.
+The cdr direction was meant to cost nothing, because the spine is a loop. It was not free for
+one shape. A tail that carries a label leaves the loop, since the notation for it is
+`#n=(...)` and not another element of the enclosing list, and the loop printed it by calling
+the walk again. A flat list whose pairs are all on cycles has a label on every tail, so a
+list of 4,096 such pairs counted 4,096 levels and was refused, where the list is one level
+deep in the only sense the limit is about.
+
+`(set-car! p p)` on every pair of a list is the shape: each pair is reachable from its own
+car, so the cycle scan marks all of them.
+
+The loop now stays in the loop. When the tail is a pair that carries a label, it prints
+` . ` and the label, opens a parenthesis, counts it, and continues along the spine; the
+counted parentheses are closed together at the end. A tail whose label has already been
+printed is a back-reference and ends the list, as it did before. The output is the same text
+in both cases, and `read` was already able to take it back at any depth, so the round trip
+now holds for a list of any length.
+
+The label must be claimed at the point where the recursive call would have claimed it, since
+numbering happens on first print rather than in the scan. In `n.c` that is one `stabref` with
+the update flag set; in the compiled runtime it is the `sh_find` cell, set to the next number
+plus one. Both also answer "not shared after all", in which case the tail is an ordinary
+element and the loop continues as before.
+
+The two scans ahead of the printer already iterated the spine, so nothing there needed to
+change, and the limit still bounds the car direction, which is what it is for.
+
+### [38] A symbol whose name holds U+0000
+
+`scmrt.c` in the compiled runtime: the static datum reader's symbol case, `string_to_symbol`,
+and `pr_bars`.
+
+A symbol's name is stored as UTF-8 in a table whose entries are also read as C strings, so a
+name holding U+0000 needs a spelling without a zero byte. `string_to_symbol` writes the
+overlong `C0 80` for it, which `utf8_at` decodes back to zero because it checks nothing, and
+the name survives every measurement that uses `strlen`.
+
+The reader did not. A symbol literal written between bars reached the runtime as a counted
+byte string and was interned exactly as it came, so `|a\x0;b|` was stored as three bytes with
+a zero in the middle. `symbol_to_string` then measured it with `strlen` and answered `a`, and
+the literal was not `eq?` to the same name built by `string->symbol`, the two being different
+byte strings. One name had two spellings, which is the part that matters: interning is what
+makes two occurrences of a name one object.
+
+The literal case now writes the same overlong form, so both routes intern the same bytes.
+`pr_bars` gained the escapes `wrdatum1` has had -- the replacement for U+0000 and for tab,
+newline and return -- so the two printers spell one name alike, and a symbol holding a zero
+prints as `|a\x0;b|` rather than with a zero byte in the output.
+
+The interpreter needs none of this: its string blocks carry an explicit character count
+beside the payload, so a zero in the middle is an ordinary character there.
+
+### [39] One case for the digits above nine
+
+`gn_digit` in `n.c` and the copy of it in `lib/skint/compile/srt/scmrt.c`; `gn_digit`'s callers
+and `inttostr` in `opt/n_tower.c`.
+
+`number->string` had four paths to a digit and did not spell them alike. A fixnum went through a
+loop in `i.c` and came out lower case. A flonum in radix 2, 4, 8 or 16 went through `po2b_dtoa`,
+whose own digit function produced capitals. On a tower build a bignum went through a third loop,
+lower case, and the numerator and denominator of a ratnum through a fourth, `inttostr`, which
+produced capitals again. So `(number->string 255 16)` answered `"ff"`,
+`(number->string 255.0 16)` answered `"FF.0"` and `(number->string 255/16 16)` answered
+`"FF/10"`, one procedure with three spellings.
+
+The reader takes either case, so each spelling read back to the number it came from and no test
+caught it. Lower is now the answer from all four, which is what the fixnum loop had and what
+`number->string` of a radix below eleven cannot help producing.
+
+Mode `a` is the exception and keeps capitals. `(srfi 270)`'s `write-hexadecimal-float` is
+`(inexact->string z 16 #\a 13)`, and that SRFI fixes no case, so the choice is SKINT's; the port
+spells it upper and the tests that came with it pin that. `gn_digit` therefore takes the case
+as an argument and `po2b_dtoa` passes `mode == 'a'`, which is the one mode no caller of
+`number->string` can reach. `inttostr` prints an exact number and always spells it lower.
+
+The line between the two runs through SRFI 48 as well. Its `~x` directive is `number->string`
+with a radix and nothing else, so it follows `number->string` and spells a flonum's digits lower,
+where `test/skint/format.scm` used to pin the upper case it inherited from `po2b_dtoa`. Lower a
+digit anywhere else and the SRFI 270 suite is what says so.
+
+### [40] Which nodes of a cycle `write` labels
+
+`stabnew` and `stabcircular` in `n.c`, and `sh_scan_cyc` and `sh_path_drop` in
+`lib/skint/compile/srt/scmrt.c`.
+
+R7RS 6.13.3 asks `write` for datum labels on "at least the objects that form part of the
+cycle", and forbids them where there is no cycle. A scan ahead of the printer decides which
+nodes carry one. It walks the datum and inserts each node it reaches; a node it reaches a
+second time is marked, and the printer labels the marked ones.
+
+What keeps that from marking merely shared structure is that the scan forgets a node again
+once the chain through it has ended. A node therefore stays in the table only while the walk
+is somewhere below it, so meeting one a second time means it is still on the path from the
+root, which is to say the chain just closed a cycle. Sharing without a cycle is met only
+after the first visit has ended, by which time the node looks new.
+
+The chain was forgotten along with the rest. On closing a cycle the scan dropped every node
+of the chain it had followed, and those nodes are exactly the other members of the cycle, so
+a later visit to one of them looked like a first visit and the node went unlabelled. For
+`y` = `(x x)` with `x` = `(a b . y)` the cycle is `y` to `x` to `y`, and `write` answered
+`#0=((a b . #0#) (a b . #0#))`: finite, but `x` twice, so reading it back gives two pairs
+where there was one.
+
+The chain now stays when the node it ran into is still on the path, and goes when it is not.
+Nothing else moved: the first case is a cycle and its chain is part of it, the second is the
+one that must not be labelled. `n.c` keeps the nodes in the table unmarked and `scmrt.c`
+leaves them in the "on the path" state, which in each is the state a second visit turns into
+a label. The example now answers `#0=(#1=(a b . #0#) #1#)` from both printers.
+
+What this does not reach is a cycle that leaves the spine. The chain the scan keeps is the
+one it followed into the node it ran into, which is a cdr chain; when the cycle closes
+through a branch off that chain, the part of the chain above the branch is on the cycle too
+and is still forgotten. With `v` = `(t)`, `u` = `(v)` and `t` = `(A . u)` the cycle is `t` to
+`u` to `v` to `t`, and `write` of `(list t u)` answers `(#0=(A (#0#)) ((#0#)))`, where `u` is
+on the cycle and is written twice with no label. Reaching every such node means knowing how
+deep each back edge's target sits on the path, which is a lowlink over the whole path, and
+neither scan carries one: `n.c` has a bit per node and `scmrt.c` a state. The output stays
+finite and reads back to a graph bisimilar to the argument, and `write-shared` labels all of
+it.
