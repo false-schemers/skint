@@ -2485,8 +2485,17 @@
       (ds-gen-value (car rands) scope)
       (let ([t (ds-make-box!)])
         (ds-e (list 'set "$ac" (list 'get t))))]
+     ;; unbox and set-box! reach through the pointer, so the check goes here,
+     ;; where vector-set! and the pair setters have theirs: the $unbox macro
+     ;; also reads a boxed local, whose box the compiler made itself. [cco]
+     [(eq? name 'unbox)
+      (let ([ss (ds-prim-args rands scope)])
+        (ds-e (list 'rt1 "ckbox" (list 'slot (car ss))))
+        (ds-e (list 'load (car ss)))
+        (ds-e (list 'rt 'unbox)))]
      [(eq? name 'set-box!)
       (let ([ss (ds-prim-args rands scope)])
+        (ds-e (list 'rt1 "ckbox" (list 'slot (car ss))))
         (ds-e (list 'load (cadr ss)))
         (ds-e (list 'box-set (list 'slot (car ss)) '(get ac)))
         (ds-e (list 'const 'ac 21)))]

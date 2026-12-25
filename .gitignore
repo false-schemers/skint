@@ -65,3 +65,5 @@ tmp3
 /skint-vs2026
 *.mk
 *.1
+AUDIT3-SUMMARY.html
+AUDIT3-TRIAGE.md

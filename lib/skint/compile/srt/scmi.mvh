@@ -94,6 +94,7 @@
   (data $msg_not_vector var align 1 "a vector" (u8 0))
   (data $msg_not_bytevector var align 1 "a bytevector" (u8 0))
   (data $msg_not_index var align 1 "an index in range" (u8 0))
+  (data $msg_not_box var align 1 "a box, cell, or promise" (u8 0))
 
   ;; ================================================================
   ;; Callable generic-numeric implementations (lib/scmi.c).  The
@@ -420,6 +421,20 @@
       (if (i32.eqz ($scmn:is_pair (local.get $ckq)))
         (then (drop (call $scmrt:arg_error (local.get $ckq)
                           (ref.data $scmi:msg_not_pair)))))))
+
+  ;; [cco] the unbox and set-box! primitives read and write through the
+  ;; pointer without looking at it, so (force 7) and (unbox 7) died of
+  ;; SIGSEGV where Skint reports the value.  Emitted at the primitive's own
+  ;; call site, as vector-set! and set-car! are: $unbox also reads a boxed
+  ;; local variable, whose box the compiler made itself.
+  (macro $ckbox ($o)
+    (locals ($ckx i64))
+    (effect () -> ())
+    (seq
+      (local.set $ckx $o)
+      (if (i32.eqz ($scmn:is_box (local.get $ckx)))
+        (then (drop (call $scmrt:arg_error (local.get $ckx)
+                          (ref.data $scmi:msg_not_box)))))))
 
   ;; a value that is neither a fixnum nor a flonum reaching a numeric
   ;; conversion.  The C num_f64 guards the slow paths; this guards the

@@ -574,13 +574,16 @@
 ; build has no bignum behind it, so (lcm -536870912 0) came out 0.0 where it is 0.
 ; A zero argument makes the result zero whatever the other is, so that case never
 ; needs the gcd; the sign is taken once at the end.  Both builds answer the same.
+; The shortcut carries exactness, so that an inexact argument still gives 0.0:
+; 6.2.2 permits the exact zero, but (lcm 32.0 -36) is inexact there and the
+; compiled library's copy answers the same way.
 (define (lcm . args)
   (if (null? args) 1
       (let loop ([x (car args)] [args (cdr args)])
         (if (null? args) (abs x)
             (let ([y (car args)])
               (if (or (zero? x) (zero? y))
-                  (loop 0 (cdr args))
+                  (loop (if (and (exact? x) (exact? y)) 0 0.0) (cdr args))
                   (let ([g (gcd x y)])
                     (loop (* (quotient x g) y) (cdr args)))))))))
 

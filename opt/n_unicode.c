@@ -84,6 +84,15 @@ static int charlen(int c) { return 1 + (c > 0x7f) + (c > 0x7ff) + (c > 0xffff); 
 /* calc length of utf-8 sequence by its first byte */
 #define utfb0tobc(c) ((c >> 3)["\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\0\0\0\0\0\0\0\0\2\2\2\2\3\3\4\0"])
 
+/* decode one code point within [*sp, e): anything broken or truncated yields
+ * 0xFFFD and one byte of progress -- see notes.md [35] [cco] */
+static int udecode_bounded(const char **sp, const char *e)
+{
+  int bc = utfb0tobc(*(const unsigned char *)*sp);
+  if (bc == 0 || bc > (int)(e - *sp)) { *sp += 1; return 0xFFFD; }
+  return udecode_check(sp);
+}
+
 /* advance s by n valid UTF-8 sequences */
 char *uadvance(const char *s, int n)
 {
@@ -157,7 +166,7 @@ int *newsdatan(const char *cstr, int nb)
   s = cstr, e = s + nb;
   while (s < e) {
     const char *s0 = s;
-    int c = udecode(&s); ++n;
+    int c = udecode_bounded(&s, e); ++n;
     if (c == 0xFFFD) ++errc;
     bc += (c == 0xFFFD) ? 3 : (int)(s - s0); 
   }
@@ -166,7 +175,7 @@ int *newsdatan(const char *cstr, int nb)
   if (errc) { /* copy with replacements */
     char *d = sdatachars(pb);
     s = cstr;
-    while (s < e) d += uencode(d, udecode(&s));
+    while (s < e) d += uencode(d, udecode_bounded(&s, e));
     assert(d-sdatachars(pb) == pb[1]);
     *d = 0;
   } else { /* copy verbatim */
@@ -710,7 +719,7 @@ int cleansymname(const char *s, int blen) {
   const char *p = s, *e = s + blen; int t0 = -1;
   if (blen < 1) return 0;
   while (p < e) {
-    int t = isnumsym(udecode(&p));
+    int t = isnumsym(udecode_bounded(&p, e));
     if (!t) return false; else if (t0 < 0) t0 = t;
   }
   if (t0 == 1) return 1;

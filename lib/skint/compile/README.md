@@ -202,6 +202,15 @@ boundary lies.
 It is an error for a program to contain an exact rational literal, a complex
 literal, or an exact integer literal outside the fixnum range.
 
+That boundary is drawn differently on the way in than it is in arithmetic. An
+exact constant the program cannot represent is refused rather than coerced,
+which is the first of the two answers R7RS 6.2.3 permits: `read` reports an
+implementation restriction for `536870912`, and `string->number` answers `#f`
+for it, as 6.2.7 provides for a number that cannot be represented. An exactness
+prefix is applied first, so `#i536870912` and `#i12345678901` are flonums, and
+an inexact constant out of range goes to an infinity, so `1e400` is `+inf.0`.
+A towerless Skint answers each of these the same way.
+
 `(scheme complex)` is provided over the reals, following a towerless Skint
 rather than inventing a policy: `real-part` answers its argument, `imag-part`
 an exact zero, `magnitude` the absolute value, `angle` an exact zero or pi. The
@@ -229,20 +238,21 @@ called, so there they compile and fail at run time instead. It has no
 `(scheme read)` is a real reader, with these differences. Only `#u8(...)`
 constructs a typed vector; the other typed-vector syntaxes are an error, there
 being no object to construct. Rational and complex literals read back as
-symbols. An exactness prefix is read, and `#e` applied to a value that is not
-an integer yields the inexact value, there being no exact rational to return.
-An exactness prefix may come before a radix prefix, as in `#e#x10`, but not
-after one. Case folding applies to the datum being read in that call and is not
-a property of the port, and it folds the ASCII letters only: under
-`#!fold-case` any other letter is read as written.
+symbols. An exactness prefix is read, in either order with a radix prefix: both
+`#e#x10` and `#x#e10` are 16, which is R7RS's answer, and a repeat of either
+kind is not a number. `#e` on a value that is not an integer is refused, there
+being no exact rational to return, so `#e1.5` is `#f` from `string->number` and
+an invalid token to `read`; the two share one syntax, the prefix being read by
+`string->number` in both cases. Case folding applies to the datum being read in
+that call and is not a property of the port, and it folds the ASCII letters
+only: under `#!fold-case` any other letter is read as written.
 
-Number syntax is where a compiled program is stricter than Skint. Skint accepts a
-radix point and an exponent in a radix other than 10, and a `p` binary exponent, as
-an extension: `#x1.8` reads as 1.5 there. Here they are not numbers. `string->number`
-answers `#f`, and `read` reports an invalid token rather than making a symbol, the
-token beginning with `#`. R7RS has no `<decimal R>` for any R but 10, so `#f` is the
-standard's answer and the extension is Skint's; a program that uses it does not carry
-between the two.
+Skint accepts a radix point and an exponent in radix 2, 8 and 16, and a `p` binary
+exponent, as an extension, and a compiled program reads them too: `#x1.8` is 1.5,
+`#o1e2` is 64.0 and `#x1.8p-1` is 0.75, in `read` and in `string->number` alike.
+R7RS has no `<decimal R>` for any R but 10 (7.1.1), so `#f` would also be a
+standard answer; the extension is here because 6.2.7 asks that a flonum written
+in radix 2, 8 or 16 read back as itself, and `number->string` writes it that way.
 
 #### Characters and strings
 
@@ -257,6 +267,18 @@ was built with Unicode support, so the interpreter remains the oracle here.
 The one part of that section R7RS does not require is the final sigma: a
 `string-downcase` may map an upper-case sigma to the ordinary lower-case form
 in every position, which is what happens here.
+
+#### How deep a datum prints
+
+`write`, `display`, `write-simple` and `write-shared` walk a datum on the C
+stack and stop at 4,096 levels, where a compiled program prints what it had
+reached, puts `###` in place of the subtree it did not, says `datum nested
+deeper than 4095 while printing` and exits 1. Skint stops at the same depth and
+raises an error there instead, which a program can catch. Only the car direction
+counts: the cdr direction is a loop, a labelled tail included, so a list of any
+length prints however many of its pairs carry labels, as does a vector of any
+width. The two scans that find the shared structure stop at the same depth, so
+the labels and the walk agree about what was reached.
 
 #### Argument counts
 

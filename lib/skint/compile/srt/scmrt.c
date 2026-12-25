@@ -1441,13 +1441,21 @@ static obj_t rds_sexp_rec(rds_t *s)
       return native_obj(&string_cxtype, pay);
     }
     case 'y': {
-      size_t n = rds_size_tok(s), i;
-      char *buf = (char *)malloc(n + 1);
+      /* [cco] a literal name's bytes are taken as they come, except that a
+         U+0000 becomes the overlong C0 80 that string_to_symbol writes: the
+         two spellings of one name must intern to the same symbol, and a raw
+         NUL also cut the name at symbol_to_string's strlen -- notes.md [38] */
+      size_t n = rds_size_tok(s), i, m = 0;
+      char *buf = (char *)malloc(2 * n + 1);
       obj_t sym;
       if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
-      for (i = 0; i < n; i++) buf[i] = (char)rds_char_tok(s);
-      buf[n] = '\0';
-      sym = intern_bytes(buf, n);
+      for (i = 0; i < n; i++) {
+        char c = (char)rds_char_tok(s);
+        if (c == 0) { buf[m++] = (char)0xc0; buf[m++] = (char)0x80; }
+        else buf[m++] = c;
+      }
+      buf[m] = '\0';
+      sym = intern_bytes(buf, m);
       free(buf);
       return sym;
     }
@@ -1989,12 +1997,16 @@ static void sh_path_push(obj_t o)
   sh_path_len = sh_path_len + 1;
 }
 
-/* leave the path, keeping any mark the scan turned into a label */
-static void sh_path_drop(size_t to)
+/* Leave the path, keeping any mark the scan turned into a label.  With keep */
+/* the entries stay at -2, which is what the spine of a cycle wants: each of */
+/* its nodes is on that cycle, so meeting one again is to label it.  Skint's */
+/* stabcircular keeps the same nodes, unmarked, for the same reason. [cco]   */
+static void sh_path_drop(size_t to, int keep)
 {
   while (sh_path_len > to) {
     int32_t *c;
     sh_path_len = sh_path_len - 1;
+    if (keep) continue;
     c = sh_find(sh_path[sh_path_len]);
     if (c) { if (*c == -2) *c = -3; }
   }
@@ -2004,6 +2016,7 @@ static void sh_path_drop(size_t to)
 static void sh_scan_cyc(obj_t o, int d)
 {
   size_t base = sh_path_len;
+  int oncyc = 0;                     /* the spine closed a cycle [cco] */
   if (d >= PR_MAX_DEPTH) return;
   for (;;) {
     obj_t h;
@@ -2017,7 +2030,7 @@ static void sh_scan_cyc(obj_t o, int d)
     lab = sh_cell(o, &fresh);
     if (!fresh) {
       /* met again: a label only if it is still on the path */
-      if (*lab == -2) *lab = -1;
+      if (*lab == -2) { *lab = -1; oncyc = 1; }
       break;
     }
     *lab = -2;
@@ -2038,7 +2051,7 @@ static void sh_scan_cyc(obj_t o, int d)
       break;
     }
   }
-  sh_path_drop(base);
+  sh_path_drop(base, oncyc);
 }
 
 /* Start a pass over o, as equal_p does: a new generation makes every
@@ -2339,6 +2352,11 @@ static void pr_bars(prsink_t *sk, const char *s)
   pr_str(sk, "|");
   while (s[i]) {
     int32_t cp = utf8_at(s, &i);
+    /* [cco] the six Skint escapes, so the two printers spell one name alike */
+    if (cp == 0) { pr_str(sk, "\\x0;"); continue; }
+    if (cp == 9) { pr_str(sk, "\\t"); continue; }
+    if (cp == 10) { pr_str(sk, "\\n"); continue; }
+    if (cp == 13) { pr_str(sk, "\\r"); continue; }
     if (cp == '|' || cp == 92) pr_str(sk, "\\");
     pr_cp(sk, cp);
   }
@@ -2365,10 +2383,11 @@ static void fmt_double(char *buf, double d);
    Scheme stack's overflow is refused: a message that names the cause, and
    status 1, rather than a signal and no output.
 
-   10000 leaves most of an 8 MB stack spare.  It is narrower than the host
-   interpreter, which prints at 20000 and dies at 100000, and that is the
-   price of not guessing high; a wasm stack is far smaller than 8 MB, so a
-   program built for that target may still run out before the count does.
+   PR_MAX_DEPTH is 4096, the same count Skint uses, so a datum that prints
+   under one prints under the other; it leaves most of an 8 MB stack spare,
+   and a wasm stack is far smaller, so a program built for that target may
+   still run out before the count does.  Only nesting is counted: the cdr
+   direction is a loop in the spine below, a labelled tail included.
    One number, not a -D override: WCPL has no general #ifndef. [cco] */
 static int pr_depth;
 /* [cco] set when a stub stood in for a subtree; see pr_sink and pr_top */
@@ -2538,6 +2557,7 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
     }
     if (h == SCM_PAIR_HDR) {
       obj_t t = o;
+      int32_t extra = 0;        /* labelled tails opened inside this loop */
       pr_cp(sk, '(');
       for (;;) {
         obj_t *tc = (obj_t *)(uintptr_t)t;
@@ -2545,12 +2565,27 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
         t = tc[1];
         if (t == SCM_NULL) break;
         if (is_objptr(t) && ((obj_t *)(uintptr_t)t)[-1] == SCM_PAIR_HDR) {
-          /* a labelled tail leaves the spine as a dotted tail, which
-             is the condition Skint spells in its spine loop too */
-          if (sh_on && (sh_state(t) == -1 || sh_state(t) > 0)) {
+          /* [cco] a labelled tail stays in the loop: the label nests the
+             notation but must not nest the walk -- notes.md [37].  Skint's
+             wrdatum1 spells the same loop. */
+          int32_t st = sh_on ? sh_state(t) : 0;
+          if (st == -1 || st > 0) {
+            int32_t *c;
+            char nb[24];
             pr_str(sk, " . ");
-            pr_sink(sk, t, writep);
-            break;
+            if (st > 0) {
+              sprintf(nb, "#%d#", (int)(st - 1));
+              pr_str(sk, &nb[0]);
+              break;
+            }
+            c = sh_find(t);
+            sprintf(nb, "#%d=", (int)sh_next);
+            pr_str(sk, &nb[0]);
+            *c = sh_next + 1;
+            sh_next = sh_next + 1;
+            pr_cp(sk, '(');
+            extra = extra + 1;
+            continue;
           }
           pr_cp(sk, ' ');
           continue;
@@ -2559,6 +2594,7 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
         pr_sink(sk, t, writep);
         break;
       }
+      while (extra > 0) { pr_cp(sk, ')'); extra = extra - 1; }
       pr_cp(sk, ')');
       return;
     }
@@ -2956,15 +2992,16 @@ static double po2b_atod(const char *s, char **endp, int bbits)
 #define GN_DIG_MAX (1 + (DBL_MANT_DIG - 1) + 4)
 #define GN_BUFSIZE (DBL_MANT_DIG + GN_DIG_MAX + 32)
 
-static int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
+/* [cco] upper case only in mode 'a', as n.c has it -- notes.md [39] */
+static int gn_digit(int x, int uc) { return (char)(x < 10 ? ('0' + x) : ((uc ? 'A' : 'a') + (x - 10))); }
 
 /* render the exponent in a specific radix (2 to 16) */
-static char *render_exp(long val, int radix, char *out)
+static char *render_exp(long val, int radix, char *out, int uc)
 {
   char tmp[64];
   int i = 0, j = 0, neg = 0;
   if (val < 0) { neg = 1; val = -val; }
-  do { tmp[i++] = gn_digit((int)(val % (long)radix)); val /= (long)radix; } while (val > 0);
+  do { tmp[i++] = gn_digit((int)(val % (long)radix), uc); val /= (long)radix; } while (val > 0);
   if (neg) out[j++] = '-';
   while (i > 0) out[j++] = tmp[--i];
   out[j] = '\0';
@@ -2975,6 +3012,7 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
 {
   double f, adj;
   int neg, e, rem, i, pos, ndig;
+  int uc = (mode == 'a'); /* [cco] no caller sends it; n.c has one */
   int base = 1 << bbits;
   int dig[GN_DIG_MAX], last_nz;
   int len_std, len_shift, shift, fixed;
@@ -3102,7 +3140,7 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
   } else {
     /* 'e' format uses base-radix exponent */
     long base_exp = bin_exp_at_dot / (long)bbits;
-    render_exp(base_exp, base, val_part); /* does not print '+' */
+    render_exp(base_exp, base, val_part, uc); /* does not print '+' */
     strcpy(&exp_part[1], val_part);
   }
 
@@ -3132,7 +3170,7 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
   if (fixed) {
     if (shift >= 0) {
       for (i = 0; i <= shift || i <= last_nz; i++) {
-        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0);
+        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0, uc);
         if (i == shift) buf[pos++] = '.';
       }
       if (buf[pos-1] == '.') buf[pos++] = '0';
@@ -3140,14 +3178,14 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
       int abs_shift = -shift;
       buf[pos++] = '0'; buf[pos++] = '.';
       for (i = 0; i < abs_shift - 1; i++) buf[pos++] = '0';
-      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
   } else {
-    buf[pos++] = gn_digit(dig[0]);
+    buf[pos++] = gn_digit(dig[0], uc);
     if (last_nz > 0) {
       buf[pos++] = '.';
-      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
     strcat(buf, exp_part);
@@ -3409,6 +3447,18 @@ static obj_t cstr_to_number(char *s, int radix, int *restricted)
     }
     if (any && *q == '\0') {
       if (big) { /* out of fixnum range: a restriction, not a flonum; see README */
+        /* [cco] unless #i was asked for: the program wants an inexact number and a
+           double holds it, which is what the host's #i path gives for #i12345678901 */
+        if (exness == 'i') {
+          char *end = NULL; double dv = 0.0; int got = 0;
+          if (radix == 10) {
+            dv = strtod(ps, &end); got = (end && end != ps && *end == '\0');
+          } else if (radix == 2 || radix == 4 || radix == 8 || radix == 16) {
+            int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
+            dv = po2b_atod(ps, &end, bbits); got = (end && end != ps && *end == '\0');
+          }
+          if (got) { free(s); return mk_flonum(dv); }
+        }
         if (restricted) *restricted = 1;
         free(s);
         return (obj_t)0;

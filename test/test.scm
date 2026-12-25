@@ -305,6 +305,13 @@
 
 (test "101" (number->string 5 2))
 
+; an inexact number spells the digits above nine in the same case as an exact one
+(test "ff.0" (number->string 255.0 16))
+
+(test "fe.8" (number->string 254.5 16))
+
+(test 255.0 (string->number (number->string 255.0 16) 16))
+
 (test #f (not 3))
 
 (test #f (not (list 3)))
@@ -2795,6 +2802,16 @@
                        (ls (list a b c)))
                   (set-cdr! (cddr ls) ls)
                   ls))
+
+; y = (x x), x = (a b . y): x is on the cycle, so write labels it too
+(test-cyclic-io "#0=(#1=(a b . #0#) #1#)"
+                (let* ((x (list 'a 'b)) (y (list x x)))
+                  (set-cdr! (cdr x) y)
+                  y))
+(test-io "#0=(#1=(a b . #0#) #1#)"
+         (let* ((x (list 'a 'b)) (y (list x x)))
+           (set-cdr! (cdr x) y)
+           y))
 
 (test-io "#0=#(#0#)"
          (let ((x (vector 1))) (vector-set! x 0 x) x))

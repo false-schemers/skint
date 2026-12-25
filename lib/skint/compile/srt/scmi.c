@@ -106,6 +106,7 @@
 #define msg_not_vector scmi_msg_not_vector
 #define msg_not_bytevector scmi_msg_not_bytevector
 #define msg_not_index scmi_msg_not_index
+#define msg_not_box scmi_msg_not_box
 #define box_slow_hreserved scmi_box_slow_hreserved
 #define lmk_slow_hreserved scmi_lmk_slow_hreserved
 #define vmk_slow_hreserved scmi_vmk_slow_hreserved
@@ -197,6 +198,7 @@ const char msg_not_string[] = "a string";
 const char msg_not_vector[] = "a vector";
 const char msg_not_bytevector[] = "a bytevector";
 const char msg_not_index[] = "an index in range";
+const char msg_not_box[] = "a box, cell, or promise";
 
 #if !defined(__WCPL__)
 /* $scmrt services (see above; renamed by the #define block) */

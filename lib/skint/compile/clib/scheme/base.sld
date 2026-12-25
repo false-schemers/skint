@@ -415,6 +415,14 @@
     features
     =>
     else
+    ;; `library' is not in R7RS's own list for (scheme base) (appendix A), and it
+    ;; is exported here for the same reason the interpreter exports it: cond-expand
+    ;; recognises the (library ...) requirement by comparing the identifier with the
+    ;; root binding, and in a compiled program every name the environment does not
+    ;; already hold becomes a global of the program, which no longer compares equal.
+    ;; Dropping the export was tried: (define library 1) then compiles and
+    ;; (cond-expand ((library (scheme write)) ...) ...) stops compiling, which is a
+    ;; form 4.2.1 requires traded for a name 5.2 makes an error to redefine anyway.
     library
     unquote
     unquote-splicing
@@ -894,13 +902,15 @@
 ;; (lcm -536870912 0) came out 0.0 where it is 0.  A zero argument makes the
 ;; result zero whatever the other is, so that case never needs the gcd at all,
 ;; and the sign is taken once at the end.
+;; The shortcut carries exactness, so an inexact argument still gives 0.0: 6.2.2
+;; permits the exact zero, but (lcm 32.0 -36) is inexact and the host answers 0.0.
 (define (lcm . args)
   (if (null? args) 1
       (let loop ([x (car args)] [args (cdr args)])
         (if (null? args) (abs x)
             (let ([y (car args)])
               (if (or (zero? x) (zero? y))
-                  (loop 0 (cdr args))
+                  (loop (if (and (exact? x) (exact? y)) 0 0.0) (cdr args))
                   (let ([g (gcd x y)])
                     (loop (* (quotient x g) y) (cdr args)))))))))
 
@@ -1482,11 +1492,14 @@
     ;; (gcd -536870912 6) came out 2.0.  modulo already brings the pair into range
     ;; whatever the signs, so the sign is taken once, at the end, and only a result
     ;; that is genuinely not representable overflows now.
+    ;; the inner loop stops at a zero y and hands back x, which dropped an inexact
+    ;; zero: (gcd 0.0 5) was 5 where the host gives 5.0.  modulo carries exactness
+    ;; everywhere else, so the one place to take it is that stop.
     (define (gcd . args)
       (let loop ([a 0] [args args])
         (if (null? args) (abs a)
             (loop (let loop2 ([x a] [y (car args)])
-                    (if (zero? y) x (loop2 y (modulo x y))))
+                    (if (zero? y) (if (exact? y) x (inexact x)) (loop2 y (modulo x y))))
                   (cdr args)))))
 
     (define (%string-cmp a b)
