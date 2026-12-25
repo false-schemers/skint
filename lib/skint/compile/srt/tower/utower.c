@@ -334,7 +334,9 @@ static int char_to_val(int c, unsigned radix)
   return (d >= 0 && (unsigned)d < radix) ? d : -1;
 }
 
-int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
+/* [cco] lower, as every exact digit path spells them -- notes.md [39].  The
+   callers here are the bignum walks; an inexact number's text is $dn's. */
+int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('a' + (x - 10))); }
 
 
 
@@ -3638,7 +3640,7 @@ char *inttostr(char *buffer, size_t len, numt_t xt, const nump_t *xp, int radix)
     char *pc = buffer + len;
     for (*--pc = 0; lx > 0; lx /= radix) {
       int d = (int)(lx % radix);
-      *--pc = d < 10 ? '0' + d : 'A' + d-10;
+      *--pc = d < 10 ? '0' + d : 'a' + d-10; /* [cco] lower -- notes.md [39] */
     }
     if (getfix(xp) == 0) *--pc = '0';
     else if (getfix(xp) < 0 && pc > buffer) *--pc = '-';

@@ -363,7 +363,18 @@ static obj_t strtoflo(const char *ps, int radix)
   if (strncmp_ci(ps, "-nan.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL - HUGE_VAL);
   if (*p == '+' || *p == '-') p++;
   if (*p == '.') p++;
-  if (*p < '0' || *p > '9') return (obj_t)0;
+  /* [cco] a digit IN THIS RADIX, not a decimal one: a hexadecimal float
+     begins with a letter as often as not, and (string->number "ff.0" 16)
+     has to read back what (number->string 255.0 16) writes -- R7RS 6.2.7.
+     A letter that is not a digit here is still refused, which is what
+     keeps inf, nan and C's 0x out. */
+  {
+    int c0 = (unsigned char)*p, dig0 = -1;
+    if (c0 >= '0' && c0 <= '9') dig0 = c0 - '0';
+    else if (c0 >= 'a' && c0 <= 'z') dig0 = c0 - 'a' + 10;
+    else if (c0 >= 'A' && c0 <= 'Z') dig0 = c0 - 'A' + 10;
+    if (dig0 < 0 || dig0 >= radix) return (obj_t)0;
+  }
   if (num_inex_markers(radix) == NULL) return (obj_t)0;
   /* errno is saved around the dispatch: text that is not a number is #f
      here and not an error, so nothing of the parse may leak out */

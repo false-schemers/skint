@@ -198,15 +198,16 @@ static double po2b_atod(const char *s, char **endp, int bbits)
 #define GN_DIG_MAX (1 + (DBL_MANT_DIG - 1) + 4)
 #define GN_BUFSIZE (DBL_MANT_DIG + GN_DIG_MAX + 32)
 
-static int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
+/* [cco] upper case only in mode 'a', as n.c has it -- notes.md [39] */
+static int gn_digit(int x, int uc) { return (char)(x < 10 ? ('0' + x) : ((uc ? 'A' : 'a') + (x - 10))); }
 
 /* render the exponent in a specific radix (2 to 16) */
-static char *render_exp(long val, int radix, char *out)
+static char *render_exp(long val, int radix, char *out, int uc)
 {
   char tmp[64];
   int i = 0, j = 0, neg = 0;
   if (val < 0) { neg = 1; val = -val; }
-  do { tmp[i++] = gn_digit((int)(val % (long)radix)); val /= (long)radix; } while (val > 0);
+  do { tmp[i++] = gn_digit((int)(val % (long)radix), uc); val /= (long)radix; } while (val > 0);
   if (neg) out[j++] = '-';
   while (i > 0) out[j++] = tmp[--i];
   out[j] = '\0';
@@ -217,6 +218,7 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
 {
   double f, adj;
   int neg, e, rem, i, pos, ndig;
+  int uc = (mode == 'a'); /* [cco] no caller sends it; n.c has one */
   int base = 1 << bbits;
   int dig[GN_DIG_MAX], last_nz;
   int len_std, len_shift, shift, fixed;
@@ -344,7 +346,7 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
   } else {
     /* 'e' format uses base-radix exponent */
     long base_exp = bin_exp_at_dot / (long)bbits;
-    render_exp(base_exp, base, val_part); /* does not print '+' */
+    render_exp(base_exp, base, val_part, uc); /* does not print '+' */
     strcpy(&exp_part[1], val_part);
   }
 
@@ -374,7 +376,7 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
   if (fixed) {
     if (shift >= 0) {
       for (i = 0; i <= shift || i <= last_nz; i++) {
-        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0);
+        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0, uc);
         if (i == shift) buf[pos++] = '.';
       }
       if (buf[pos-1] == '.') buf[pos++] = '0';
@@ -382,14 +384,14 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
       int abs_shift = -shift;
       buf[pos++] = '0'; buf[pos++] = '.';
       for (i = 0; i < abs_shift - 1; i++) buf[pos++] = '0';
-      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
   } else {
-    buf[pos++] = gn_digit(dig[0]);
+    buf[pos++] = gn_digit(dig[0], uc);
     if (last_nz > 0) {
       buf[pos++] = '.';
-      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
     strcat(buf, exp_part);

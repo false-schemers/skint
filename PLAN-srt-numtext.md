@@ -162,6 +162,30 @@ resolution rules that bit the tower header before apply here too.
 formatter and the bare flonum formatter the same code, which is the condition
 I had to arrange by hand this week.
 
+**Stages 2 and 3 are done as well** (18 December).  Stage 2: `utower.c` gave up
+its copy of the layer, 458 lines, and `strtoflo`, `comptostr` and `gnumfmtsize`
+call $dn -- which is what `opt/n_tower.c` does with n.c.  The tower wasm module
+went from 243,082 to 240,427 bytes, so the duplicate left the binary and not only
+the source.  Stage 3: the towerless parser is now `num_inex_markers`,
+`num_prefixes`, `strtoint`, `strtoflo` and `apply_exness` under
+`cstring_to_number`, which is `strtoreal`'s decomposition with `strtoreal`'s
+names, and `num_ci_eq` is gone in favour of `strncmp_ci`, now in $dn and called
+by both scanners.  The route is chosen the way n.c chooses it, from a set of
+inexactness markers that depends on the radix, which is what makes the two
+special cases unnecessary: the leading-dot decimal routes on its dot, `1e2` in
+radix 16 is the integer 482 because `e` is a digit there rather than a marker,
+and the `0x` guard is not needed because `x` marks nothing and the token goes to
+the integer walk, which refuses it.
+
+The net for stage 3 was a 102-row probe over every prefix pair, marker shape and
+token edge: before the restructure the tower half was identical to its
+interpreter on all 102 and the plain half differed on four, and after it the
+same is true, row for row.  Those four are the towerless interpreter's C-isms,
+kept out on purpose: `nan`, `inf` and `+inf` are numbers there because its
+inexact reader is `strtod`, and `(string->number "0x10" 16)` is 16 because its
+exact reader is `strtol`.  A tower interpreter answers `#f` to all four, and so
+does this runtime.
+
 **Stage 3, the towerless parser.** Restructure `cstring_to_number` onto
 `strtoreal`'s shape: the prefix loop, then an integer attempt, then the
 flonum. `num_ci_eq` goes in favour of `strncmp_ci`. This is the stage with
@@ -169,9 +193,35 @@ real behavioural risk, and it is also the one that would have prevented the
 exactness-prefix and out-of-range findings from being different work in two
 places.
 
+**Stage 4 is done too.**  With their comments stripped the two `number_to_string`
+bodies are 16 and 21 code lines and differ in three places, each of which is a
+difference between the interpreters' own `ntos` and each of which now says so in
+a comment that names the line it follows: the extra kinds in the type test, the
+position of the radix check (the tower checks up front and so covers an inexact,
+where the towerless copy checks inside the exact arm and leaves an inexact to the
+formatter), and the `tower_text` route with its refusal.  Everything else -- the
+buffer, the radix argument, the exact arm, the inexact arm, the return -- is line
+for line the same.  `string_to_number` is 4 lines against 8, differing only by the
+`RA_PENDING` handling that is the tower copy's reason for existing, and the radix
+argument of all three `string->number` entries now goes through one `radix_arg`
+per module rather than three copies of the test.
+
 **Stage 4, the entries.** Make the two `number_to_string` bodies differ only
 where their interpreters differ, and give the three `string->number` entries
 one radix check between them.
+
+## A packaging trap, found while doing stage 1
+
+skomp's `pre/import.ssc` brings the runtime across with a **hand-written list**:
+`'("srt/scmi.c" "srt/scmi.mvh" "srt/scmn.mvh" "srt/scmrt.c" "srt/scmrt.h"
+"srt/scmrt.mvh")`, and the comment under it says "compiled modules name only
+$scmrt and $scmi as system modules".  That stopped being true when $srtm arrived
+on this branch, and $dn and $utower are not in it either.  Anyone refreshing skomp
+from compile-tower has to extend that list -- `dn.*`, `srtm.*`, `utower.h` and
+`tower/*` -- and fix the comment, or deriving it from the directory the way the
+same file already derives compiler units from `compile.sld` and shadow libraries
+from `cups-front.scm`.  Nothing in skint's own gates would catch this: it is
+skomp's copy of the tree that would come up short.
 
 ## What should stay different
 

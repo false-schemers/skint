@@ -1516,8 +1516,9 @@ beside the payload, so a zero in the middle is an ordinary character there.
 
 ### [39] One case for the digits above nine
 
-`gn_digit` in `n.c` and the copy of it in `lib/skint/compile/srt/scmrt.c`; `gn_digit`'s callers
-and `inttostr` in `opt/n_tower.c`.
+`gn_digit` in `n.c` and the copies of it in `lib/skint/compile/srt/dn.c` and
+`lib/skint/compile/srt/tower/utower.c`; `gn_digit`'s callers and `inttostr` in
+`opt/n_tower.c`, and `inttostr` again in `tower/utower.c`.
 
 `number->string` had four paths to a digit and did not spell them alike. A fixnum went through a
 loop in `i.c` and came out lower case. A flonum in radix 2, 4, 8 or 16 went through `po2b_dtoa`,
