@@ -5301,189 +5301,47 @@ numt_t gnumdenom(nump_t *zp, numt_t xt, const nump_t *xp)
   /*NOTREACHED*/ return 0;
 }
 
-/* [cco] An operation on a bignum and an integral flonum, done on exact
- * integers and answered inexactly: the bignum may be past the range of a
- * double, and is past its precision in any case. */
-static numt_t gnumintop(numt_t (*op)(nump_t *, numt_t, const nump_t *, numt_t, const nump_t *),
-                        nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
+/* The four integer divisions, op saying which.  A flonum operand is taken as
+ * the exact integer it is and the answer comes back a flonum, so a bignum
+ * loses nothing on the way, whether to range or to precision.  One that is
+ * not an integer is refused. [cco] */
+static numt_t gnumidiv(numt_t (*op)(nump_t *, numt_t, const nump_t *, numt_t, const nump_t *),
+                       nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
 {
-  nump_t ep[2], rp[2]; numt_t et, rt; double d;
-  et = dtorat(ep, isflo(xt) ? getflo(xp) : getflo(yp));
-  rt = isflo(xt) ? (*op)(rp, et, ep, yt, yp) : (*op)(rp, xt, xp, et, ep);
-  numfini(et, ep);
+  nump_t ap[4], bp[4], rp[2]; numt_t at, bt, rt = NUMT_NONE; double d;
+  if (isint(xt) && isint(yt)) return (*op)(zp, xt, xp, yt, yp);
+  if (isflo(yt) && getflo(yp) == 0.0) return setflo(zp, HUGE_VAL-HUGE_VAL);
+  at = gnumtoe(ap, xt, xp); bt = gnumtoe(bp, yt, yp);
+  if (isint(at) && isint(bt)) rt = (*op)(rp, at, ap, bt, bp);
+  numfini(at, ap); numfini(bt, bp);
   if (!rt) return setfail(EDOM);
   d = inttod(rt, rp);
   numfini(rt, rp);
   return setflo(zp, d);
 }
 
-/* [cco] is this a pair for gnumintop?  A zero flonum is left to the doubles */
-static int isintmix(numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
-{
-  if (isbig(xt) && isflo(yt)) return flisint(getflo(yp)) && getflo(yp) != 0.0;
-  if (isflo(xt) && isbig(yt)) return flisint(getflo(xp));
-  return 0;
-}
-
-/* z = gcd(x, y)  [integer numbers only; result is always non-negative] */
-/* NB: gnumgcd(0,0)=0; result is inexact if either arg is inexact */
-numt_t gnumgcd(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
-{
-  if (!xt || !yt) return setfail(EDOM);
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(NUMT_IS_VALID(yt));  /* unsupported number type */
-  if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isflo(xt) || isflo(yt)) {
-    /* inexact: convert to exact, compute gcd, return as inexact */
-    double xd, yd;
-    if (isbig(xt) ? flisint(getflo(yp)) : isbig(yt) && flisint(getflo(xp)))
-      return gnumintop(&intgcd, zp, xt, xp, yt, yp);
-    xd = isflo(xt) ? getflo(xp) : rattod(xt, xp);
-    yd = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    /* use floating-point gcd via fmod (only valid for integral floats) */
-    xd = fabs(xd); yd = fabs(yd);
-    /* [cco] finite ones: a remainder of an infinity never comes to zero */
-    if (!flisint(xd) || !flisint(yd)) return setfail(EDOM);
-    if (xd == 0.0) return setflo(zp, yd);
-    while (yd != 0.0) { double t = fmod(xd, yd); xd = yd; yd = t; }
-    return setflo(zp, xd);
-  } else if (!isint(xt) || !isint(yt)) {
-    return setfail(EDOM);
-  } else {
-    /* both exact integers */
-    nump_t axp[1]; numt_t axt = intabs(axp, xt, xp);
-    nump_t ayp[1]; numt_t ayt = intabs(ayp, yt, yp);
-    numt_t zt = intgcd(zp, axt, axp, ayt, ayp);
-    numfini(axt, axp); numfini(ayt, ayp);
-    return zt;
-  }
-  /*NOTREACHED*/ return 0;
-}
-
-/* z = lcm(x, y)  [integer numbers only; result is always non-negative] */
-/* NB: lcm(0,y)=lcm(x,0)=0; result is inexact if either arg is inexact */
-numt_t gnumlcm(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
-{
-  if (!xt || !yt) return setfail(EDOM);
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(NUMT_IS_VALID(yt));  /* unsupported number type */
-  if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isflo(xt) || isflo(yt)) {
-    double xd = isflo(xt) ? getflo(xp) : rattod(xt, xp);
-    double yd = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    double ax = fabs(xd), ay = fabs(yd), g, tmp;
-    if (!flisint(ax) || !flisint(ay)) return setfail(EDOM);
-    if (ax == 0.0 || ay == 0.0) return setflo(zp, 0.0);
-    g = ax; tmp = ay; 
-    while (tmp != 0.0) { double t = fmod(g, tmp); g = tmp; tmp = t; }
-    return setflo(zp, (ax / g) * ay);
-  } else if (!isint(xt) || !isint(yt)) {
-    return setfail(EDOM);
-  } else {
-    /* lcm(x,y) = |x*y| / gcd(x,y) */
-    nump_t axp[1]; numt_t axt = intabs(axp, xt, xp);
-    nump_t ayp[1]; numt_t ayt = intabs(ayp, yt, yp);
-    nump_t gp[1], qp[1]; numt_t gt, qt, zt;
-    if ((isfix(axt) && getfix(axp) == 0) || (isfix(ayt) && getfix(ayp) == 0)) {
-      numfini(axt, axp); numfini(ayt, ayp);
-      return setfix(zp, 0);
-    }
-    gt = intgcd(gp, axt, axp, ayt, ayp);
-    qt = intquo(qp, axt, axp, gt, gp);
-    zt = intmul(zp, qt, qp, ayt, ayp);
-    numfini(axt, axp); numfini(ayt, ayp);
-    numfini(gt, gp); numfini(qt, qp);
-    return zt;
-  }
-  /*NOTREACHED*/ return 0;
-}
-
 /* z = truncate-quotient(x, y)  [integer real numbers only] */
 numt_t gnumtquo(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
 {
-  if (!xt || !yt) return setfail(EDOM);
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(NUMT_IS_VALID(yt));  /* unsupported number type */
-  if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isintmix(xt, xp, yt, yp)) {
-    return gnumintop(&intquo, zp, xt, xp, yt, yp);
-  } else if (isflo(xt) || isflo(yt)) {
-    double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
-    double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    double i; modf(x/y, &i);
-    return setflo(zp, i);
-  } else if (!isint(xt) || !isint(yt)) {
-    return setfail(EDOM);
-  } else {
-    return intquo(zp, xt, xp, yt, yp);
-  }
-  /*NOTREACHED*/ return 0;
+  return gnumidiv(&intquo, zp, xt, xp, yt, yp);
 }
 
 /* z = truncate-remainder(x, y)  [integer real numbers only] */
 numt_t gnumtrem(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
 {
-  if (!xt || !yt) return setfail(EDOM);
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(NUMT_IS_VALID(yt));  /* unsupported number type */
-  if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isintmix(xt, xp, yt, yp)) {
-    return gnumintop(&intrem, zp, xt, xp, yt, yp);
-  } else if (isflo(xt) || isflo(yt)) {
-    double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
-    double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    double r = fmod(x, y);
-    return setflo(zp, (r == 0.0) ? 0.0 : r);
-  } else if (!isint(xt) || !isint(yt)) {
-    return setfail(EDOM);
-  } else {
-    return intrem(zp, xt, xp, yt, yp);
-  }
-  /*NOTREACHED*/ return 0;
+  return gnumidiv(&intrem, zp, xt, xp, yt, yp);
 }
 
 /* z = floor-quotient(x, y)  [integer real numbers only] */
 numt_t gnumfquo(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
 {
-  if (!xt || !yt) return setfail(EDOM);
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(NUMT_IS_VALID(yt));  /* unsupported number type */
-  if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isintmix(xt, xp, yt, yp)) {
-    return gnumintop(&intfquo, zp, xt, xp, yt, yp);
-  } else if (isflo(xt) || isflo(yt)) {
-    double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
-    double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    return setflo(zp, floor(x/y));
-  } else if (!isint(xt) || !isint(yt)) {
-    return setfail(EDOM);
-  } else {
-    return intfquo(zp, xt, xp, yt, yp);
-  }
-  /*NOTREACHED*/ return 0;
+  return gnumidiv(&intfquo, zp, xt, xp, yt, yp);
 }
 
 /* z = floor-remainder(x, y)  [integer real numbers only] */
 numt_t gnumfrem(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
 {
-  if (!xt || !yt) return setfail(EDOM);
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(NUMT_IS_VALID(yt));  /* unsupported number type */
-  if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isintmix(xt, xp, yt, yp)) {
-    return gnumintop(&intfrem, zp, xt, xp, yt, yp);
-  } else if (isflo(xt) || isflo(yt)) {
-    double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
-    double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    double r = fmod(x, y);
-    if (r != 0.0 && ((r < 0.0) != (y < 0.0))) r += y;
-    return setflo(zp, (r == 0.0) ? 0.0 : r);
-  } else if (!isint(xt) || !isint(yt)) {
-    return setfail(EDOM);
-  } else {
-    return intfrem(zp, xt, xp, yt, yp);
-  }
-  /*NOTREACHED*/ return 0;
+  return gnumidiv(&intfrem, zp, xt, xp, yt, yp);
 }
 
 /* q = integer-sqrt(x), r = x - q*q  [non-negative integer real numbers only] */

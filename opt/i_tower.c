@@ -871,7 +871,7 @@ define_instruction(angl) {
   } else if (likely(is_flonum(ac))) {
     double x = get_flonum(ac);
     int neg = (x == 0.0) ? zero_is_neg(x) : x < 0.0;
-    ac = hp_flonum_obj(neg ? M_PI : 0.0);
+    if (likely(x == x)) ac = hp_flonum_obj(neg ? M_PI : 0.0); /* else NaN as is */
     gonexti(); 
   } else if (likely(is_bignum(ac))) { 
     ac = (bnsign(get_bignum(ac)) < 0) ? hp_flonum_obj(M_PI) : fixnum_obj(0); 

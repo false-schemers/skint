@@ -1687,3 +1687,31 @@ as the difference was large.
 
 The divisors concerned are the products of 2^32 - 1 and a power of two that take more than one
 limb, such as `#xFFFFFFFF00000000`.
+
+### [44] What rounding an operand leaves out
+
+`opt/n_tower.c`, `bnrresid`, `powdr`, `powrd`, `exprd`, `realmix`.
+
+A power magnifies the error of its operands.  If the base is rounded to a double first, its
+relative error is multiplied by the exponent.  If the exponent is rounded, the error is
+multiplied by the logarithm of the result, which can be as large as 700.  A result can then be
+several hundred units off in the last place although `pow` itself is accurate.
+
+`bnrresid` computes what the rounding left out.  For an exact x and the double m next to it,
+it returns r such that x = m * (1 + r).  The difference is taken in exact arithmetic, so r is
+accurate to a double's precision.  `pow(m, y)` is then multiplied by e^(y * r), which for a
+small argument is 1 + y * r.  `powdr` does this for an exact exponent, and `powrd` for an exact
+base and optionally the exponent as well.  `exprd` does it for `exp` of a ratio.
+
+`powrd` also takes a base outside the range of a double.  Such a base is split into a mantissa
+and a power of two, 2^e.  The product e * y has to be exact, because its fraction goes into the
+result.  It is computed in two parts, with y split at 24 bits.
+
+`realmix` handles an operation on a flonum and an exact number outside the range of a flonum.
+Converting the exact number first gives an infinity or a zero, and then `(* 1e-300 (expt 10
+400))` is an infinity instead of 1e100.  If the flonum is finite, the operation is done in
+exact arithmetic and the result is rounded.  If the flonum is an infinity, a NaN, or a zero
+that multiplies or divides, only the sign of the exact number matters.
+
+The copy in `srt/tower/utower.c` does none of this.  It is meant to be small, and an error of
+this kind is acceptable there.

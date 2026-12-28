@@ -224,8 +224,6 @@ extern numt_t gnumtrunc(nump_t *zp, numt_t xt, const nump_t *xp);
 extern numt_t gnumround(nump_t *zp, numt_t xt, const nump_t *xp);
 extern numt_t gnumnumer(nump_t *zp, numt_t xt, const nump_t *xp);
 extern numt_t gnumdenom(nump_t *zp, numt_t xt, const nump_t *xp);
-extern numt_t gnumgcd(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp);
-extern numt_t gnumlcm(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp);
 extern numt_t gnumtquo(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp);
 extern numt_t gnumtrem(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp);
 extern numt_t gnumfquo(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp);

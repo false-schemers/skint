@@ -1034,11 +1034,6 @@ int fndiv(fatnum4r_t *fz, const fatnum_t *fx, const fatnum_t *fy)
     if (zt == NUMT_NONE) setmsg(fz, "/: domain error");
     fz->t = zt; return fndone(zt); }
 
-int fngcd(fatnum4r_t *fz, const fatnum_t *fx, const fatnum_t *fy)
-  { numt_t zt = gnumgcd(fz->u.p, fx->t, fx->p, fy->t, fy->p);
-    if (zt == NUMT_NONE) setmsg(fz, "gcd: domain error");
-    fz->t = zt; return fndone(zt); }
-
 int fnquo(fatnum4r_t *fz, const fatnum_t *fx, const fatnum_t *fy)
   { numt_t zt = gnumtquo(fz->u.p, fx->t, fx->p, fy->t, fy->p);
     if (zt == NUMT_NONE) setmsg(fz, "truncate-quotient: domain error");
