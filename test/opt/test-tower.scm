@@ -13523,5 +13523,44 @@
 (test #t (near? (log 1000000000001/1000000000000 10) 4.3429448190303463e-13))
 (test #t (near? (log (/ (+ (expt 10 30) 1) (expt 10 30)) 10) 4.342944819032518e-31))
 
+; a real has no imaginary part: the sign of a zero, and with it the branch, stays
+(test '(0.0+2.0i 0.0+2.0i 0.0-2.0i 0.0-2.0i)
+      (list (sqrt (* 2.0 -2.0+0.0i)) (sqrt (* -2.0+0.0i 2)) (sqrt (* 2 -2.0-0.0i)) (sqrt (* -2.0-0.0i 2.0))))
+(test 0.0+3.141592653589793i (log (* 1/2 -2.0+0.0i)))
+(test '(-4.0-0.0i -4.0-0.0i -4.0-0.0i -4.0+0.0i)
+      (list (+ -5 1.0-0.0i) (+ 1.0-0.0i -5.0) (- 5 9.0+0.0i) (- -3.0+0.0i 1)))
+(test '(0.5-0.0i 0.5+0.0i -0.5+0.0i 0.0-0.5i) 
+      (list (/ 1.0 2.0+0.0i) (/ 1 2.0-0.0i) (/ 1.0 -2.0-0.0i) (/ 1 0.0+2.0i)))
+(test 0.1-0.2i (/ 1 2.0+4.0i))
+(test 0.2-0.1i (/ 1.0 4.0+2.0i))
+(test +inf.0+0.0i (* 2 +inf.0+0.0i))
+; an exact number past the range of a double
+(test #t (cnear? (* (expt 2 1024) 1e-310+1e-320i) 1.7976931348623104e-2 1.7976731214730535e-12))
+(test 5.562684646268003e-309+1.1125369292536007e-308i (/ 1.0+2.0i (expt 2 1024)))
+(test -1e-100-1e-100i (* (/ -1 (expt 10 400)) 1e300+1e300i))
+(test 5e99-5e99i (/ (expt 10 400) 1e300+1e300i))
+
+; powers with huge exponents, functions of exact complex numbers
+(test 1.0 (expt 1.0 (/ (expt 10 400) 3)))
+(define (fails? th) (guard (e [#t #t]) (th) #f))
+(test '(#t #t #t) 
+      (map (lambda (z) (fails? (lambda () (expt z (expt 10 12))))) '(1+i 1/2+i -3-2i)))
+(test '(#t #t) (map (lambda (n) (fails? (lambda () (expt 7+i n)))) (list -1000000000000 (expt 10 30))))
+(test '(1 +i -1 -i -i 1 +i) 
+      (map (lambda (z n) (expt z n)) '(+i +i +i +i -i -i -i) 
+           (list (expt 10 30) (+ (expt 10 30) 1) -2 -1 (+ (expt 10 30) 1) 4 -1)))
+(test 0+32i (expt 1+i 10))
+(test '(0.0 +inf.0 +inf.0 #t) 
+      (let ([s (sin +800i)] [c (cos +800i)])
+        (list (real-part s) (imag-part s) (real-part c) (zero? (imag-part c)))))
+(test #t (near? (real-part (sin (make-rectangular (/ 1 (expt 10 100)) 720))) 2.4603504651319078e212))
+(test #t (cnear? (exp 2101/3+1i) (* (exp 2101/3) (cos 1.0)) (* (exp 2101/3) (sin 1.0))))
+(test '(+inf.0 +inf.0) (map magnitude '(+inf.0+nan.0i +nan.0-inf.0i)))
+
+; logarithms of zero and to base one
+(test '(#t #t #t #t #t #t #t #t) 
+      (map (lambda (x b) (fails? (lambda () (log x b)))) '(0 0 0 0 2 2 1 1/2) '(2 10 0 1 0 1 1 1)))
+(test '(-inf.0 0.0 0) (list (log 0.0 2) (log 1 2) (log 1 10)))
+
 
 (test-end)

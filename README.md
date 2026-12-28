@@ -153,6 +153,10 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      read does not wait after such an answer. The promise holds for strings, bytevectors and files. It
      does not hold for a pipe or a terminal, where the read waits if no input has arrived. A text port
      reads a line at a time, so the read also waits if only a part of a line has arrived
+  *  `random-integer` of `(srfi 27)` and the generators made by `random-source-make-integers` accept a
+     range of at most 536870912 (2^29) in every build, where SRFI 27 allows any positive integer.
+     `random-source-make-reals` accepts only an inexact unit, and signals an error for a unit finer than
+     the step of its generator, about 2.3e-10
   *  `(scheme base)` exports `library`, which is not in its list in R7RS (appendix A). `cond-expand`
      recognizes `library`, like `and`, `or`, `not` and `else`, by its binding and not by its spelling,
      so the name has to be bound where a `(library ...)` requirement is used. A program that is run with

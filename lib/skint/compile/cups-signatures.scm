@@ -24,8 +24,12 @@
       ;; fixnum arithmetic / bitwise / shifts: fx x fx -> fx, predicates -> bool
       (grp '(fx+ fx- fx* fxquotient fxremainder fxmodulo fxmodquo
              fxeucquo fxeucrem fxgcd fxand fxior fxxor fxnot fxsll fxsrl fxsra
-             fxmin fxmax fxabs fxneg)
+             fxmin fxmax fxabs fxneg fxeqv fxexpt fxlength fxbit-count)
            '(fx fx fx))
+      ;; the last argument is a box
+      (grp '(fxaddc fxsubc fxmulc) '(fx fx fx obj))
+      (grp '(fxfmar) '(fx fx fx fx fx))
+      (grp '(flmodf flfrexp) '(fl fl obj))
       (grp '(fx/ fxdiv) '(fx fx fx))
       (grp '(fx<? fx>? fx<=? fx>=? fx=? fx!=? fxzero? fxpositive? fxnegative?
              fxeven? fxodd?)

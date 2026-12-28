@@ -241,6 +241,7 @@ void cmath_sin(double rx, double ix, double *prz, double *piz)
 {
   double sh, ch, srx = sin(rx), crx = cos(rx);
   tw_sinhcosh(ix, &sh, &ch);
+  if (srx == 0.0) ch = 1.0; /* [cco] ch may be infinite */
   *prz = srx * ch;
   *piz = crx * sh;
 }
@@ -250,6 +251,7 @@ void cmath_cos(double rx, double ix, double *prz, double *piz)
 {
   double sh, ch, srx = sin(rx), crx = cos(rx);
   tw_sinhcosh(ix, &sh, &ch);
+  if (srx == 0.0) sh = tw_copysign(1.0, sh); /* [cco] sh may be infinite */
   *prz = crx * ch;
   *piz = -(srx * sh);
 }
@@ -5074,6 +5076,9 @@ numt_t gnumadd(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t 
     return rectadd(zp, xt, xp, yt, yp);
   gnumtodd(xt, xp, &rx, &ix);
   gnumtodd(yt, yp, &ry, &iy);
+  /* [cco] a real has no imaginary part; -0.0 is what adds nothing */
+  if (isreal(xt)) ix = -0.0;
+  if (isreal(yt)) iy = -0.0;
   return NUMT_MKCOM(setflo(zp, rx+ry), setflo(&zp[2], ix+iy));
 }
 
@@ -5092,6 +5097,7 @@ numt_t gnumsub(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t 
     return rectsub(zp, xt, xp, yt, yp);
   gnumtodd(xt, xp, &rx, &ix);
   gnumtodd(yt, yp, &ry, &iy);
+  if (isreal(xt)) ix = -0.0; /* see gnumadd */
   return NUMT_MKCOM(setflo(zp, rx-ry), setflo(&zp[2], ix-iy));
 }
 
@@ -5099,12 +5105,15 @@ numt_t gnumsub(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t 
  * the full formula would multiply it by an infinity and answer a NaN. */
 static void cmath_cmul(double ar, double ai, double br, double bi, double *cr, double *ci)
 {
+  /* [cco] the shortcuts are for a zero times an infinity only: the full
+   * formula has the right signs of zeros */
+  *cr = ar * br - ai * bi;
+  *ci = ar * bi + ai * br;
+  if (*cr == *cr && *ci == *ci) return;
   if (bi == 0.0) { *cr = ar * br; *ci = ai * br; return; }
   if (ai == 0.0) { *cr = ar * br; *ci = ar * bi; return; }
   if (ar == 0.0) { *cr = -ai * bi; *ci = ai * br; return; }
   if (br == 0.0) { *cr = -ai * bi; *ci = ar * bi; return; }
-  *cr = ar * br - ai * bi;
-  *ci = ar * bi + ai * br;
 }
 
 /* z = x * y */
@@ -5124,7 +5133,9 @@ numt_t gnummul(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t 
     return rectmul(zp, xt, xp, yt, yp);
   gnumtodd(xt, xp, &rx, &ix);
   gnumtodd(yt, yp, &ry, &iy);
-  cmath_cmul(rx, ix, ry, iy, &rz, &iz);
+  if (isreal(xt)) rz = rx*ry, iz = rx*iy;
+  else if (isreal(yt)) rz = rx*ry, iz = ix*ry;
+  else cmath_cmul(rx, ix, ry, iy, &rz, &iz);
   return NUMT_MKCOM(setflo(zp, rz), setflo(&zp[2], iz));
 }
 
@@ -5353,10 +5364,10 @@ numt_t gnumfrem(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t
 void gnumsqrti(numt_t *pqt, nump_t *qp, numt_t *prt, nump_t *rp,
                numt_t xt, const nump_t *xp)
 {
-  if (!xt) { errno = EDOM; *pqt = *prt = NUMT_NONE; return; }
-  assert(NUMT_IS_VALID(xt));  /* unsupported number type */
-  assert(isreal(xt));  /* gnumsqrti: complex number */
-  assert(gnumcmp0(xt, xp, NCMP_GE));  /* gnumsqrti: negative number */
+  /* [cco] an exact integer or a flonum, of nought or more */
+  if (!(isflo(xt) || isint(xt)) || !gnumcmp0(xt, xp, NCMP_GE)) {
+    errno = EDOM; *pqt = *prt = NUMT_NONE; return;
+  }
   if (isflo(xt)) {
     double x = getflo(xp), q = floor(sqrt(x));
     /* adjust for floating-point rounding near perfect squares */
@@ -5665,6 +5676,7 @@ numt_t gnumangl(nump_t *zp, numt_t xt, const nump_t *xp)
   if (isflo(xt)) {
     double x = getflo(xp);
     int neg = (x == 0.0) ? 1.0/x < 0.0 : x < 0.0; 
+    if (x != x) return setflo(zp, x); /* [cco] NaN */
     return setflo(zp, neg ? TW_PI : 0.0);
   } else if (israt(xt)) {
     return ratsign(xt, xp) < 0 ? setflo(zp, TW_PI) : setfix(zp, 0);

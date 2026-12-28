@@ -286,7 +286,7 @@
   (fx*) (fx/) (fxquotient) (fxremainder) (fx<?) (fx>?) (fx<=?)
   (fx>=?) (fx=?) (fx!=?) (fxmin) (fxmax) (fxneg) (fxabs)
   (fixnum->flonum %) (fixnum?) (fxmodquo) (fxmodulo)
-  (fxeucquo) (fxeucrem) (fxgcd) (fxexpt %) (fxsqrt) (fxnot)
+  (fxeucquo) (fxeucrem) (fxfmar) (fxgcd) (fxexpt %) (fxsqrt) (fxnot)
   (fxand) (fxior) (fxxor) (fxsll) (fxsrl) (fxsra) (flzero?) (%ckp ?) (%ckv ?) (%cks ?) (%ckc ?) (%cki ?) (%ckj ?) (%ckn ?) (flsign-bit) (flfrexp * ?) (flldexp %)
   (flpositive?) (flnegative?) (fleven?) (flodd?) (flinteger?)
   (flnan?) (flfinite?) (flinfinite?) (fl+ %) (fl- %) (fl* %)
@@ -390,7 +390,7 @@
   '(/                              ; a zero divisor
     floor-quotient floor-remainder truncate-quotient truncate-remainder
     quotient remainder modulo       ; separate integrables from the above
-    fx/ fxquotient fxremainder fxmodulo fxmodquo fxeucquo fxeucrem
+    fx/ fxquotient fxremainder fxmodulo fxmodquo fxeucquo fxeucrem fxfmar
     expt fxexpt                    ; (expt 0 -1)
     fxsqrt                         ; a negative argument
     exact inexact->exact           ; an infinity or a NaN
@@ -415,7 +415,28 @@
     bytevector-length            ; out of the payload
     ;; the two UTF-8 conversions check their argument and their range,
     ;; the way Skint's s8tos and ssto8 do [cco]
-    subutf8->string substring->utf8))
+    subutf8->string substring->utf8
+    ;; the fx and fl operations check their arguments [cco]
+    fx+ fx- fx* fxgcd fxabs fxneg fxmin fxmax
+    fx<? fx>? fx<=? fx>=? fx=? fx!=?
+    fxzero? fxpositive? fxnegative? fxeven? fxodd?
+    fxand fxior fxxor fxnot fxsll fxsrl fxsra
+    fixnum->flonum flonum->fixnum
+    fl+ fl- fl* fl/ flneg flabs flmin flmax flldexp
+    fl<? fl>? fl<=? fl>=? fl=? fl!=?
+    flzero? flpositive? flnegative? fleven? flodd?
+    flinteger? flnan? flfinite? flinfinite?
+    flquotient flremainder flmodquo flmodulo
+    flfloor flceiling fltruncate flround flsqrt flatan fllog
+    ;; and so do these [cco]
+    abs neg gcd floor ceiling truncate round inexact exact->inexact
+    even? odd? nan? finite? infinite?
+    char-upcase char-downcase char-foldcase digit-value
+    char-whitespace? char-lower-case? char-upper-case? char-alphabetic?
+    char-numeric? char=? char<? char>? char<=? char>=?
+    char->integer integer->char
+    make-list make-vector make-string make-bytevector string bytevector
+    symbol->string number->string))
 
 ;; a primapp's prim is an integrable index here, but not every caller has
 ;; checked that; integrable-global throws on an index it does not know, so

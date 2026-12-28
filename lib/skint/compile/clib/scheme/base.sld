@@ -964,7 +964,9 @@
    ;; chosen for size, and nothing there can leave the exact integers.
    ;; [cco]
    (define (exact-integer-sqrt x)
-     (cond [(< x 2) (values x 0)]
+     (cond [(not (and (integer? x) (>= x 0)))
+            (error "exact-integer-sqrt: domain error" x)]
+           [(< x 2) (values x 0)]
            [else
             (let loop ([s (quotient x 2)])
               (let ([t (quotient (+ s (quotient x s)) 2)])
@@ -1641,7 +1643,7 @@
       (set-car! (list-tail l k) obj))
 
     (define (even? n) (zero? (modulo n 2)))
-    (define (odd? n) (not (zero? (modulo n 2))))
+    (define (odd? n) (= (modulo n 2) 1))
 
     ;; every number is complex, with the tower or without it
     (define (complex? x) (number? x))
@@ -1677,7 +1679,9 @@
        ;; reaches an integer-valued flonum in at most ~1100 steps
        (define (%num-den q)
          (let loop ([x q] [d 1.0])
-           (if (= x (truncate x)) (cons x d) (loop (* x 2.0) (* d 2.0)))))
+           (cond [(not (= (- x x) 0)) (cons x x)] ; [cco] NaN, infinities
+                 [(= x (truncate x)) (cons x d)]
+                 [else (loop (* x 2.0) (* d 2.0))])))
        (define (numerator q)
          (if (exact? q) q (car (%num-den q))))
        (define (denominator q)

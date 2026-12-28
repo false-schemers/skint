@@ -306,6 +306,7 @@
               (r-error p "unsupported numerical vector type in compiled programs" ts)))
 
         (define (sub-read-exactness-marker ec)
+          (when (eof-object? (peek-char p)) (r-error p "end of file after a number prefix")) ; [cco]
           (let ([t (get-token (read-char p))])
             (unless (string? t) (r-error p "random token after number prefix --" t))
             ;; One prefix of each kind is allowed and in either order, so the token may
@@ -348,7 +349,8 @@
                     [else (r-error p "invalid terminator for #N notation")]))))
 
         (define (sub-read-settings top)
-          (cond [(memv (peek-char p) '(#\space #\/))
+          (cond [(eof-object? (peek-char p)) (r-error p "end of file after #!")] ; [cco]
+                [(memv (peek-char p) '(#\space #\/))
                  (read-line p) (sub-read top)]
                 [else
                  (let ([name (get-symbol)])

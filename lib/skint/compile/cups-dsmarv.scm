@@ -444,10 +444,15 @@
      ;; (reserve words bytes): collect unless the heap can cover the
      ;; request.  Both operands are i32: a reserve for a vector of
      ;; runtime length is computed, a constant one passes (imm-i32 n).
+     ;; (reserve words (wide b)) has the bytes as an i64, for a list as
+     ;; long as another object, where they need not fit an i32.
      (list 'if
            (list 'ptr.lt_u '(local.get $hp)
-                 (list 'ptr.add '(global.get $scmrt:heap_limit)
-                       (ds-opnd (caddr form))))
+                 (if (eq? (car (caddr form)) 'wide)
+                     (list 'ptr.add64 '(global.get $scmrt:heap_limit)
+                           (cadr (caddr form)))
+                     (list 'ptr.add '(global.get $scmrt:heap_limit)
+                           (ds-opnd (caddr form)))))
            (list 'then
                  (list 'local.set '$hp
                        (list 'call '$scmrt:collect
@@ -859,6 +864,7 @@
          [exp (beta-substitute exp #f #f)]
          [exp (name-init-chain-lets exp)]
          [exp (lift-quoted-constants exp)])
+    (ds-infer-types! exp)
     exp))
 
 ;;; ---------------------------------------------------------------
@@ -1550,7 +1556,7 @@
 ;;
 ;; The test is on the MACRO and not on the Scheme name, because
 ;; several fx and fl names map onto a generic macro ((fxmodulo . mod),
-;; (flmodquo . fquo), (flsin . gsin)), and what decides is the macro
+;; (flexpt . expt), (flsin . gsin)), and what decides is the macro
 ;; that is emitted. [cco]
 (define *ds-tower-reserve-words* 2)
 
@@ -1593,7 +1599,7 @@
     (fxmodquo . imqu) (fxmin . imin) (fxmax . imax)
     (fl=? . jeq) (fl<? . jlt) (fl>? . jgt) (fl<=? . jle)
     (fl>=? . jge) (fl!=? . jne) (flexpt . expt) (flldexp . jldexp)
-    (flquotient . jquo) (flmodquo . fquo) (flmodulo . fmod)
+    (flquotient . jquo) (flmodquo . jmqu) (flremainder . jrem) (flmodulo . jmlo)
     (fxgcd . fxgcd) (flgcd . flgcd) (fxexpt . fxexpt)
     (fxeqv . ieqv)
     (< . lt) (<= . le) (> . gt) (>= . ge) (= . eq)
@@ -1702,6 +1708,179 @@
   '((make-rectangular . gmkrec) (make-polar . gmkpol)
     (bitwise-and . gband) (bitwise-ior . gbior) (bitwise-xor . gbxor)
     (arithmetic-shift . gash) (flexpt . jpow)))
+
+;; THE CHECKS OF THE FX AND FL OPERATIONS are made here and not in their
+;; macros, because only here is it known what the operand is: a check is
+;; left out where ds-exp-type has the answer.  What an operation takes is
+;; in its signature (cups-signatures.scm).  Without the tower the bitwise
+;; operations are the fx ones by other names. [cco]
+(define (ds-check-type name k) ; => fx, fl, or #f
+  (if (and (not (ds-tower?))
+           (memq name '(bitwise-and bitwise-ior bitwise-xor bitwise-not
+                        arithmetic-shift integer-length bit-count)))
+      'fx
+      (let* ([s (symbol->string name)]
+             [args (and (> (string-length s) 2)
+                        (member (substring s 0 2) '("fx" "fl" "fi"))
+                        (sig-args (integrable-signature name)))])
+        (and (pair? args)
+             (let ([t (list-ref args (min k (- (length args) 1)))])
+               (and (memq t '(fx fl)) t))))))
+
+(define (ds-check-opnd! t opnd)
+  (ds-e (list 'rt1 (if (eq? t 'fx) "cki" "ckj") opnd)))
+
+;; opnds: where the values of rands are, once all have been evaluated
+(define (ds-check-opnds! name opnds rands)
+  (let ([todo (let loop ([os opnds] [rs rands] [k 0])
+                (if (null? os) '()
+                    (let ([t (ds-check-type name k)] [more (loop (cdr os) (cdr rs) (+ k 1))])
+                      (if (and t (not (eq? t (ds-exp-type (car rs)))))
+                          (let ([c (cons t (car os))])
+                            (if (member c more) more (cons c more)))
+                          more))))])
+    (let loop ([cs todo])
+      (cond [(null? cs)]
+            [(and (pair? (cdr cs)) (eq? (caar cs) 'fx) (eq? (caadr cs) 'fx))
+             (ds-e (list 'marv (list '$scmi:ckii (ds-val (cdar cs)) (ds-val (cdadr cs)))))
+             (loop (cddr cs))]
+            [else (ds-check-opnd! (caar cs) (cdar cs)) (loop (cdr cs))]))))
+
+;; WHAT IS KNOWN ABOUT THE TYPES.  A variable gets a type if everything
+;; that is ever put in it has that type: the right-hand side of a let or
+;; of a global constant, or the arguments of all calls of a procedure
+;; that is only called and never used as a value.  Such a procedure has
+;; also a type for its result.  These depend on each other through the
+;; loops, so all of them start as `none' (nothing seen yet), and the
+;; types are worked out again until they stay the same. [cco]
+(define *ds-types* '#())     ; by id->ts, for the value
+(define *ds-ret-types* '#()) ; the same for the result
+
+(define (ds-type-of vec id)
+  (let ([n (abs (id->ts id))])
+    (and (< n (vector-length vec)) (vector-ref vec n))))
+
+(define (ds-type-meet a b)
+  (cond [(eq? a 'none) b] [(eq? b 'none) a] [(eq? a b) a] [else #f]))
+
+(define (ds-exp-type e) ; => fx, fl, none, or #f
+  (variant-case e
+    [quote-exp (obj)
+     (cond [(not (number? obj)) #f]
+           [(not (datum-immediate? obj)) #f]
+           [(exact? obj) 'fx]
+           [else 'fl])]
+    [var-exp (id) (ds-type-of *ds-types* id)]
+    [if-exp (test-exp then-exp else-exp)
+     (ds-type-meet (ds-exp-type then-exp) (ds-exp-type else-exp))]
+    [primapp-exp (effect prim rands)
+     (let ([t (prim-ret-ctype prim)])
+       (cond [(memq t '(fx fl)) t]
+             [(and (memq (prim->sym prim) '(+ - * /)) (pair? rands)
+                   (andmap (lambda (r) (memq (ds-exp-type r) '(fl none))) rands))
+              'fl]
+             [(memq (prim->sym prim) '(vector-length string-length bytevector-length))
+              'fx]
+             [else #f]))]
+    [app-exp (rator rands)
+     (cond [(lambda-exp? rator) (ds-exp-type (lambda-exp->body rator))]
+           [(var-exp? rator) (ds-type-of *ds-ret-types* (var-exp->id rator))]
+           [else #f])]
+    [fix-exp (ids lams body) (ds-exp-type body)]
+    [once-exp (id exp) (ds-exp-type exp)]
+    [else #f]))
+
+(define (ds-infer-types! exp)
+  (let* ([n (+ last-id-timestamp 1)]
+         [types (make-vector n #f)]
+         [rets (make-vector n #f)]
+         [sources (make-vector n '())] ; expressions a variable is bound to
+         [lams (make-vector n #f)]     ; the lambda it is bound to
+         [calls (make-vector n '())]   ; argument lists it is called with
+         [value? (make-vector n #f)]   ; used other than in a call
+         [mutable? (make-vector n #f)] ; assigned, or its address is taken
+         [seen? (make-vector n #f)]
+         [bound '()])
+    (define (ix id) (abs (id->ts id)))
+    (define (add-source! id e)
+      (vector-set! sources (ix id) (cons e (vector-ref sources (ix id)))))
+    (define (bind! id e)
+      (cond [(vector-ref seen? (ix id)) (vector-set! mutable? (ix id) #t)]
+            [else (vector-set! seen? (ix id) #t)
+                  (set! bound (cons id bound))
+                  (if (lambda-exp? e)
+                      (vector-set! lams (ix id) e)
+                      (add-source! id e))])
+      (walk e))
+    (define (walk e)
+      (variant-case e
+        [var-exp (id) (vector-set! value? (ix id) #t)]
+        [varassign-exp (id exp)
+         (cond [(and (global-id? id) (global-id-constant? id)) (bind! id exp)]
+               [else (vector-set! mutable? (ix id) #t) (walk exp)])]
+        [varaddress-exp (id) (vector-set! mutable? (ix id) #t)]
+        [if-exp (test-exp then-exp else-exp)
+         (walk test-exp) (walk then-exp) (walk else-exp)]
+        [primapp-exp (effect prim rands) (for-each walk rands)]
+        [app-exp (rator rands)
+         (cond [(and (lambda-exp? rator)
+                     (= (length (lambda-exp->ids rator)) (length rands)))
+                (for-each bind! (lambda-exp->ids rator) rands)
+                (walk (lambda-exp->body rator))]
+               [(var-exp? rator)
+                (let ([i (ix (var-exp->id rator))])
+                  (vector-set! calls i (cons rands (vector-ref calls i))))
+                (for-each walk rands)]
+               [else (walk rator) (for-each walk rands)])]
+        [lambda-exp (ids body) (walk body)]
+        [ilambda-exp (ids id body) (walk body)]
+        [lambda*-exp (arities lambdas) (for-each walk lambdas)]
+        [fix-exp (ids lams body) (for-each bind! ids lams) (walk body)]
+        [letcc-exp (id body) (walk body)]
+        [withcc-exp (cont-exp exp) (walk cont-exp) (walk exp)]
+        [once-exp (id exp) (walk exp)]
+        [else #f]))
+    (walk exp)
+    (let ([vars '()] [procs '()])
+      (define (track! id)
+        (unless (vector-ref mutable? (ix id))
+          (vector-set! types (ix id) 'none)
+          (set! vars (cons (ix id) vars))))
+      (for-each
+       (lambda (id)
+         (let* ([i (ix id)] [l (vector-ref lams i)])
+           (cond [(not l) (track! id)]
+                 [(or (vector-ref value? i) (vector-ref mutable? i)) #f]
+                 [(andmap (lambda (rands) (= (length rands) (length (lambda-exp->ids l))))
+                          (vector-ref calls i))
+                  (vector-set! rets i 'none)
+                  (set! procs (cons i procs))
+                  (for-each (lambda (rands) (for-each add-source! (lambda-exp->ids l) rands))
+                            (vector-ref calls i))
+                  (for-each track! (lambda-exp->ids l))])))
+       bound)
+      (set! *ds-types* types)
+      (set! *ds-ret-types* rets)
+      (let again ()
+        (let ([changed? #f])
+          (define (update! vec i t)
+            (unless (eq? t (vector-ref vec i))
+              (vector-set! vec i t)
+              (set! changed? #t)))
+          (for-each
+           (lambda (i)
+             (when (vector-ref types i)
+               (let loop ([es (vector-ref sources i)] [t 'none])
+                 (if (and t (pair? es))
+                     (loop (cdr es) (ds-type-meet t (ds-exp-type (car es))))
+                     (update! types i t)))))
+           vars)
+          (for-each
+           (lambda (i)
+             (when (vector-ref rets i)
+               (update! rets i (ds-exp-type (lambda-exp->body (vector-ref lams i))))))
+           procs)
+          (when changed? (again)))))))
 
 (define (ds-prim-un-entry name)
   (or (and (ds-tower?) (assq name *ds-tower-prim-un*))
@@ -1948,8 +2127,11 @@
 ;; element.  The element count is an i32 form the runtime computes,
 ;; which is why this cannot be the constant ds-reserve. [cco]
 (define (ds-reserve-by-length n-i32-form)
-  (ds-reserve-expr (list 'i32.mul n-i32-form '(i32.const 3))
-                   (list 'i32.mul n-i32-form '(i32.const 24))))
+  (ds-refresh-sp!)
+  (ds-e (list 'reserve (list 'marv (list 'i32.mul n-i32-form '(i32.const 3)))
+              (list 'wide (list 'i64.mul (list 'i64.extend_i32_u n-i32-form)
+                                '(i64.const 24)))))
+  (ds-e '(env-refresh)))
 
 (define (ds-reserve-expr words-i32-expr bytes-i32-expr)
   (ds-refresh-sp!)
@@ -2661,13 +2843,12 @@
                                              [(truncate) "jtrunc"] [else "jround"])))))])]
      [(eq? name 'vector-length)
       (ds-gen-value (car rands) scope)
-      (ds-e (list 'set "$ac"
-                  (list 'marv (ds-fixnum-of
-                                '($scmn:vector_len (local.get $ac))))))]
+      (ds-e (list 'rt 'vlen))]
      [(eq? name 'make-list)
       (let ([sn (ds-alloc-slot!)] [sf (ds-alloc-slot!)]
             [sr (ds-alloc-slot!)] [tc (ds-fresh-temp)])
         (ds-gen-value (car rands) scope)
+        (ds-e (list 'rt1 "cklen" '(get ac)))
         (ds-e (list 'store sn (list 'get 'ac)))
         (if (> (length rands) 1)
             (begin (ds-gen-value (cadr rands) scope)
@@ -2776,6 +2957,7 @@
                       (let ([s (ds-alloc-slot!)])
                         (ds-e (list 'store s (list 'get 'ac))) s)
                       #f)])
+          (ds-e (list 'rt1 "cklen" (list 'slot (car ss))))
           (ds-e (list 'set tn
                       (list 'rep 'get_fixnum (slot-load (car ss)))))
           (let ([cells (list 'i32.wrap_i64
@@ -3020,6 +3202,7 @@
      ;;         (ds-e (list (quote rt) (quote nvnew))))]
      [(eq? name 'bytevector->list)
       (let ([ss (ds-prim-args rands scope)])
+        (ds-e (list 'rt1 "ckbv" (list 'slot (car ss))))
         (ds-reserve-by-length
          (list 'call '$scmrt:bytevector_length (slot-load (car ss))))
         (ds-e (list 'load (car ss)))
@@ -3046,6 +3229,7 @@
         (ds-e (list 'rt 'n2s)))]
      [(eq? name (quote %string->list1))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-e (list 'rt1 "ckstr" (list 'slot (car ss))))
         (ds-reserve-by-length
          (list '$scmn:string_len (slot-load (car ss))))
         (ds-e (list 'load (car ss)))
@@ -3205,6 +3389,7 @@
                               '(get ac)))))]
      [(memq name '(atan flatan))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-check-opnds! name (map (lambda (s) (list 'slot s)) ss) rands)
         (ds-tower-reserve! (if (= (length ss) 2) 'gatan2 'gatan))
         (ds-e (list 'load (car ss)))
         (if (= (length ss) 2)
@@ -3215,6 +3400,7 @@
       (let ([ss (ds-prim-args rands scope)]
             ;; fllog stays on the real line, where the tower's log leaves it
             [lg (if (and (ds-tower?) (eq? name 'fllog)) 'jlog 'glog)])
+        (ds-check-opnds! name (map (lambda (s) (list 'slot s)) ss) rands)
         (ds-tower-reserve! lg)
         (ds-e (list 'load (car ss)))
         (ds-e (list 'rt lg))
@@ -3267,6 +3453,7 @@
                                           (get ac) (i32.const 10)))))]
             [(and (eq? name 'write-char) (= (length rands) 2))
              (let ([ss (ds-prim-args rands scope)])
+               (ds-e (list 'rt1 "ckchar" (list 'slot (car ss))))
                (ds-e (list 'rtcall 'port_write_char
                            (slot-load (cadr ss))
                            (list 'i32 (list 'rep 'get_char
@@ -3298,6 +3485,7 @@
       ;; (usually produced by a varaddress / (set& x) operand);
       ;; the C helper fills its cell, the primary result is in $ac
       (let ([ss (ds-prim-args rands scope)])
+        (ds-check-opnds! name (map (lambda (s) (list 'slot s)) ss) rands)
         (case name
           [(%fxsqrt)
            ;; With the tower this is an exact integer's square root
@@ -3328,9 +3516,17 @@
            (ds-e (list 'rt (case name
                            [(fxaddc) "fxaddc"] [(fxsubc) "fxsubc"]
                            [else "fxmulc"])))]))]
+     [(eq? name 'fxfmar) ; [cco]
+      (let ([ss (ds-prim-opnds rands scope)])
+        (unless (= (length ss) 4) (ds-die "fxfmar arity" name))
+        (ds-check-opnds! name ss rands)
+        (ds-load-opnd (car ss))
+        (for-each (lambda (s) (ds-e (list 'push s))) (cdr ss))
+        (ds-e (list 'rt "fxfmar")))]
      [(ds-prim-bin-entry name)
       => (lambda (pr)
            (let ([ss (ds-prim-opnds rands scope)])
+             (ds-check-opnds! name ss rands)
              (ds-tower-reserve! (cdr pr))
              (when (and (memq name '(< <= > >= = eq? eqv? equal?
                                      fx=? fx<? fx<=? fx>? fx>=? fx!=?
@@ -3431,12 +3627,14 @@
                       (ds-tower-collects? (cdr pr)))
                   (let ([sl (ds-alloc-slot!)])
                     (ds-gen-value (car rands) scope)
+                    (ds-check-opnds! name '((get ac)) rands)
                     (ds-e (list 'store sl (list 'get 'ac)))
                     (ds-reserve 2)
                     (ds-e (list 'load sl))
                     (ds-e (list 'rt (cdr pr))))]
                  [else
                   (ds-gen-value (car rands) scope)
+                  (ds-check-opnds! name '((get ac)) rands)
                   (ds-e (list 'rt (cdr pr)))]))]
      [(eq? name '-)
       (cond [(ds-tower-collects? 'gneg)
@@ -3796,12 +3994,18 @@
                (list
                 (list 'loop '$ds_atl_clp
                       (list
-                       '(br-if $ds_atl_cdone (marv
-                                     (i64.eq (local.get $t1)
-                                             (i64.const 13))))
+                       '(br-if $ds_atl_cdone
+                               (marv (i32.eqz
+                                      ($scmn:is_pair (local.get $t1)))))
                        '(set "$t1" (rep pair_cdr (local.get $t1)))
                        '(step "$t2" 1)
-                       '(br $ds_atl_clp)))))
+                       ;; more arguments than the stack holds, or a
+                       ;; circular list: the guard reports either
+                       (list 'br-if '$ds_atl_clp
+                             (list 'marv
+                                   (list 'i64.le_s '(local.get $t2)
+                                         (list 'i64.const
+                                               (ds-sp-limit)))))))))
          ;; The count is known now and the spread loop is about to
          ;; write that many words, so this is the one frame the
          ;; transfer's own guard would be too late for: an argument
@@ -3810,6 +4014,11 @@
          (list 'marv
                (let ([spv '(i64.add (local.get $fp) (local.get $t2))])
                  (ds-stack-guard-report spv spv)))
+         (list 'marv
+               (list 'if '(i64.ne (local.get $t1) (i64.const 13))
+                     (list 'then
+                           (list '$scmi:fail (slot-load 1)
+                                 '(i32.const 13)))))
          (ds-fp-load "$t1" 1)                   ; cursor again
          (list 'set "$t3" '(imm 0))             ; index
          ;; walk it again, storing each element into the arg area
@@ -4037,6 +4246,10 @@
                  [(fx*) "fxstar"] [(fxand) "fxand"]
                  [(fxior) "fxior"] [(fxxor) "fxxor"]
                  [(fxeqv) "fxeqv"] [(fxmin) "fxmin"]
+                 [(fx=?) "fxeq"] [(fx<?) "fxlt"] [(fx>?) "fxgt"]
+                 [(fx<=?) "fxle"] [(fx>=?) "fxge"]
+                 [(fl=?) "fleq"] [(fl<?) "fllt"] [(fl>?) "flgt"]
+                 [(fl<=?) "flle"] [(fl>=?) "flge"]
                  [(bitwise-and) "bitand"]
                  [(bitwise-ior) "bitior"]
                  [(bitwise-xor) "bitxor"]
@@ -4051,15 +4264,18 @@
   (let* ([macro (cdr (ds-prim-bin-entry name))]
          [need1 (if (memq name '(+ * fl+ fl* fx+ fx* fxand fxior string-append
                                  fxxor fxeqv bitwise-and bitwise-ior
-                                 bitwise-xor))
+                                 bitwise-xor flmin flmax))
                     #f #t)]
          [ident (case name
-                  [(+ fx+ fxior bitwise-ior bitwise-xor) (i64c 3)]
+                  [(+ fx+ fxior fxxor bitwise-ior bitwise-xor) (i64c 3)]
                   [(*) (i64c 7)]
                   [(fx*) (i64c 7)]
                   [(fxand fxeqv bitwise-and) (i64c *ds-word-mask*)]
                   [(fl+) '($scmn:flonum_obj (f64.const 0.0))]
                   [(fl*) '($scmn:flonum_obj (f64.const 1.0))]
+                  ;; an infinity, as the complement of its bits [cco]
+                  [(flmin) (i64c (- -1 #x7FF0000000000000))]
+                  [(flmax) (i64c #x000FFFFFFFFFFFFF)]
                   [else #f])]
          [one-arg (case name
                     [(/ fl/) 'recip]
@@ -4067,6 +4283,9 @@
                     [else #f])]
          [negmacro (case name [(-) 'gneg] [(fx-) 'ineg]
                          [else 'jneg])]
+         [check (lambda (o) ; [cco] nothing is known of an argument here
+                  (let ([t (ds-check-type name 0)])
+                    (if t (list (list 'rt1 (if (eq? t 'fx) "cki" "ckj") o)) '())))]
          [lp (ds-binfold-entry name)])
     (list lp
           (if (eq? name 'string-append)
@@ -4090,6 +4309,7 @@
                            '(cmp i32.eq (local.get $nargs) (i32.const 0))
                            (list (list 'arity-error 1) '(halt))))
                '())
+           (if need1 (check '(slot 0)) '())
            ;; THE ACCUMULATOR IS ARGUMENT SLOT 0, not a local.  With
            ;; the tower a partial sum can be a heap object, each step
            ;; reserves before it conses, and a collection there moves
@@ -4106,16 +4326,19 @@
                        ;; the identity alone answers a call with no
                        ;; arguments; otherwise it is folded with the
                        ;; first one, whose type is checked that way
+                       (append
                        (list
                         (list 'set "$ac" (list 'marv ident))
                         '(br-if $ds_bf_done
                                 (cmp i32.eq (local.get $nargs)
-                                     (i32.const 0)))
+                                     (i32.const 0))))
+                       (check '(slot 0))
+                       (list
                         (ds-reserve-instr 2)
                         (list 'set "$ac" (list 'marv ident))
                         '(push (slot 0))
                         (list 'rt macro)
-                        '(store 0 (get ac)))
+                        '(store 0 (get ac))))
                        '())
                    ;; one-argument reciprocal / negation.  (/ x) and
                    ;; (- x) cons in the tower -- a reciprocal is a
@@ -4146,11 +4369,14 @@
                    (list
                     (list 'set "$t0" '(imm 1))
                     (list 'loop '$ds_bf_lp
+                          (append
                           (list
                            '(br-if $ds_bf_done (marv
                                          (i64.ge_u (local.get $t0)
                                                    (i64.extend_i32_u
-                                                    (local.get $nargs)))))
+                                                    (local.get $nargs))))))
+                          (check (list 'marv (slot-load '(local.get $t0))))
+                          (list
                            (ds-reserve-instr 2)
                            '(load 0)
                            (list 'push (list 'marv
@@ -4158,8 +4384,44 @@
                            (list 'rt macro)
                            '(store 0 (get ac))
                            '(step "$t0" 1)
-                           '(br $ds_bf_lp)))))))
+                           '(br $ds_bf_lp))))))))
            (ds-raw-tail-return)))
+          8 0)))
+
+;; the same for the fx and fl comparisons: true for no arguments and
+;; for one, and otherwise as long as each pair of neighbours has it.
+;; The first pair that has not ends the walk, so an argument after it
+;; is not checked, as in Skint. [cco]
+(define *ds-cmpfold-names*
+  '(fx=? fx<? fx>? fx<=? fx>=? fl=? fl<? fl>? fl<=? fl>=?))
+
+(define (ds-cmpfold-unit name)
+  (let ([x (list 'marv (slot-load '(i64.sub (local.get $t0) (i64.const 1))))]
+        [y (list 'marv (slot-load '(local.get $t0)))]
+        [ck (if (eq? (ds-check-type name 0) 'fx) "cki" "ckj")])
+    (list (ds-binfold-entry name)
+          (append
+           (list
+            '(set "$ac" (marv ($scmn:bool_obj (i32.const 1))))
+            '(set "$t0" (imm 1))
+            (list 'block '$ds_bf_done
+                  (list
+                   (list 'loop '$ds_bf_lp
+                         (list
+                          '(br-if $ds_bf_done (marv
+                                        (i64.ge_u (local.get $t0)
+                                                  (i64.extend_i32_u
+                                                   (local.get $nargs)))))
+                          (list 'rt1 ck x)
+                          (list 'rt1 ck y)
+                          (list 'set "$ac" x)
+                          (list 'push y)
+                          (list 'rt (cdr (ds-prim-bin-entry name)))
+                          '(br-if $ds_bf_done (marv (i64.eq (local.get $ac)
+                                                            (i64.const 0))))
+                          '(step "$t0" 1)
+                          '(br $ds_bf_lp))))))
+           (ds-raw-tail-return))
           8 0)))
 
 (define (ds-sym->prim name)
@@ -4207,6 +4469,7 @@
 (define (ds-wrapper-arity name)
   (cond [(memq name '(substring vector-set! string-set!
                       subutf8->string substring->utf8)) 3]
+        [(eq? name 'fxfmar) 4]
         [(memq name '(memq memv meme assq assv asse
                       list-cat)) 2]
         [(memq name '(symbol->string list->string string-downcase
@@ -4305,6 +4568,9 @@
                  [(eq? name 'apply-to-list)
                   (set! *ds-need-atl* #t)
                   (ds-register-special! gid '$ds$atl 2 #f)]
+                 [(memq name *ds-cmpfold-names*)
+                  (set! *ds-binfolds* (cons name *ds-binfolds*))
+                  (ds-register-special! gid (ds-binfold-entry name) 0 #t)]
                  [(memq name '(+ - * / min max string-append
                                fl+ fl- fl* fl/ flmin flmax
                                fx+ fx- fx* fxand fxior fxxor fxeqv
@@ -4713,7 +4979,11 @@
     (when *ds-need-atl*
       (set! *ds-units* (cons (ds-atl-unit) *ds-units*)))
     (for-each (lambda (nm)
-                (set! *ds-units* (cons (ds-binfold-unit nm) *ds-units*)))
+                (set! *ds-units*
+                      (cons (if (memq nm *ds-cmpfold-names*)
+                                (ds-cmpfold-unit nm)
+                                (ds-binfold-unit nm))
+                            *ds-units*)))
               *ds-binfolds*)
     (for-each (lambda (u)
                 (set! *ds-units* (cons u *ds-units*)))
@@ -4896,6 +5166,14 @@
                                             (* (cp-stack-pages)
                                                ds-words-per-page))))
                           '(return (ptr.null)))))
+      ;; The other cold end, of the checks on arguments: $scmi:fail
+      ;; jumps here with the wrong value in $ac's place and the code of
+      ;; what it should have been in that of $nargs.  A func with this
+      ;; signature for the same reason as the one above. [cco]
+      (list (append (list 'func '$ds_argerr) (ds-abi-signature)
+                    '((drop (call $scmi:arg_fail
+                                  (local.get $ac) (local.get $nargs)))
+                      (return (ptr.null)))))
       (if *ds-trampoline?*
           (list (append (list 'trampoline_func '$ds_run)
                         (ds-abi-signature)

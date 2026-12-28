@@ -21,12 +21,15 @@
 /* x*y, handles inf/NaN properly */
 static void cmath_cmul(double ar, double ai, double br, double bi, double *cr, double *ci) 
 {
-  /* purely real multiplicand (e.g. log(x) for x > 0): preserves signed zero */
+  /*[cco] the full formula comes first: it has the right signs of zeros */
+  double r = ar * br - ai * bi, i = ar * bi + ai * br;
+  if (r == r && i == i) { *cr = r; *ci = i; return; }
+  /* a zero times an infinity can be avoided if a part is a zero */
   if (bi == 0.0) { *cr =  ar * br; *ci = ai * br; return; }
   if (ai == 0.0) { *cr =  ar * br; *ci = ar * bi; return; }
   if (ar == 0.0) { *cr = -ai * bi; *ci = ai * br; return; }
   if (br == 0.0) { *cr = -ai * bi; *ci = ar * bi; return; }
-  { double r = ar * br - ai * bi, i = ar * bi + ai * br; *cr = r; *ci = i; }
+  *cr = r; *ci = i;
 }
 
 /* x/y via Smith's algorithm, handles inf/NaN */
@@ -377,15 +380,13 @@ void cmath_pow(double rx, double ix, double ry, double iy, double *prz, double *
 double cmath_hypot(double x, double y) 
 {
   double ax = fabs(x), ay = fabs(y), t;
+  /* C99 requires hypot(NaN, inf) = inf. */
+  if (ax == HUGE_VAL || ay == HUGE_VAL) return HUGE_VAL;
   if (ax != ax) return ax; /* NaN */
   if (ay != ay) return ay; /* NaN */
   if (ax < ay) { t = ax; ax = ay; ay = t; }
-  /* if ax is +inf, return +inf (even if ay is NaN).
-  * if ax is 0.0, then ay is also 0.0 (since ax >= ay >= 0). */
-  if (ax + ax == ax) return ax;
-  /* if ay is +inf here, ax must be NaN
-  * C99 requires hypot(NaN, inf) = inf. */
-  if (ay + ay == ay && ay > 0.0) return ay;
+  /* if ax is 0.0, then ay is also 0.0 (since ax >= ay >= 0). */
+  if (ax == 0.0) return ax;
   /* we can go with C90 version now */
   return hypot(x, y);
 }
@@ -4783,6 +4784,7 @@ static double bnx_scale_expmul(double x, double v)
 static double powdr(double x, const bignum_t *ny, const bignum_t *dy)
 {
   long e; double m = bnrfrexp(ny, dy, &e), y = bnrldexp(m, e), z = pow(x, y);
+  if (x == 1.0) return x; /* log(x) is 0, and y may be infinite */
   if (y == 0.0 || z == 0.0 || !(z <= DBL_MAX)) return z;
   return z + z * (y * bnrresid(ny, dy, m, e) * log(x));
 }
@@ -4887,7 +4889,8 @@ void bncpowddtodd(double *pr, double *pi,
   assert(!(BNZERO(nr) && BNZERO(ni)));
 
   bnclogtodd(&log_r, &log_i, nr, dr, ni, di);
-  cmath_cmul(yr, yi, log_r, log_i, &lr, &li);
+  if (yi == 0.0) lr = yr * log_r, li = yr * log_i; /* a real y */
+  else cmath_cmul(yr, yi, log_r, log_i, &lr, &li);
   cmath_exp(lr, li, pr, pi);
 }
 
@@ -5101,13 +5104,17 @@ int bnclogntodd(double *pre, double *pim, /* use *pim only if return value is no
 /* computes e^(z) = e^x * cos(y) + i * e^x * sin(y) for z = (rn/rd) + i*(in/id) */
 void bncexptodd(double *prd, double *pid, const bignum_t *rn, const bignum_t *rd,  const bignum_t *in, const bignum_t *id)
 {
-  double x, sin_y, cos_y;
+  double x, sin_y, cos_y, f = 1.0;
 
   assert(prd != NULL && pid != NULL);
   assert(!BNZERO(rd) && !rd->isneg);
   assert(!BNZERO(id) && !id->isneg);
 
   x = BNZERO(rn) ? 0.0 : bnrtod(rn, rd);
+  if (!BNZERO(rn) && fabs(x) < 1500.0) { /* make good the rounding of x, see notes.md [44] */
+    long e; double m = bnrfrexp(rn, rd, &e); 
+    f = 1.0 + x * bnrresid(rn, rd, m, e);
+  }
 
   if (BNZERO(in)) {
     sin_y = 0.0;
@@ -5130,8 +5137,8 @@ void bncexptodd(double *prd, double *pid, const bignum_t *rn, const bignum_t *rd
     }
   }
 
-  *prd = bnx_scale_expmul(x, cos_y);
-  *pid = bnx_scale_expmul(x, sin_y);
+  *prd = f * bnx_scale_expmul(x, cos_y);
+  *pid = f * bnx_scale_expmul(x, sin_y);
 }
 
 /* hex string for pi/4 (512 fractional nibbles = 2048 fractional bits)
@@ -5243,11 +5250,25 @@ void bnrsincostod(const bignum_t *n, const bignum_t *d, double *psin, double *pc
 void bncsincostodd(double *prsin, double *pisin, double *prcos, double *picos,
   const bignum_t *nr, const bignum_t *dr, const bignum_t *ni, const bignum_t *di)
 {
-  double sx, cx, y, sh, ch;
+  double sx, cx, y, sh, ch, dy = 0.0;
   bnrsincostod(nr, dr, &sx, &cx);
 
   y = bnrtod(ni, di);
+  if (fabs(y) > 1.0 && fabs(y) < 1500.0) { /* what the rounding of y left out, see notes.md [44] */
+    long e; double m = bnrfrexp(ni, di, &e);
+    dy = y * bnrresid(ni, di, m, e);
+  }
+  if (fabs(y) > 710.0) { /* a product may fit where cosh does not */
+    double ay = fabs(y), sy = y < 0.0 ? -1.0 : 1.0, f = 0.5 + 0.5 * sy * dy;
+    /* sin(x) is 0 for an exact 0 only, and then the product is 0 too */
+    *prsin = (sx == 0.0) ? sx : bnx_scale_expmul(ay, f * sx);
+    *pisin = bnx_scale_expmul(ay, f * sy * cx);
+    *prcos = bnx_scale_expmul(ay, f * cx);
+    *picos = (sx == 0.0) ? -sx * sy : bnx_scale_expmul(ay, -f * sy * sx);
+    return;
+  }
   sh = sinh(y); ch = cosh(y);
+  if (dy != 0.0) { double t = sh; sh += ch * dy; ch += t * dy; }
 
   /* sin(z) = sin(x)cosh(y) + i * cos(x)sinh(y) */
   *prsin =  sx * ch; *pisin =  cx * sh;
@@ -7951,6 +7972,12 @@ static numt_t realdiv(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
   }
 }
 
+/* (double)x */
+static double realtod(numt_t xt, const nump_t *xp)
+{
+  return isflo(xt) ? getflo(xp) : rattod(xt, xp);
+}
+
 /* z = floor(x) */
 static numt_t realfloor(nump_t *zp, numt_t xt, const nump_t *xp)
 {
@@ -8195,6 +8222,10 @@ static numt_t gnumadd(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
     return rectadd(zp, xt, xp, yt, yp);
   } else if (isreal(xt) && isreal(yt)) {
     return realadd(zp, xt, xp, yt, yp);
+  } else if (isreal(xt) || isreal(yt)) { /* a real has no imaginary part, not even 0.0 */
+    double iz = isreal(xt) ? realtod(NUMT_COM_I(yt), yp+2) : realtod(NUMT_COM_I(xt), xp+2);
+    numt_t rt = realadd(zp, NUMT_COM_R(xt), xp, NUMT_COM_R(yt), yp);
+    return NUMT_MKCOM(rt, setflo(zp+2, iz));
   } else {
     double rx, ix, ry, iy;
     if (isrect(xt)) recttodd(xt, xp, &rx, &ix); else comptodd(xt, xp, &rx, &ix);
@@ -8213,6 +8244,10 @@ static numt_t gnumsub(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
     return rectsub(zp, xt, xp, yt, yp);
   } else if (isreal(xt) && isreal(yt)) {
     return realsub(zp, xt, xp, yt, yp);
+  } else if (isreal(xt) || isreal(yt)) { /* see gnumadd */
+    double iz = isreal(xt) ? -realtod(NUMT_COM_I(yt), yp+2) : realtod(NUMT_COM_I(xt), xp+2);
+    numt_t rt = realsub(zp, NUMT_COM_R(xt), xp, NUMT_COM_R(yt), yp);
+    return NUMT_MKCOM(rt, setflo(zp+2, iz));
   } else {
     double rx, ix, ry, iy;
     if (isrect(xt)) recttodd(xt, xp, &rx, &ix); else comptodd(xt, xp, &rx, &ix);
@@ -8233,6 +8268,14 @@ static numt_t gnummul(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
     return realmul(zp, xt, xp, yt, yp);
   } else if (isrect(xt) && isrect(yt)) {
     return rectmul(zp, xt, xp, yt, yp);
+  } else if (isreal(xt)) { /* see gnumadd */
+    numt_t rt = realmul(zp, xt, xp, NUMT_COM_R(yt), yp);
+    numt_t it = realmul(zp+2, xt, xp, NUMT_COM_I(yt), yp+2);
+    return NUMT_MKCOM(rt, it);
+  } else if (isreal(yt)) {
+    numt_t rt = realmul(zp, NUMT_COM_R(xt), xp, yt, yp);
+    numt_t it = realmul(zp+2, NUMT_COM_I(xt), xp+2, yt, yp);
+    return NUMT_MKCOM(rt, it);
   } else {
     double rx, ix, ry, iy, rz, iz;
     if (isrect(xt)) recttodd(xt, xp, &rx, &ix); else comptodd(xt, xp, &rx, &ix);
@@ -8256,12 +8299,22 @@ static numt_t gnumdiv(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
     return rectdiv(zp, xt, xp, yt, yp);
   } else if (isreal(xt) && isreal(yt)) {
     return realdiv(zp, xt, xp, yt, yp);
+  } else if (isreal(yt)) { /* the parts are divided on their own, by 0 too */
+    numt_t rt = realdiv(zp, NUMT_COM_R(xt), xp, yt, yp);
+    numt_t it = realdiv(zp+2, NUMT_COM_I(xt), xp+2, yt, yp);
+    return NUMT_MKCOM(rt, it);
+  } else if (isreal(xt) && !isrect(yt)) { /* x/(c+di) = q - qti, q = x/(c+dt), t = d/c, or the other way round */
+    double ry = getflo(yp), iy = getflo(yp+2), t; nump_t dp[1], qp[1];
+    int swap = fabs(ry) < fabs(iy);
+    if (swap) t = ry / iy, setflo(dp, iy + ry * t); else t = iy / ry, setflo(dp, ry + iy * t);
+    realdiv(qp, xt, xp, NUMT_FLO, dp);
+    return NUMT_MKCOM(setflo(zp, swap ? getflo(qp) * t : getflo(qp)),
+                      setflo(zp+2, swap ? -getflo(qp) : -(getflo(qp) * t)));
   } else {
     double rx, ix, ry, iy, rz, iz;
     if (isrect(xt)) recttodd(xt, xp, &rx, &ix); else comptodd(xt, xp, &rx, &ix);
     if (isrect(yt)) recttodd(yt, yp, &ry, &iy); else comptodd(yt, yp, &ry, &iy);
-    if (isreal(yt)) rz = rx / ry, iz = ix / ry; /* the parts are divided on their own, by 0 too */
-    else cmath_cdiv(rx, ix, ry, iy, &rz, &iz);
+    cmath_cdiv(rx, ix, ry, iy, &rz, &iz);
     return NUMT_MKCOM(setflo(zp, rz), setflo(zp+2, iz));
   }
 }
@@ -8650,6 +8703,19 @@ static numt_t gnumangl(nump_t *zp, numt_t xt, const nump_t *xp);
 static numt_t gnumatan2(nump_t *zp, numt_t yt, const nump_t *yp, numt_t xt, const nump_t *xp);
 static numt_t gnummkrec(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp);
 
+/*[cco] the width of the widest part of an exact number */
+static size_t gnumwidthu(numt_t xt, const nump_t *xp)
+{
+  size_t w = 0, k;
+  for (; xt != 0; xt >>= 2, ++xp) {
+    numt_t pt = xt & NUMT_SS_MASK; k = 0;
+    if (pt == NUMT_BIG) k = bnwidthu(getbig(xp));
+    else if (pt == NUMT_FIX) { long v = labs(getfix(xp)); while (v != 0) ++k, v >>= 1; }
+    if (k > w) w = k;
+  }
+  return w;
+}
+
 /* z = expt(x, y)  [generic] */
 /* exact base with exact integer exponent stays exact; may go inexact otherwise */
 static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
@@ -8837,6 +8903,20 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
     if (isfix(xt) && getfix(xp) == 1) 
       return setfix(zp, 1);
     /* else fall through */
+  }
+  if (isrect(xt) && !israt(xt) && isint(yt)) {
+    if (isfix(NUMT_COM_R(xt)) && getfix(xp) == 0 &&
+        isfix(NUMT_COM_I(xt)) && labs(getfix(xp+2)) == 1) {
+      /*[cco] +i and -i go round in four, however large the exponent */
+      nump_t fp[1], mp[1]; numt_t mt; long i = getfix(xp+2), m;
+      mt = intrem(mp, yt, yp, setfix(fp, 4), fp);
+      m = getfix(mp); numfini(mt, mp);
+      if (!(m & 1)) return setfix(zp, 1 - labs(m));
+      return NUMT_MKCOM(setfix(zp, 0), setfix(zp+2, (m == 1 || m == -3) ? i : -i));
+    }
+    /*[cco] any other one grows: refuse what a bignum cannot hold */
+    if (!isfix(yt) || (size_t)labs(getfix(yp)) > BIGNUM_MAX_BITS / gnumwidthu(xt, xp))
+      return setfail(ERANGE);
   }
   /* exact base, exact non-negative integer exponent: exact result */
   if (isrect(xt) && isint(yt) && intsign(yt, yp) >= 0) {
@@ -9143,12 +9223,13 @@ static numt_t gnumlogn(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
   if (!xt || !yt) return setfail(EDOM);
   assert(NUMT_IS_VALID(xt) && "unsupported number type");
   assert(NUMT_IS_VALID(yt) && "unsupported number type");
+  /* log 0 is not defined, and with log 1 = 0 the answer is x/0 */
+  if ((isfix(xt) && getfix(xp) == 0) || (isfix(yt) && (getfix(yp) == 0 || getfix(yp) == 1)))
+    return setfail(EDOM);
   /* special case of y = 10 and real x using log10 */
   /* TODO: special case of y = 2 and real x using C99 log2 */
   if (isfix(yt) && getfix(yp) == 10 && isreal(xt)) {
-    if (isfix(xt) && getfix(xp) == 0) {
-      return setfail(EDOM); /* most Schemes fail */
-    } else if (isfix(xt) && getfix(xp) == 1) {
+    if (isfix(xt) && getfix(xp) == 1) {
       return setfix(zp, 0); /* consistent with exp */
     } else { /* isreal(xt) */
       double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);

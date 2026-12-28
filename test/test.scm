@@ -321,6 +321,20 @@
 ; no number has a null character in it
 (test '(#f #f #f #f) (map string->number '("1\x0;" "1\x0;2" "1.5\x0;x" "\x0;")))
 
+; parity and parts of flonums
+(define (fails? th) (call/cc (lambda (k) (with-exception-handler (lambda (e) (k #t)) (lambda () (th) #f)))))
+(test '(#f #f #t #f) (map even? '(5e-324 -5e-324 1e300 3.0)))
+(test '(#f #f #t) (map odd? '(5e-324 -5e-324 3.0)))
+(test '(1.0 -3.0 3.0 0.0) (map numerator '(0.5 -0.75 3.0 0.0)))
+(test '(2.0 4.0 1.0 1.0) (map denominator '(0.5 -0.75 3.0 0.0)))
+(test '(#t #t) (map (lambda (f) (nan? (f +nan.0))) (list numerator denominator)))
+
+; only a character code makes a character, only characters make a string
+(test '(#t #t #t) (map (lambda (n) (fails? (lambda () (integer->char n)))) '(-1 1114112 536870911)))
+(test #t (fails? (lambda () (list->string (list #\a 5)))))
+(test "abc" (list->string (list #\a #\b #\c)))
+(test "" (list->string '()))
+
 (test #f (not 3))
 
 (test #f (not (list 3)))

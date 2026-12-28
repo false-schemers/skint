@@ -294,7 +294,7 @@ obj_t native_obj(cxtype_t *t, void *payload);
    because their interpreters do. */
 static int radix_arg(obj_t ro)
 {
-  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 0;
   if (radix < 2 || radix > 10 + 'z' - 'a')
     domain_error("argument is not a valid radix");
   return radix;
@@ -306,7 +306,7 @@ void *number_to_string(obj_t o, obj_t ro)
   char *big;
   void *res;
   int32_t n;
-  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 0;
   /* the type before the radix, which is the order ntos checks in */
   if (!is_fixnum(o) && !is_flonum(o) && !is_bignum(o) && !is_fatnum(o))
     arg_error(o, "a number");
@@ -325,7 +325,7 @@ void *number_to_string(obj_t o, obj_t ro)
   n = tower_text(o, buf, (int32_t)sizeof(buf), (int32_t)radix);
   if (n >= (int32_t)sizeof(buf)) {
     big = (char *)malloc((size_t)n);
-    if (big == NULL) { fprintf(stderr, "srtm: out of memory\n"); abort(); }
+    if (big == NULL) { fprintf(stderr, "srtm: out of memory\n"); exit(1); }
     tower_text(o, big, n, (int32_t)radix);
     res = (void *)strpay_from_ascii(big, strlen(big));
     free(big);
@@ -453,6 +453,7 @@ obj_t string_to_number(obj_t o, obj_t ro)
 
 /* the two boolean immediates, as scmn.mvh tags them */
 #define SCM_FALSE ((obj_t)0)
+#define SCM_BOX_HDR ((obj_t)((1 << 3) | (1 << 1) | 1))
 #define SCM_TRUE  ((obj_t)1)
 
 /* the message fragment for a non-number; scmi.c has its own copy as
@@ -502,7 +503,7 @@ static int fixnum_range(int64_t v)
 static void zero_divisor(void)
 {
   fprintf(stderr, "scmi: zero divisor\n");
-  abort();
+  exit(1);
 }
 
 obj_t add_slow(obj_t a, obj_t b)
@@ -638,7 +639,9 @@ obj_t ne_slow(obj_t a, obj_t b)
 
 obj_t gmin_slow(obj_t a, obj_t b)
 {
-  obj_t r = num_f64(a) <= num_f64(b) ? a : b;
+  /* [cco] a NaN has to win on either side */
+  double x = num_f64(a);
+  obj_t r = (x <= num_f64(b) || x != x) ? a : b;
   if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
     r = mk_flonum((double)fx_val(r));
   return r;
@@ -646,7 +649,8 @@ obj_t gmin_slow(obj_t a, obj_t b)
 
 obj_t gmax_slow(obj_t a, obj_t b)
 {
-  obj_t r = num_f64(a) >= num_f64(b) ? a : b;
+  double x = num_f64(a);
+  obj_t r = (x >= num_f64(b) || x != x) ? a : b;
   if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
     r = mk_flonum((double)fx_val(r));
   return r;
@@ -1132,7 +1136,7 @@ fatnum_t *dupfatnum(fatnum_t *fn) /* shallow copy! */
   else pc = 4; 
   sz = sizeof(fatnum_t) + sizeof(nump_t)*(pc-1);   
   r = (fatnum_t *)calloc(sz, 1);
-  if (r == NULL) { fprintf(stderr, "srtm: out of memory\n"); abort(); }
+  if (r == NULL) { fprintf(stderr, "srtm: out of memory\n"); exit(1); }
   memcpy(r, fn, sz);
   return r;
 }
@@ -1151,7 +1155,7 @@ int wrfn(const fatnum_t *n, int radix, int mode, int prc,
   len = gnumfmtsize(n->t, n->p, radix);
   if (len == 0) return (errno = 0), -1;
   buf = (char *)malloc(len + 1);
-  if (buf == NULL) { fprintf(stderr, "srtm: out of memory\n"); abort(); }
+  if (buf == NULL) { fprintf(stderr, "srtm: out of memory\n"); exit(1); }
   s = gnumtostr(buf, len, n->t, n->p, radix);
   if (s == NULL) { free(buf); return (errno = 0), -1; }
   for (; *s != 0; ++s) (*pf)((int)(unsigned char)*s, pd);
@@ -1695,7 +1699,7 @@ void *angl_slow_hreserved(void *r, void *hp, obj_t a)
   if (is_flonum(a)) {
     x = flo_val(a);
     neg = (x == 0.0) ? (1.0 / x < 0.0) : (x < 0.0);
-    ((obj_t *)r)[0] = mk_flonum(neg ? TOWER_PI : 0.0);
+    ((obj_t *)r)[0] = (x != x) ? a : mk_flonum(neg ? TOWER_PI : 0.0);
     return hp;
   }
   if (is_bignum(a)) {
@@ -2028,12 +2032,14 @@ static obj_t tower_parse_token(const char *text, int radix)
    %fxsqrt with a box) and what frexp_into_box does here already.  Two
    objects can land on the heap, so its site reserves four words. */
 
+/* a flonum is refused: exact-integer-sqrt converts one first, and the
+   loop in gnumsqrti does not end for an infinity [cco] */
 void *isqrt_slow_hreserved(void *r, void *hp, obj_t a)
 {
   fatnum4_t xb;
   fatnum4r_t z, rem;
-  fatnum_t *fx = tower_operand(a, &xb);
-  if (fx == NULL) arg_error(a, msg_not_number_here);
+  fatnum_t *fx = is_flonum(a) ? NULL : tower_operand(a, &xb);
+  if (fx == NULL) arg_error(a, "a nonnegative exact integer");
   if (!fnisqrt(&z, &rem, fx)) domain_error(z.u.msg);
   fnfini((fatnum_t *)&rem);
   return tower_result(r, hp, &z);
@@ -2043,7 +2049,9 @@ void *isqrtb_slow_hreserved(void *r, void *hp, obj_t a, obj_t b)
 {
   fatnum4_t xb;
   fatnum4r_t z, rem;
-  fatnum_t *fx = tower_operand(a, &xb);
+  fatnum_t *fx = is_flonum(a) ? NULL : tower_operand(a, &xb);
+  if (!rt_is_objptr(b) || ((obj_t *)(uintptr_t)b)[-1] != SCM_BOX_HDR)
+    arg_error(b, "a box, cell, or promise");
   if (fx == NULL) arg_error(a, msg_not_number_here);
   if (!fnisqrt(&z, &rem, fx)) domain_error(z.u.msg);
   /* the box first, so the result cell is written last */

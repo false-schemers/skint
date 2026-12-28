@@ -340,8 +340,28 @@ library that exports such a macro should bind the literal and export it.
 
 #### Errors
 
-A compiled program reports a non-recoverable error and exits with a non-zero
-status. Error reporting is not a contract: do not depend on the wording.
+There are two kinds of errors.
+
+Where R7RS says that an error is signaled, a compiled program raises an object,
+and `guard` and `with-exception-handler` can catch it. These are a file that
+cannot be opened or deleted (`file-error?`), text that `read` cannot parse
+(`read-error?`), `error`, `raise`, and a handler of `raise` that returns. If
+nothing catches the object, the program reports it and exits with a non-zero
+status.
+
+Where R7RS says that it is an error, a compiled program reports it and exits
+with a non-zero status, and the program cannot catch this. The operations on
+pairs, lists, vectors, strings, characters, bytevectors, symbols, ports and
+boxes check the types of their arguments, and that an index or a length is in
+range. So do the numeric operations, the `fx` and `fl` ones included. An
+operation whose result is not used may be left out together with its check. A
+program that runs out of memory exits in the same way.
+
+Error reporting is not a contract: do not depend on the wording.
+
+Some checks are stricter than Skint's. `length`, `append` and `apply` report an
+improper list, where Skint takes the pairs up to the last one. A search in a
+circular list for something that is not in it does not end, in either.
 
 ### Limitations compared to Skint
 

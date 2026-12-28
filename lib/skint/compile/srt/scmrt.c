@@ -57,6 +57,7 @@
 #pragma module "scmrt"
 #include "srtm.h"
 #include "dn.h"
+#include <wasi/api.h>              /* args_get, for set_argv */
 #endif
 
 /* this is for MS headers; shouldn't affect others, as skint's s.h does it */
@@ -507,7 +508,7 @@ static int is_fixnum(obj_t o)
 static char *dup_bytes(const char *s, size_t n)
 {
   char *p = (char *)malloc(n + 1);
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   memcpy(p, s, n);
   p[n] = '\0';
   return p;
@@ -519,7 +520,7 @@ static obj_t *static_block(obj_t hdr, size_t ncells)
   obj_t *w = (obj_t *)(void *)rt_static_bump;
   if (rt_static_bump + (ncells + 1) * sizeof(obj_t) > rt_static_hi) {
     fprintf(stderr, "scmrt: static area exhausted\n");
-    abort();
+    exit(1);
   }
   rt_static_bump += (ncells + 1) * sizeof(obj_t);
   /* cleared as it is handed out: the region is not bulk-zeroed, and
@@ -636,7 +637,7 @@ void *init(int32_t init_heap_words, int32_t reg_words,
        were that empty block. Skint's own collector carries the same spare
        word for the same reason (k.c, notes.md [10]). [cco] */
     unsigned char *raw = (unsigned char *)malloc(rt_region_bytes + sizeof(obj_t));
-    if (!raw) { fprintf(stderr, "scmrt: cannot allocate heap\n"); abort(); }
+    if (!raw) { fprintf(stderr, "scmrt: cannot allocate heap\n"); exit(1); }
     rt_region = raw;
     rt_region_raw = raw;
   }
@@ -676,7 +677,7 @@ void *register_root(void *slot_addr)
     rt_roots_cap = rt_roots_cap ? rt_roots_cap * 2 : rt_roots_init;
     rt_roots = (obj_t **)realloc(rt_roots,
                                  rt_roots_cap * sizeof(obj_t *));
-    if (!rt_roots) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_roots) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   rt_roots[rt_roots_len++] = (obj_t *)slot_addr;
   return slot_addr;
@@ -811,7 +812,7 @@ static obj_t forward(obj_t o)
             "scmrt: corrupt heap object at %p: header 0x%llx words=%llu\n",
             (void *)(uintptr_t)o, (unsigned long long)h,
             (unsigned long long)words);
-    abort();
+    exit(1);
   }
   rt_gc_forwarded += words;
   rt_to_bump -= words * sizeof(obj_t);
@@ -835,7 +836,7 @@ static void natrec_push(obj_t *slot, cxtype_t *t, void *payload)
   if (rt_nats_len == rt_nats_cap) {
     rt_nats_cap = rt_nats_cap ? rt_nats_cap * 2 : 256;
     rt_nats = (natrec_t *)realloc(rt_nats, rt_nats_cap * sizeof(natrec_t));
-    if (!rt_nats) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_nats) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   rt_nats[rt_nats_len].hdr_slot = slot;
   rt_nats[rt_nats_len].type = t;
@@ -1268,7 +1269,7 @@ static void sym_table_rebuild(void)
   size_t cap = rt_symtab_cap ? rt_symtab_cap * 2 : 1024;
   size_t i, mask = cap - 1;
   uint32_t *tab = (uint32_t *)malloc(cap * sizeof(uint32_t));
-  if (!tab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!tab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   memset((void *)tab, 0, cap * sizeof(uint32_t));
   for (i = 0; i < rt_syms_len; i++) {
     size_t j = (size_t)sym_hash(rt_syms[i], (size_t)rt_symlen[i]) & mask;
@@ -1297,15 +1298,15 @@ static obj_t intern_bytes(const char *s, size_t n)
   }
   if (rt_syms_len >= ((size_t)1 << 24)) {
     fprintf(stderr, "scmrt: too many symbols\n");
-    abort();
+    exit(1);
   }
   if (rt_syms_len == rt_syms_cap) {
     rt_syms_cap = rt_syms_cap ? rt_syms_cap * 2 : 256;
     rt_syms = (char **)realloc(rt_syms, rt_syms_cap * sizeof(char *));
-    if (!rt_syms) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_syms) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     rt_symlen = (int32_t *)realloc(rt_symlen,
                                    rt_syms_cap * sizeof(int32_t));
-    if (!rt_symlen) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_symlen) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   rt_syms[rt_syms_len] = dup_bytes(s, n);
   rt_symlen[rt_syms_len] = (int32_t)n;
@@ -1346,7 +1347,7 @@ obj_t global_loc(void *cstr, void *hp)
   for (g = rt_gstore[b]; g; g = g->next)
     if (strcmp(g->name, name) == 0) return g->box;
   g = (gnode_t *)malloc(sizeof(gnode_t));
-  if (!g) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!g) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   g->name = dup_bytes(name, strlen(name));
   {
     obj_t *cell = static_block(SCM_BOX_HDR, 1);
@@ -1465,7 +1466,7 @@ static obj_t *rds_elts(rds_t *s, size_t n)
 {
   obj_t *elts = (obj_t *)malloc((n ? n : 1) * sizeof(obj_t));
   size_t i;
-  if (!elts) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!elts) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   /* Skint's serialized format terminates every element with ';',
      which is also what terminates a 'j' real token's text */
   for (i = 0; i < n; i++) { elts[i] = rds_sexp_rec(s); (void)rds_getc(s); }
@@ -1512,7 +1513,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       int radix = (c == 'X') ? 10 : 16;
       n = rds_size_tok(s);
       buf = (char *)malloc(n + 1);
-      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       for (i = 0; i < n; i++) buf[i] = (char)rds_getc(s);
       buf[n] = 0;
       num = literal_number(buf, radix);
@@ -1555,7 +1556,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       size_t n = rds_size_tok(s), i;
       strpay_t *pay = (strpay_t *)malloc(sizeof(strpay_t)
                                          + (n ? n - 1 : 0) * 4);
-      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       pay->len = (int32_t)n;
       for (i = 0; i < n; i++) pay->chars[i] = rds_char_tok(s);
       return native_obj(&string_cxtype, pay);
@@ -1568,7 +1569,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       size_t n = rds_size_tok(s), i, m = 0;
       char *buf = (char *)malloc(2 * n + 1);
       obj_t sym;
-      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       for (i = 0; i < n; i++) {
         char c = (char)rds_char_tok(s);
         if (c == 0) { buf[m++] = (char)0xc0; buf[m++] = (char)0x80; }
@@ -1582,7 +1583,7 @@ static obj_t rds_sexp_rec(rds_t *s)
     case 'b': {
       size_t n = rds_size_tok(s), i;
       bvpay_t *pay = (bvpay_t *)malloc(sizeof(bvpay_t) + (n ? n - 1 : 0));
-      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       pay->len = (int32_t)n;
       for (i = 0; i < n; i++) pay->bytes[i] = (uint8_t)rds_byte_tok(s);
       return native_obj(&bytevector_cxtype, pay);
@@ -1595,7 +1596,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       if (rds_getc(s) != ':') return SCM_EOF;
       esz = hvector_esz(t);
       pay = (hvpay_t *)malloc(sizeof(hvpay_t) + (n ? n * esz - 1 : 0));
-      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       pay->tcode = t;
       pay->len = (int32_t)n;
       for (i = 0; i < n; i++) {
@@ -1791,10 +1792,10 @@ static void eq_grow(void)
   int32_t *nl = NULL;
   size_t ncap = eq_cap * 2, j, oldcap = eq_cap;
   nt = (eqpair_t *)calloc(ncap, sizeof(eqpair_t));
-  if (!nt) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!nt) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   if (eq_lab) {
     nl = (int32_t *)calloc(ncap, sizeof(int32_t));
-    if (!nl) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!nl) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   eq_cap = ncap;
   for (j = 0; j < oldcap; j++) {
@@ -1816,7 +1817,7 @@ static int eq_seen(obj_t a, obj_t b)
   if (!eq_tab) {
     eq_cap = 1024;
     eq_tab = (eqpair_t *)calloc(eq_cap, sizeof(eqpair_t));
-    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if ((eq_len + 1) * 2 > eq_cap) eq_grow();
   i = eq_slot(a, b);
@@ -1892,7 +1893,7 @@ static void eq_work_push(obj_t a, obj_t b)
   if (eq_work_len + 2 > eq_work_cap) {
     size_t c = eq_work_cap ? eq_work_cap * 2 : 256;
     obj_t *t = (obj_t *)realloc(eq_work, c * sizeof(obj_t));
-    if (!t) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!t) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     eq_work = t;
     eq_work_cap = c;
   }
@@ -1998,11 +1999,11 @@ static int32_t *sh_cell(obj_t o, int *fresh)
   if (!eq_tab) {
     eq_cap = 1024;
     eq_tab = (eqpair_t *)calloc(eq_cap, sizeof(eqpair_t));
-    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if (!eq_lab) {
     eq_lab = (int32_t *)calloc(eq_cap, sizeof(int32_t));
-    if (!eq_lab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!eq_lab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if ((eq_len + 1) * 2 > eq_cap) eq_grow();
   i = eq_slot(o, (obj_t)0);
@@ -2128,7 +2129,7 @@ static void sh_path_push(obj_t o)
   if (sh_path_len == sh_path_cap) {
     size_t ncap = (sh_path_cap == 0) ? 64 : sh_path_cap * 2;
     obj_t *np = (obj_t *)realloc(sh_path, ncap * sizeof(obj_t));
-    if (!np) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!np) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     sh_path = np;
     sh_path_cap = ncap;
   }
@@ -2227,17 +2228,30 @@ obj_t string_type(void)
   return (obj_t)(uintptr_t)&string_cxtype;
 }
 
+/* [cco] The longest string or bytevector: its length is a fixnum.  A sum
+   of lengths is formed in 64 bits and refused here if it is above that. */
+#define MAX_PAYLOAD_LEN 536870911
+
+static void too_long(void)
+{
+  fprintf(stderr, "scmrt: string or bytevector too long\n");
+  exit(1);
+}
+
 /* An uninitialised payload, for the builders that go on to write every
    character of it: substring, string-append, list->string and string.
    They used to take a zero-filled one and then overwrite all of it,
    which wrote the whole result twice -- and `string' appends over
    half-megabyte strings, so that second pass was half of its memory
    traffic. [cco] */
-void *make_string_payload_raw(int32_t len)
+void *make_string_payload_raw(int64_t n)
 {
-  strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
+  int32_t len = (int32_t)n;
+  strpay_t *p;
+  if (n > MAX_PAYLOAD_LEN) too_long();
+  p = (strpay_t *)malloc(sizeof(strpay_t)
                                    + (len > 0 ? (size_t)(len - 1) * 4 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = len;
   pay_charge(STRPAY_BYTES(len));
   return (void *)p;
@@ -2333,6 +2347,21 @@ static portpay_t *port_of(obj_t o)
   return (portpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
 }
 
+void *arg_error(obj_t bad, const char *what);
+
+/* What the operations that take a port argument read it through: the
+   argument may be any object at all.  This runs for every character
+   read or written, so it is the test of is_objptr without the one for a
+   heap that is not there yet: a program has its heap before it has an
+   object to pass. [cco] */
+static portpay_t *port_arg(obj_t o)
+{
+  if (((o - (obj_t)(uint64_t)heap_plus1) & (obj_t)(uint64_t)hmask) == 0
+      && ((obj_t *)(uintptr_t)o)[-1] == (obj_t)(uintptr_t)&port_cxtype)
+    return port_of(o);
+  return (portpay_t *)arg_error(o, "a port");
+}
+
 /* append one codepoint to a string-output port's buffer */
 static void spush_cp(portpay_t *p, int32_t cp)
 {
@@ -2340,7 +2369,7 @@ static void spush_cp(portpay_t *p, int32_t cp)
     int32_t ncap = p->cap ? p->cap * 2 : 64;
     strpay_t *ns = (strpay_t *)realloc(p->str,
                        sizeof(strpay_t) + (size_t)(ncap - 1) * 4);
-    if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     p->str = ns;
     p->cap = ncap;
   }
@@ -2702,7 +2731,7 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
         if (tn >= (int32_t)sizeof(tb)) {
           /* [cco] longer than the buffer: the answer is the size to ask with */
           char *big = (char *)malloc((size_t)tn);
-          if (!big) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+          if (!big) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
           tower_text(o, big, tn, 10);
           pr_str(sk, big);
           free(big);
@@ -2837,6 +2866,17 @@ void write_obj(obj_t o)
   pr_top(&sk, o, 1);
 }
 
+/* The object in an error message: with labels, for it may be circular,
+   and past the depth limit with the stub alone, for another message
+   would hide this one. [cco] */
+static void pr_error_datum(prsink_t *sk, obj_t o, int writep)
+{
+  pr_depth = 0;
+  sh_begin(o, 0);
+  pr_sink(sk, o, writep);
+  sh_end();
+}
+
 /* Cold path for checked accessors (the $scmi:car family and its
    future siblings): one generic reporter for the whole
    "argument is not a/an X" class.  WHAT is a static C string
@@ -2848,10 +2888,11 @@ void write_obj(obj_t o)
 void *arg_error(obj_t bad, const char *what)
 {
   prsink_t sk;
+  fflush(stdout);
   fprintf(stderr, "scmrt: argument is not %s: ", what);
   sk.fp = stderr;
   sk.sp = NULL;
-  pr_sink(&sk, bad, 1);
+  pr_error_datum(&sk, bad, 1);
   fprintf(stderr, "\n");
   exit(1);
   return NULL;
@@ -2885,7 +2926,7 @@ void *error_raise(obj_t msg)
   fprintf(stderr, "Error: ");
   sk.fp = stderr;
   sk.sp = NULL;
-  pr_sink(&sk, msg, 0);
+  pr_error_datum(&sk, msg, 0);
   fprintf(stderr, "\n");
   exit(1);
   return NULL;
@@ -2909,7 +2950,7 @@ strpay_t *strpay_from_ascii(const char *s, size_t n)
   strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
                                    + (n ? (n - 1) * 4 : 0));
   size_t i;
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = (int32_t)n;
   pay_charge(STRPAY_BYTES(p->len));
   for (i = 0; i < n; i++) p->chars[i] = (int32_t)(uint8_t)s[i];
@@ -2925,10 +2966,13 @@ obj_t bytevector_type(void)
    unspecified and Skint zeroes, so it stays as it is.  This one does
    not zero, for the builders that write every byte themselves; it is
    the bytevector counterpart of make_string_payload_raw. [cco] */
-void *make_bytevector_payload_raw(int32_t len)
+void *make_bytevector_payload_raw(int64_t n)
 {
-  bvpay_t *p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  int32_t len = (int32_t)n;
+  bvpay_t *p;
+  if (n > MAX_PAYLOAD_LEN) too_long();
+  p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = len;
   pay_charge(BVPAY_BYTES(len));
   return (void *)p;
@@ -2937,7 +2981,7 @@ void *make_bytevector_payload_raw(int32_t len)
 void *make_bytevector_payload(int32_t len)
 {
   bvpay_t *p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = len;
   memset((char *)(void *)p + 4, 0, (size_t)(len > 0 ? len : 0));
   pay_charge(BVPAY_BYTES(len));
@@ -2988,24 +3032,37 @@ static int utf8_decode(const char *s, size_t n, int32_t *out)
 
 void *symbol_to_string(obj_t o)
 {
-  const char *name = rt_syms[(size_t)(o >> 8)];
-  size_t n = strlen(name);
-  strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
-                                   + (n ? (n - 1) * 4 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  const char *name;
+  size_t n;
+  strpay_t *p;
+  if ((o & (obj_t)0xffffffff000000ffULL) != (obj_t)17
+      || (size_t)(o >> 8) >= rt_syms_len) arg_error(o, "a symbol");
+  name = rt_syms[(size_t)(o >> 8)];
+  n = strlen(name);
+  p = (strpay_t *)malloc(sizeof(strpay_t) + (n ? (n - 1) * 4 : 0));
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = utf8_decode(name, n, p->chars);
   pay_charge(STRPAY_BYTES(p->len));
   return (void *)p;
 }
 
+/* a string argument's payload, of any object at all [cco] */
+static strpay_t *str_arg(obj_t o)
+{
+  if (!is_objptr(o)
+      || ((obj_t *)(uintptr_t)o)[-1] != (obj_t)(uintptr_t)&string_cxtype)
+    arg_error(o, "a string");
+  return (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+}
+
 obj_t string_to_symbol(obj_t o)
 {
-  strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *p = str_arg(o);
   char *buf = (char *)malloc((size_t)(p->len > 0 ? p->len : 1) * 4 + 1);
   size_t n = 0;
   int32_t i;
   obj_t s;
-  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (i = 0; i < p->len; i++) {
     uint32_t c = (uint32_t)p->chars[i];
     /* [cco] U+0000 as the overlong C0 80: rt_syms is NUL-terminated and utf8_decode is lenient */
@@ -3059,11 +3116,11 @@ double dpow(double a, double b)
    environment names, %system commands) */
 char *str_obj_bytes(obj_t o)
 {
-  strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *p = str_arg(o);
   char *buf = (char *)malloc((size_t)(p->len > 0 ? p->len : 1) * 4 + 1);
   size_t n = 0;
   int32_t i;
-  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (i = 0; i < p->len; i++) {
     uint32_t c = (uint32_t)p->chars[i];
     if (c < 0x80) {
@@ -3091,7 +3148,7 @@ char *str_obj_bytes(obj_t o)
    alone would end at the null */
 char *str_num_bytes(obj_t o)
 {
-  strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *p = str_arg(o);
   char *buf = str_obj_bytes(o);
   int32_t i;
   for (i = 0; i < p->len; i++) if (p->chars[i] == 0) buf[0] = '\0';
@@ -3107,7 +3164,7 @@ obj_t port_type(void)
 static portpay_t *new_portpay(int32_t kind)
 {
   portpay_t *p = (portpay_t *)calloc(1, sizeof(portpay_t));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   port_cxtype.free = &port_free;
   p->kind = kind;
   p->okind = kind;
@@ -3257,7 +3314,7 @@ static wchar_t *os_widen(const char *s)
   n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
   if (n == 0) return NULL;
   w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
-  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) == 0) {
     free(w);
     return NULL;
@@ -3272,7 +3329,7 @@ static const char *os_narrow(const wchar_t *w)
   n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
   if (n == 0) return NULL;
   s = (char *)malloc((size_t)n);
-  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) == 0) {
     free(s);
     return NULL;
@@ -3405,6 +3462,7 @@ static int os_system(const char *cmd) { return system(cmd); }
    as the stub for %system below already says. */
 static FILE *os_fopen(const char *name, const char *mode)
 {
+  if (!*name) return NULL;          /* [cco] else it is the directory itself */
   return fopen(name, mode);
 }
 
@@ -3434,7 +3492,7 @@ void *open_input_file(obj_t o)
   if (!fp) {
     fprintf(stderr, "scmrt: cannot open input file: %s\n", name);
     free(name);
-    abort();
+    exit(1);
   }
   free(name);
   p = new_portpay(PORT_FIN);
@@ -3450,7 +3508,7 @@ void *open_output_file(obj_t o)
   if (!fp) {
     fprintf(stderr, "scmrt: cannot open output file: %s\n", name);
     free(name);
-    abort();
+    exit(1);
   }
   free(name);
   p = new_portpay(PORT_FOUT);
@@ -3533,11 +3591,11 @@ void *try_open_binary_output_file(obj_t o)
    own reason and port_free releases both. [cco] */
 void *make_input_string_port(obj_t o)
 {
-  strpay_t *src = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *src = str_arg(o);
   size_t n = STRPAY_BYTES(src->len);
   portpay_t *p = new_portpay(PORT_SIN);
   p->str = (strpay_t *)malloc(n);
-  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   memcpy((void *)p->str, (void *)src, n);
   p->pos = 0;
   return (void *)p;
@@ -3547,7 +3605,7 @@ void *make_output_string_port(void)
 {
   portpay_t *p = new_portpay(PORT_SOUT);
   p->str = (strpay_t *)malloc(sizeof(strpay_t));
-  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->str->len = 0;
   p->cap = 0;
   return (void *)p;
@@ -3564,7 +3622,7 @@ void *make_output_bytevector_port(void)
 {
   portpay_t *p = new_portpay(PORT_BOUT);
   p->str = (strpay_t *)malloc(sizeof(strpay_t));
-  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->str->len = 0;
   p->cap = 0;
   return (void *)p;
@@ -3607,12 +3665,17 @@ int32_t port_flags(obj_t o)
 
 void *make_input_bytevector_port(obj_t o)
 {
-  bvpay_t *bv = (bvpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
-  int32_t n = bv->len, i;
-  portpay_t *p = new_portpay(PORT_BIN);
-  strpay_t *w = (strpay_t *)malloc(sizeof(strpay_t)
-                                   + (n > 0 ? (size_t)(n - 1) * 4 : 0));
-  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  bvpay_t *bv;
+  int32_t n, i;
+  portpay_t *p;
+  strpay_t *w;
+  if (!is_bytevector(o)) arg_error(o, "a bytevector");
+  bv = (bvpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  n = bv->len;
+  p = new_portpay(PORT_BIN);
+  w = (strpay_t *)malloc(sizeof(strpay_t)
+                         + (n > 0 ? (size_t)(n - 1) * 4 : 0));
+  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   w->len = n;
   for (i = 0; i < n; i++) w->chars[i] = (int32_t)bv->bytes[i];
   p->str = w;
@@ -3626,11 +3689,14 @@ void *make_input_bytevector_port(obj_t o)
    reported rather than truncated into a plausible wrong answer.  [cco] */
 void *get_output_bytevector_payload(obj_t o)
 {
-  portpay_t *p = port_of(o);
-  int32_t n = p->str->len, i;
-  bvpay_t *r = (bvpay_t *)malloc(sizeof(bvpay_t)
-                                 + (n > 0 ? (size_t)(n - 1) : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  portpay_t *p = port_arg(o);
+  int32_t n, i;
+  bvpay_t *r;
+  if (p->okind != PORT_BOUT && p->okind != PORT_SOUT)
+    arg_error(o, "a string or bytevector output port");
+  n = p->str->len;
+  r = (bvpay_t *)malloc(sizeof(bvpay_t) + (n > 0 ? (size_t)(n - 1) : 0));
+  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   r->len = n;
   pay_charge(BVPAY_BYTES(n));
   for (i = 0; i < n; i++) {
@@ -3647,11 +3713,15 @@ void *get_output_bytevector_payload(obj_t o)
 
 void *get_output_string_payload(obj_t o)
 {
-  portpay_t *p = port_of(o);
-  int32_t n = p->str->len;
-  strpay_t *r = (strpay_t *)malloc(sizeof(strpay_t)
-                                   + (n > 0 ? (size_t)(n - 1) * 4 : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  portpay_t *p = port_arg(o);
+  int32_t n;
+  strpay_t *r;
+  if (p->okind != PORT_SOUT && p->okind != PORT_BOUT)
+    arg_error(o, "a string or bytevector output port");
+  n = p->str->len;
+  r = (strpay_t *)malloc(sizeof(strpay_t)
+                         + (n > 0 ? (size_t)(n - 1) * 4 : 0));
+  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   r->len = n;
   memcpy((char *)(void *)r + 4, (char *)(void *)p->str + 4,
          (size_t)n * 4);
@@ -3661,7 +3731,7 @@ void *get_output_string_payload(obj_t o)
 
 void close_port(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if ((p->kind == PORT_FIN || p->kind == PORT_FOUT) && p->fp != NULL) {
     fclose(p->fp);
     p->fp = NULL;
@@ -3677,7 +3747,7 @@ void close_port(obj_t o)
 
 void flush_port(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_FOUT && p->fp != NULL) fflush(p->fp);
 }
 
@@ -3689,7 +3759,7 @@ static int port_fill(portpay_t *p)
   int32_t keep = p->ifill - p->inext;
   if (!p->ibuf) {
     p->ibuf = (unsigned char *)malloc(PORT_IBUF_SIZE);
-    if (!p->ibuf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!p->ibuf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if (keep > 0 && p->inext > 0)
     memmove(p->ibuf, p->ibuf + p->inext, (size_t)keep);
@@ -3797,13 +3867,13 @@ static int32_t port_getc(portpay_t *p)
     return (int32_t)cp;
   }
   fprintf(stderr, "scmrt: read from a non-input port\n");
-  abort();
+  exit(1);
   return -1;
 }
 
 int32_t port_read_char(obj_t o)
 {
-  return port_getc(port_of(o));
+  return port_getc(port_arg(o));
 }
 
 /* read-line: the rest of the line as a fresh string payload, the
@@ -3813,7 +3883,7 @@ int32_t port_read_char(obj_t o)
    pass at the end. [cco] */
 void *port_read_line(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   int32_t cap = 64, len = 0, c;
   strpay_t *s;
   /* A buffered file port can usually answer out of the bytes it already
@@ -3860,14 +3930,14 @@ void *port_read_line(obj_t o)
   c = port_getc(p);
   if (c < 0) return NULL;
   s = (strpay_t *)malloc(sizeof(strpay_t) + (size_t)(cap - 1) * 4);
-  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   while (c >= 0 && c != 10) {
     if (len >= cap) {
       strpay_t *ns;
       cap = cap * 2;
       ns = (strpay_t *)realloc(s, sizeof(strpay_t)
                                   + (size_t)(cap - 1) * 4);
-      if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       s = ns;
     }
     s->chars[len] = c;
@@ -3893,7 +3963,7 @@ void *port_read_line(obj_t o)
 
 int32_t port_peek_char(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   int32_t c = port_getc(p);
   p->peek = c;
   p->has_peek = 1;
@@ -3948,7 +4018,7 @@ static char *ra_bytes(const int32_t *buf, int32_t len)
   char *out = (char *)malloc((size_t)(len > 0 ? len : 1) * 4 + 1);
   size_t n = 0;
   int32_t i;
-  if (!out) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!out) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (i = 0; i < len; i++) {
     uint32_t c = (uint32_t)buf[i];
     if (c < 0x80) {
@@ -3973,7 +4043,7 @@ static char *ra_bytes(const int32_t *buf, int32_t len)
 
 obj_t read_ahead(obj_t port, obj_t fold)
 {
-  portpay_t *p = port_of(port);
+  portpay_t *p = port_arg(port);
   int32_t c, cap = 32, len = 0, i;
   int32_t *buf;
   int numeric;
@@ -3998,13 +4068,13 @@ obj_t read_ahead(obj_t port, obj_t fold)
   /* an atom: the run of constituents, with the first already in hand */
   numeric = (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46;
   buf = (int32_t *)malloc((size_t)cap * 4);
-  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (;;) {
     if (len >= cap) {
       int32_t *nb;
       cap = cap * 2;
       nb = (int32_t *)realloc(buf, (size_t)cap * 4);
-      if (!nb) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!nb) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       buf = nb;
     }
     buf[len] = c;
@@ -4046,7 +4116,7 @@ obj_t read_ahead(obj_t port, obj_t fold)
 
 void port_write_char(obj_t o, int32_t cp)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_SOUT || p->kind == PORT_BOUT) {
     spush_cp(p, cp);
     return;
@@ -4059,19 +4129,19 @@ void port_write_char(obj_t o, int32_t cp)
     return;
   }
   fprintf(stderr, "scmrt: write to a non-output port\n");
-  abort();
+  exit(1);
 }
 
 static prsink_t port_sink(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   prsink_t sk;
   sk.fp = NULL;
   sk.sp = NULL;
   if (p->kind == PORT_SOUT || p->kind == PORT_BOUT) { sk.sp = p; return sk; }
   if (p->kind == PORT_FOUT) { sk.fp = p->fp; return sk; }
   fprintf(stderr, "scmrt: display/write to a non-output port\n");
-  abort();
+  exit(1);
   return sk;
 }
 
@@ -4100,7 +4170,7 @@ void write_obj_port(obj_t po, obj_t o)
    [cco] */
 int32_t port_input_open_p(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_FIN) return 1;
   if (p->kind == PORT_SIN) return 1;
   if (p->kind == PORT_BIN) return 1;
@@ -4109,7 +4179,7 @@ int32_t port_input_open_p(obj_t o)
 
 int32_t port_output_open_p(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_FOUT) return 1;
   if (p->kind == PORT_SOUT) return 1;
   if (p->kind == PORT_BOUT) return 1;
@@ -4176,11 +4246,11 @@ static void *utf8_to_payload(const char *v)
   int32_t *tmp, m;
   strpay_t *r;
   tmp = (int32_t *)malloc((n + 1) * 4);
-  if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   m = utf8_decode(v, n, tmp);
   r = (strpay_t *)malloc(sizeof(strpay_t)
                          + (m > 0 ? (size_t)(m - 1) * 4 : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   r->len = m;
   pay_charge(STRPAY_BYTES(m));
   memcpy((char *)(void *)r + 4, tmp, (size_t)m * 4);
@@ -4233,10 +4303,32 @@ static char **rt_argv = NULL;
 static obj_t rt_command_line = SCM_NULL;
 static int rt_command_line_ready = 0;
 
+#if defined(__WCPL__)
+/* The _start that marv writes for this target calls main with two
+   zeros, so the arguments are asked for here.  They live as long as the
+   program does. [cco] */
+static void os_args(void)
+{
+  size_t n = 0, size = 0;
+  char **ptrs;
+  char *buf;
+  if (args_sizes_get(&n, &size) != ERRNO_SUCCESS || n == 0) return;
+  ptrs = (char **)calloc(n + 1, sizeof(char *));
+  buf = (char *)malloc(size + 1);
+  if (!ptrs || !buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+  if (args_get((uint8_t **)ptrs, (uint8_t *)buf) != ERRNO_SUCCESS) return;
+  rt_argc = (int32_t)n;
+  rt_argv = ptrs;
+}
+#else
+static void os_args(void) { }
+#endif
+
 void set_argv(int32_t argc, void *argv)
 {
   rt_argc = argc > 0 ? argc : 0;
   rt_argv = (char **)argv;
+  if (rt_argc == 0) os_args();
   rt_command_line = SCM_NULL;
   rt_command_line_ready = 0;
 }
@@ -4273,11 +4365,11 @@ obj_t command_line(void)
     obj_t str;
     obj_t *pair;
     int32_t m;
-    if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     m = utf8_decode(s, n, tmp);
     pay = (strpay_t *)malloc(sizeof(strpay_t)
                              + (m > 0 ? (size_t)(m - 1) * 4 : 0));
-    if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     pay->len = m;
     pay_charge(STRPAY_BYTES(m));
     memcpy((char *)(void *)pay + 4, tmp, (size_t)m * 4);

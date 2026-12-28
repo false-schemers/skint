@@ -1455,25 +1455,27 @@ define_instruction(nvecp) {
 }
 
 define_instruction(nmk) {
-  int t, n, *v; obj x = spop(); cki(ac); ckk(x);
+  int t, n, z = 1, *v; obj x = spop(); cki(ac); ckk(x);
   t = get_fixnum(ac), n = get_fixnum(x);
   switch (t) {
     case 0: case 1: break; /* u8/s8 */
-    case 2: case 3: n *= 2; break; /* u16/s16 */
+    case 2: case 3: z = 2; break; /* u16/s16 */
 #ifdef OPT_TOWER    
-    case 4: case 5: n *= 4; break; /* u32/s32 */
-    case 6: case 7: n *= 8; break; /* u64/s64 */
+    case 4: case 5: z = 4; break; /* u32/s32 */
+    case 6: case 7: z = 8; break; /* u64/s64 */
 #endif    
-    case 10: n *= sizeof(float); break; /* f32 */
-    case 11: n *= sizeof(double); break; /* f64 */
+    case 10: z = sizeof(float); break; /* f32 */
+    case 11: z = sizeof(double); break; /* f64 */
 #ifdef OPT_TOWER    
-    case 14: n *= sizeof(float)*2; break; /* c64 */
-    case 15: n *= sizeof(double)*2; break; /* c128 */
+    case 14: z = sizeof(float)*2; break; /* c64 */
+    case 15: z = sizeof(double)*2; break; /* c128 */
 #endif    
     case 32: t += n % 8; n = (n+7)/8; break; /* bit */
     default: failtype(ac, "numerical vector type");
   }
-  v = makebytevector(n, 0); bvdatatype(v) = t;
+  /*[cco] the size in bytes has to fit an int, with room for the header */
+  if (n > (INT_MAX-64)/z) failtype(x, "valid numerical vector length");
+  v = makebytevector(n*z, 0); bvdatatype(v) = t;
   ac = hp_bytevector_obj(v); 
   gonexti();
 }
@@ -1515,34 +1517,34 @@ define_instruction(nget) {
       ac = fixnum_obj(*(int8_t*)&bytevector_ref(ac, i));
     } break;
     case 2: { /* u16 */
-      if (i*2 >= l) failtype(x, "valid u16vector index");
+      if (i >= l/2) failtype(x, "valid u16vector index");
       ac = fixnum_obj(*(uint16_t*)&bytevector_ref(ac, i*2));
     } break;
     case 3: { /* s16 */
-      if (i*2 >= l) failtype(x, "valid s16vector index");
+      if (i >= l/2) failtype(x, "valid s16vector index");
       ac = fixnum_obj(*(int16_t*)&bytevector_ref(ac, i*2));
     } break;
 #ifdef OPT_TOWER
     case 4: { uint32_t v; /* u32 */
-      if (i*4 >= l) failtype(x, "valid u32vector index");
+      if (i >= l/4) failtype(x, "valid u32vector index");
       v = *(uint32_t*)&bytevector_ref(ac, i*4);
       if (v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(ulltobn(v));
     } break;
     case 5: { int32_t v; /* s32 */
-      if (i*4 >= l) failtype(x, "valid s32vector index");
+      if (i >= l/4) failtype(x, "valid s32vector index");
       v = *(int32_t*)&bytevector_ref(ac, i*4);
       if (FIXNUM_MIN <= v && v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(lltobn(v));
     } break;
     case 6: { uint64_t v; /* u64 */
-      if (i*8 >= l) failtype(x, "valid u64vector index");
+      if (i >= l/8) failtype(x, "valid u64vector index");
       v = *(uint64_t*)&bytevector_ref(ac, i*8);
       if (v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(ulltobn(v));
     } break;
     case 7: { int64_t v; /* s64 */
-      if (i*8 >= l) failtype(x, "valid s64vector index");
+      if (i >= l/8) failtype(x, "valid s64vector index");
       v = *(int64_t*)&bytevector_ref(ac, i*8);
       if (FIXNUM_MIN <= v && v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(lltobn(v));
@@ -1550,14 +1552,14 @@ define_instruction(nget) {
 #endif
     case 10: { /* f32 */
       double f;
-      if (i*(int)sizeof(float) >= l) failtype(x, "valid f32vector index");
+      if (i >= l/(int)sizeof(float)) failtype(x, "valid f32vector index");
       f = *(float*)&bytevector_ref(ac, i*sizeof(float));
       if (f != f) f = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       ac = hp_flonum_obj(f); /* may trigger gc */
     } break;
     case 11: { /* f64 */
       double f;
-      if (i*(int)sizeof(double) >= l) failtype(x, "valid f64vector index");
+      if (i >= l/(int)sizeof(double)) failtype(x, "valid f64vector index");
       f = *(double*)&bytevector_ref(ac, i*sizeof(double));
       if (f != f) f = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       ac = hp_flonum_obj(f); /* may trigger gc */
@@ -1565,7 +1567,7 @@ define_instruction(nget) {
 #ifdef OPT_TOWER
     case 14: { /* c64 */
       float *p; double re, im; fatnum4_t f4;
-      if (i*(int)sizeof(float)*2 >= l) failtype(x, "valid c64vector index");
+      if (i >= l/((int)sizeof(float)*2)) failtype(x, "valid c64vector index");
       p = (float*)&bytevector_ref(ac, i*sizeof(float)*2); re = p[0], im = p[1]; 
       if (re != re) re = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       if (im != im) im = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
@@ -1574,7 +1576,7 @@ define_instruction(nget) {
     } break;
     case 15: { /* c128 */
       double *p, re, im; fatnum4_t f4;
-      if (i*(int)sizeof(double)*2 >= l) failtype(x, "valid c64vector index");
+      if (i >= l/((int)sizeof(double)*2)) failtype(x, "valid c128vector index");
       p = (double*)&bytevector_ref(ac, i*sizeof(double)*2); re = p[0], im = p[1]; 
       if (re != re) re = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       if (im != im) im = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
@@ -1610,12 +1612,12 @@ define_instruction(nput) {
     } break;
     case 2: { long v; cki(y); v = get_fixnum(y);
       if (v < 0 || v > 65535) failtype(y, "valid u16 value");
-      if (i*2 >= l) failtype(x, "valid u16vector index");
+      if (i >= l/2) failtype(x, "valid u16vector index");
       *(uint16_t*)&bytevector_ref(ac, i*2) = (uint16_t)v;
     } break;
     case 3: { long v; cki(y); v = get_fixnum(y);
       if (v < -32768 || v > 32767) failtype(y, "valid s16 value");
-      if (i*2 >= l) failtype(x, "valid s16vector index");
+      if (i >= l/2) failtype(x, "valid s16vector index");
       *(int16_t*)&bytevector_ref(ac, i*2) = (int16_t)v;
     } break;
 #ifdef OPT_TOWER
@@ -1623,37 +1625,37 @@ define_instruction(nput) {
       if (is_fixnum(y)) { v = get_fixnum(y); err = v < 0; ullv = (uint64_t)v; }
       else if (is_bignum(y)) { ullv = bntoull(get_bignum(y)); err = !ullv || ullv > UINT32_MAX; }
       if (err) { errno = 0; failtype(y, "valid u32 value"); }
-      if (i*4 >= l) failtype(x, "valid u32vector index");
+      if (i >= l/4) failtype(x, "valid u32vector index");
       *(uint32_t*)&bytevector_ref(ac, i*4) = (uint32_t)ullv;
     } break;
     case 5: { long v; int64_t llv; int err = 1;
       if (is_fixnum(y)) { v = get_fixnum(y); err = 0; llv = (int64_t)v; }
       else if (is_bignum(y)) { llv = bntoll(get_bignum(y)); err = !llv || llv < INT32_MIN || llv > INT32_MAX; }
       if (err) { errno = 0; failtype(y, "valid s32 value"); }
-      if (i*4 >= l) failtype(x, "valid s32vector index");
+      if (i >= l/4) failtype(x, "valid s32vector index");
       *(int32_t*)&bytevector_ref(ac, i*4) = (int32_t)llv;
     } break;
     case 6: { long v; uint64_t ullv; int err = 1;
       if (is_fixnum(y)) { v = get_fixnum(y); err = v < 0; ullv = (uint64_t)v; }
       else if (is_bignum(y)) { ullv = bntoull(get_bignum(y)); err = !ullv; }
       if (err) { errno = 0; failtype(y, "valid u64 value"); }
-      if (i*8 >= l) failtype(x, "valid u64vector index");
+      if (i >= l/8) failtype(x, "valid u64vector index");
       *(uint64_t*)&bytevector_ref(ac, i*8) = ullv;
     } break;
     case 7: { long v; int64_t llv; int err = 1;
       if (is_fixnum(y)) { v = get_fixnum(y); err = 0; llv = (int64_t)v; }
       else if (is_bignum(y)) { llv = bntoll(get_bignum(y)); err = !llv; }
       if (err) { errno = 0; failtype(y, "valid s64 value"); }
-      if (i*8 >= l) failtype(x, "valid s64vector index");
+      if (i >= l/8) failtype(x, "valid s64vector index");
       *(int64_t*)&bytevector_ref(ac, i*8) = llv;
     } break;
 #endif
     case 10: { double f; ckj(y); f = get_flonum(y); 
-      if (i*(int)sizeof(float) >= l) failtype(x, "valid f32vector index");
+      if (i >= l/(int)sizeof(float)) failtype(x, "valid f32vector index");
       *(float*)&bytevector_ref(ac, i*sizeof(float)) = (float)f;
     } break;
     case 11: { double d; ckj(y); d = get_flonum(y);
-      if (i*(int)sizeof(double) >= l) failtype(x, "valid f64vector index");
+      if (i >= l/(int)sizeof(double)) failtype(x, "valid f64vector index");
       *(double*)&bytevector_ref(ac, i*sizeof(double)) = d;
     } break;
 #ifdef OPT_TOWER
@@ -1667,12 +1669,12 @@ define_instruction(nput) {
       }
       if (t == 14) {
         float *pf; if (err) failtype(y, "valid c64 value");
-        if (i*(int)sizeof(float)*2 >= l) failtype(x, "valid c64vector index");
+        if (i >= l/((int)sizeof(float)*2)) failtype(x, "valid c64vector index");
         pf = (float*)&bytevector_ref(ac, i*sizeof(float)*2);
         pf[0] = (float)re; pf[1] = (float)im;
       } else {
         double *pf; if (err) failtype(y, "valid c128 value");
-        if (i*(int)sizeof(double)*2 >= l) failtype(x, "valid c128vector index");
+        if (i >= l/((int)sizeof(double)*2)) failtype(x, "valid c128vector index");
         pf = (double*)&bytevector_ref(ac, i*sizeof(double)*2);
         pf[0] = re; pf[1] = im;
       }
@@ -1697,6 +1699,8 @@ define_instruction(lton) {
   obj l = ac, x = spop(); int t, sz;
   int n = 0, i; cki(x); t = get_fixnum(x);
   while (is_pair(l)) { l = pair_cdr(l); ++n; } cku(l);
+  /*[cco] the size in bytes has to fit an int, with room for the header */
+  if (n > (INT_MAX-64)/16) fail("list is too long for a numerical vector");
   switch (t) {
     case 0: case 1: sz = n*1; break; /* u8/s8 */
     case 2: case 3: sz = n*2; break; /* u16/s16 */
@@ -1713,7 +1717,8 @@ define_instruction(lton) {
     case 32: sz = (n+7)/8; t += n%8; break; /* bit */
     default: failtype(x, "numerical vector type");
   }
-  l = ac; ac = hp_bytevector_obj(allocbytevector(sz));
+  /*[cco] the allocation may collect garbage: the list has to be on the stack */
+  spush(ac); ac = hp_bytevector_obj(allocbytevector(sz)); l = spop();
   bytevector_type(ac) = t;
   for (i = 0; i < n; ++i, l = pair_cdr(l)) {
     obj y = pair_car(l);
@@ -1987,9 +1992,10 @@ define_instruction(stol) {
 define_instruction(ltos) {
   obj l; int n, i, *d;
   for (n = 0, l = ac; is_pair(l); l = pair_cdr(l)) {
-    obj x = pair_car(ac); ckc(x);
+    obj x = pair_car(l); ckc(x);
     ++n; 
   }
+  cku(l);
   d = makesdata(n, ' ');
   for (i = 0; i < n; ac = pair_cdr(ac), ++i) {
     obj x = pair_car(ac);
@@ -2048,9 +2054,17 @@ define_instruction(ctoi) {
   gonexti();
 }
 
+#ifdef OPT_UNICODE
+#define CHAR_CODE_MAX 0x10FFFF
+#else
+#define CHAR_CODE_MAX 0xFF
+#endif
+
 define_instruction(itoc) {
-  cki(ac); /* TODO: range check? */
-  ac = char_obj(get_fixnum(ac));
+  long c; cki(ac); c = get_fixnum(ac);
+  /*[cco] the character tables are not made for other codes */
+  if (unlikely(c < 0 || c > CHAR_CODE_MAX)) failactype("valid character code");
+  ac = char_obj(c);
   gonexti();
 }
 
@@ -2363,6 +2377,7 @@ define_instruction(imulc) {
 define_instruction(ifmar) {
   obj x = ac, y = spop(), z = spop(), m = spop(); 
   int64_t mr; cki(x); cki(y); cki(z); cki(m);
+  if (m == fixnum_obj(0)) fail("division by zero");
   mr = (((int64_t)get_fixnum(x) * (int64_t)get_fixnum(y)) + (int64_t)get_fixnum(z))
        % (int64_t)get_fixnum(m);
   ac = fixnum_obj((int)mr);
@@ -2426,7 +2441,7 @@ define_instruction(jnegp) {
 define_instruction(jevnp) {
   double f; ckj(ac);
   f = get_flonum(ac);
-  ac = bool_obj(flisint(f / 2.0));
+  ac = bool_obj(flisint(f) && fmod(f, 2.0) == 0.0);
   gonexti(); 
 }
 
@@ -2604,7 +2619,11 @@ define_instruction(jsubnormp) { ckj(ac); ac = bool_obj(fpclassify(get_flonum(ac)
 
 define_instruction(jlogb) { ckj(ac); ac = hp_flonum_obj(logb(get_flonum(ac))); gonexti(); }
 
-define_instruction(jilogb) { ckj(ac); ac = fixnum_obj(ilogb(get_flonum(ac))); gonexti(); }
+define_instruction(jilogb) { 
+  int e; ckj(ac); e = ilogb(get_flonum(ac));
+  /*[cco] for 0, an infinity, and a NaN C gives an int that need not be a fixnum */
+  ac = fixnum_obj(e > FIXNUM_MAX ? FIXNUM_MAX : e < FIXNUM_MIN ? FIXNUM_MIN : e); gonexti(); 
+}
 
 define_instruction(jfma) { 
   ckj(ac); ckj(sref(0)); ckj(sref(1));  
@@ -2760,7 +2779,7 @@ define_instruction(evnp) {
     ac = bool_obj((get_fixnum(ac) & 1) == 0);
   } else if (likely(is_flonum(ac))) {
     double f = get_flonum(ac);
-    ac = bool_obj(flisint(f / 2.0));
+    ac = bool_obj(flisint(f) && fmod(f, 2.0) == 0.0);
   } else failactype("number");
   gonexti(); 
 }
@@ -3316,8 +3335,26 @@ define_instruction(conp) { ac = bool_obj(0); gonexti(); }
 define_instruction(renp) { ac = bool_obj(0); gonexti(); }
 
 /* trivial definitions in standard build */
-define_instruction(numer) { cki(ac); gonexti(); }
-define_instruction(denom) { cki(ac); ac = fixnum_obj(1); gonexti(); }
+/*[cco] a finite flonum is n/2^k: double it until it is an integer; */
+/* an infinity and a NaN are returned as they are, as the tower does */
+define_instruction(numer) { 
+  if (likely(is_flonum(ac))) {
+    double x = get_flonum(ac);
+    if (x == x && fabs(x) < HUGE_VAL) while (x != floor(x)) x *= 2.0;
+    ac = hp_flonum_obj(x);
+  } else if (unlikely(!is_fixnum(ac))) failactype("number");
+  gonexti(); 
+}
+define_instruction(denom) { 
+  if (likely(is_flonum(ac))) {
+    double x = get_flonum(ac), d = 1.0;
+    if (!(x == x && fabs(x) < HUGE_VAL)) d = x;
+    else while (x != floor(x)) x *= 2.0, d *= 2.0;
+    ac = hp_flonum_obj(d);
+  } else if (unlikely(!is_fixnum(ac))) failactype("number");
+  else ac = fixnum_obj(1);
+  gonexti(); 
+}
 define_instruction(rpart) { ckn(ac); gonexti(); }
 define_instruction(ipart) { ckn(ac); ac = fixnum_obj(0); gonexti(); }
 

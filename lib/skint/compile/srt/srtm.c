@@ -197,7 +197,7 @@ void fmt_radix_int(char *buf, int64_t v, int radix);
    because their interpreters do. */
 static int radix_arg(obj_t ro)
 {
-  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 0;
   if (radix < 2 || radix > 10 + 'z' - 'a')
     domain_error("argument is not a valid radix");
   return radix;
@@ -206,7 +206,7 @@ static int radix_arg(obj_t ro)
 void *number_to_string(obj_t o, obj_t ro)
 {
   char buf[1200];
-  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 10;
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 0;
   /* the type before the radix, which is the order ntos checks in */
   if (!is_fixnum(o) && !is_flonum(o))
     arg_error(o, "a number");
@@ -496,7 +496,7 @@ static int fixnum_range(int64_t v)
 static void zero_divisor(void)
 {
   fprintf(stderr, "scmi: zero divisor\n");
-  abort();
+  exit(1);
 }
 
 obj_t add_slow(obj_t a, obj_t b)
@@ -631,7 +631,9 @@ obj_t ne_slow(obj_t a, obj_t b)
 
 obj_t gmin_slow(obj_t a, obj_t b)
 {
-  obj_t r = num_f64(a) <= num_f64(b) ? a : b;
+  /* [cco] a NaN has to win on either side */
+  double x = num_f64(a);
+  obj_t r = (x <= num_f64(b) || x != x) ? a : b;
   if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
     r = mk_flonum((double)fx_val(r));
   return r;
@@ -639,7 +641,8 @@ obj_t gmin_slow(obj_t a, obj_t b)
 
 obj_t gmax_slow(obj_t a, obj_t b)
 {
-  obj_t r = num_f64(a) >= num_f64(b) ? a : b;
+  double x = num_f64(a);
+  obj_t r = (x >= num_f64(b) || x != x) ? a : b;
   if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
     r = mk_flonum((double)fx_val(r));
   return r;

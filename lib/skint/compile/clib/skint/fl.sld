@@ -5,8 +5,10 @@
 ;;; call position expands to the Skint builtin (imported renamed as
 ;;; %builtin-<name>), which the compiler recognises as a DS prim; a
 ;;; bare identifier expands to %residual-<name>, an ordinary
-;;; fixed-arity definition in this library.  The n-ary flonum
-;;; comparisons ride the compiler's pairwise-chain handling for
+;;; fixed-arity definition in this library, or, for an operation of
+;;; any number of arguments, to the builtin itself, for which the
+;;; compiler makes a procedure that takes as many [cco].  The n-ary
+;;; flonum comparisons ride the compiler's pairwise-chain handling for
 ;;; fx*/fl* comparators, so covers (which forward any operands) have
 ;;; Skint's variadic surface there too; 0-argument cover clauses
 ;;; spell the identities.
@@ -17,10 +19,8 @@
 ;;; (SRFI-144 grows them from its own polyfills when the features
 ;;; are absent, exactly as under Skint).
 ;;;
-;;; Plain library procedures: flquotient / flremainder / flmodquo /
-;;; flmodulo (the four division flavours from fl/, fltruncate and
-;;; flfloor), flgcd (Euclid), flodd? / fleven? / flinteger? (from
-;;; flremainder / flfloor), fllog10, and the two-argument-tolerant
+;;; Plain library procedures: flgcd (left fold), flodd? / fleven? /
+;;; flinteger? (from flremainder / flfloor), fllog10, and the two-argument-tolerant
 ;;; fllog / flatan (whose 2-argument call positions reach the
 ;;; compiler's atan2 / log-base handling directly).  flmodf and
 ;;; flfrexp keep cover macros: their call positions reach the
@@ -38,7 +38,13 @@
                           flceiling fltruncate flround flexp fllog
                           flsin flcos fltan flasin flacos flatan
                           flsinh flcosh fltanh flldexp flmodf flfrexp
-                          fllog10 flonum->fixnum)
+                          fllog10 flonum->fixnum flgcd
+                          flquotient flremainder flmodquo flmodulo)
+            (flquotient %builtin-flquotient)
+            (flremainder %builtin-flremainder)
+            (flmodquo %builtin-flmodquo)
+            (flmodulo %builtin-flmodulo)
+            (flgcd %builtin-flgcd)
             (flonum? %builtin-flonum?)
             (fl=? %builtin-fl=?)
             (fl<? %builtin-fl<?)
@@ -104,7 +110,10 @@
     (rename %cover-fl/ fl/)
     (rename %cover-flneg flneg)
     (rename %cover-flabs flabs)
-    flquotient flremainder flmodquo flmodulo
+    (rename %cover-flquotient flquotient)
+    (rename %cover-flremainder flremainder)
+    (rename %cover-flmodquo flmodquo)
+    (rename %cover-flmodulo flmodulo)
     (rename %cover-flmin flmin)
     (rename %cover-flmax flmax)
     flgcd
@@ -140,38 +149,28 @@
     (define-syntax %cover-fl=?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fl=? . args)]
-        [_ %residual-fl=?]))
-    (define %residual-fl=? (lambda (a0 a1) (%builtin-fl=? a0 a1)))
+        [_ %builtin-fl=?]))
     (define-syntax %cover-fl<?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fl<? . args)]
-        [_ %residual-fl<?]))
-    (define %residual-fl<? (lambda (a0 a1) (%builtin-fl<? a0 a1)))
+        [_ %builtin-fl<?]))
     (define-syntax %cover-fl>?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fl>? . args)]
-        [_ %residual-fl>?]))
-    (define %residual-fl>? (lambda (a0 a1) (%builtin-fl>? a0 a1)))
+        [_ %builtin-fl>?]))
     (define-syntax %cover-fl<=?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fl<=? . args)]
-        [_ %residual-fl<=?]))
-    (define %residual-fl<=? (lambda (a0 a1) (%builtin-fl<=? a0 a1)))
+        [_ %builtin-fl<=?]))
     (define-syntax %cover-fl>=?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fl>=? . args)]
-        [_ %residual-fl>=?]))
-    (define %residual-fl>=? (lambda (a0 a1) (%builtin-fl>=? a0 a1)))
+        [_ %builtin-fl>=?]))
     (define-syntax %cover-fl!=?
       (syntax-rules ()
         [(_ . args) (%builtin-fl!=? . args)]
@@ -214,35 +213,31 @@
            (%builtin-fl=? x (%builtin-flfloor x))))
     (define (flodd? x)
       (and (flinteger? x)
-           (%builtin-fl=? (%builtin-flabs (flremainder x 2.0)) 1.0)))
+           (%builtin-fl=? (%builtin-flabs (%builtin-flremainder x 2.0)) 1.0)))
     (define (fleven? x)
       (and (flinteger? x)
-           (%builtin-fl=? (flremainder x 2.0) 0.0)))
+           (%builtin-fl=? (%builtin-flremainder x 2.0) 0.0)))
 
     (define-syntax %cover-fl+
       (syntax-rules ()
         [(_) 0.0]
         [(_ . args) (%builtin-fl+ . args)]
-        [_ %residual-fl+]))
-    (define %residual-fl+ (lambda (a0 a1) (%builtin-fl+ a0 a1)))
+        [_ %builtin-fl+]))
     (define-syntax %cover-fl-
       (syntax-rules ()
         [(_ a) (%builtin-flneg a)]
         [(_ . args) (%builtin-fl- . args)]
-        [_ %residual-fl-]))
-    (define %residual-fl- (lambda (a0 a1) (%builtin-fl- a0 a1)))
+        [_ %builtin-fl-]))
     (define-syntax %cover-fl*
       (syntax-rules ()
         [(_) 1.0]
         [(_ . args) (%builtin-fl* . args)]
-        [_ %residual-fl*]))
-    (define %residual-fl* (lambda (a0 a1) (%builtin-fl* a0 a1)))
+        [_ %builtin-fl*]))
     (define-syntax %cover-fl/
       (syntax-rules ()
         [(_ a) (%builtin-fl/ 1.0 a)]
         [(_ . args) (%builtin-fl/ . args)]
-        [_ %residual-fl/]))
-    (define %residual-fl/ (lambda (a0 a1) (%builtin-fl/ a0 a1)))
+        [_ %builtin-fl/]))
     (define-syntax %cover-flneg
       (syntax-rules ()
         [(_ . args) (%builtin-flneg . args)]
@@ -254,35 +249,47 @@
         [_ %residual-flabs]))
     (define %residual-flabs (lambda (a0) (%builtin-flabs a0)))
 
-    (define (flquotient a b)
-      (%builtin-fltruncate (%builtin-fl/ a b)))
-    (define (flremainder a b)
-      (%builtin-fl- a (%builtin-fl* (flquotient a b) b)))
-    (define (flmodquo a b)
-      (%builtin-flfloor (%builtin-fl/ a b)))
-    (define (flmodulo a b)
-      (%builtin-fl- a (%builtin-fl* (flmodquo a b) b)))
+    (define-syntax %cover-flquotient
+      (syntax-rules ()
+        [(_ . args) (%builtin-flquotient . args)]
+        [_ %residual-flquotient]))
+    (define %residual-flquotient (lambda (a0 a1) (%builtin-flquotient a0 a1)))
+    (define-syntax %cover-flremainder
+      (syntax-rules ()
+        [(_ . args) (%builtin-flremainder . args)]
+        [_ %residual-flremainder]))
+    (define %residual-flremainder (lambda (a0 a1) (%builtin-flremainder a0 a1)))
+    (define-syntax %cover-flmodquo
+      (syntax-rules ()
+        [(_ . args) (%builtin-flmodquo . args)]
+        [_ %residual-flmodquo]))
+    (define %residual-flmodquo (lambda (a0 a1) (%builtin-flmodquo a0 a1)))
+    (define-syntax %cover-flmodulo
+      (syntax-rules ()
+        [(_ . args) (%builtin-flmodulo . args)]
+        [_ %residual-flmodulo]))
+    (define %residual-flmodulo (lambda (a0 a1) (%builtin-flmodulo a0 a1)))
 
     (define-syntax %cover-flmin
       (syntax-rules ()
+        [(_) +inf.0]
         [(_ . args) (%builtin-flmin . args)]
-        [_ %residual-flmin]))
-    (define %residual-flmin (lambda (a0 a1) (%builtin-flmin a0 a1)))
+        [_ %builtin-flmin]))
     (define-syntax %cover-flmax
       (syntax-rules ()
+        [(_) -inf.0]
         [(_ . args) (%builtin-flmax . args)]
-        [_ %residual-flmax]))
-    (define %residual-flmax (lambda (a0 a1) (%builtin-flmax a0 a1)))
+        [_ %builtin-flmax]))
 
+    ;; [cco] the walk is in scmi.c; the first argument goes first, as
+    ;; the order matters for a NaN
     (define (flgcd . args)
-      (let loop ([acc 0.0] [l args])
-        (if (null? l)
-            acc
-            (loop (let gcd2 ([a acc] [b (%builtin-flabs (car l))])
-                    (if (%builtin-flzero? b)
-                        a
-                        (gcd2 b (flmodulo a b))))
-                  (cdr l)))))
+      (if (null? args)
+          0.0
+          (let loop ([acc (%builtin-flgcd (car args) 0.0)] [l (cdr args)])
+            (if (null? l)
+                acc
+                (loop (%builtin-flgcd acc (car l)) (cdr l))))))
 
     (define-syntax %cover-flexpt
       (syntax-rules ()

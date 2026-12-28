@@ -187,4 +187,8 @@
 (test #t (string<? "🌈" "🌈🌟")) ; emoji prefix test
 (test #f (string<? "🌈🌟" "🌈"))
 
+; equal characters of different lengths in UTF-8
+(test '(#t #t #t #t) (list (string-ci=? "\x212A;" "k") (string-ci=? "\x17F;x" "Sx") (string-ci=? "a\x212B;" "A\xe5;") (string-ci<? "\x212A;" "ka")))
+(test '(#f #f #f) (list (string-ci=? "\x212A;" "ka") (string-ci<? "\x212A;" "k") (string-ci>? "\x212A;" "k")))
+
 (test-end)

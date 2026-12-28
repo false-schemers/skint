@@ -95,6 +95,8 @@
 (test 6 (fxgcd 12 18))
 (test 2 (fxgcd 12 18 8))
 (test "fxgcd ignores signs" 6 (fxgcd -12 18))
+(test 1 (fxgcd 1 -1))
+(test 4 (fxgcd -4))
 (test 12 (fxgcd 12))
 
 (test 1024 (fxexpt 2 10))
@@ -227,6 +229,12 @@
 (test 6 (fxxor 10 12))
 (test 9 (fxxor 3 10))
 (test "fxxor with no arguments is zero" 0 (fxxor))
+(test "operations as values take any number of arguments" '(0 1 -1 0 0 -1)
+  (map (lambda (p) (apply p '())) (list fx+ fx* fxand fxior fxxor fxeqv)))
+(test '(6 -4 6 1 3 0 3 0 0) (map (lambda (p) (apply p '(1 2 3))) (list fx+ fx- fx* fxmin fxmax fxand fxior fxxor fxeqv)))
+(test '(#f #t #f #t #f) (map (lambda (p) (apply p '(1 2 3))) (list fx=? fx<? fx>? fx<=? fx>=?)))
+(test '(#f #f #f #f #f) (map (lambda (p) (apply p '(1 3 2))) (list fx=? fx<? fx>? fx<=? fx>=?)))
+(test '(#t #t) (map (lambda (l) (apply fx<? l)) '(() (1))))
 
 (test "fxeqv is the complement of fxxor" -7 (fxeqv 10 12))
 (test "fxeqv with no arguments is all ones" -1 (fxeqv))
@@ -331,6 +339,16 @@
   -7 (fxfmar -7 6 5 10))
 (test 7 (fxfmar 7 6 5 -10))
 (test -7 (fxfmar -7 6 5 -10))
+
+(test "the extreme values stay exact" '(0 -1 536870909 1 2 0)
+  (list (fxfmar -536870912 -536870912 0 -536870912)
+        (fxfmar -536870912 536870911 -536870912 536870911)
+        (fxfmar 536870911 536870911 -2 536870911)
+        (fxfmar -536870911 -536870911 0 536870910)
+        (fxfmar 536870911 536870911 -536870911 -536870912)
+        (fxfmar 536870911 -536870912 536870911 -1)))
+(test "fxfmar as a value" 921
+  (apply fxfmar '(536870911 536870911 0 1000)))
 
 (test "it agrees with fxremainder when nothing overflows"
   #t

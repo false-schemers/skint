@@ -749,6 +749,11 @@ the twelve residuals chain pairwise in Scheme, which keeps every call to the
 builtin binary: it inlines as the primitive and no wrapper is synthesized at
 all.
 
+The `fx` and `fl` comparisons came later and do have such a wrapper,
+`ds-cmpfold-unit`.  A chain in Scheme takes its arguments as a list, and these
+take none or one as well, so every call through a variable would build it.  The
+wrapper walks the arguments where they are.
+
 ### [23] display has to label cycles too
 
 R7RS 6.13.3 leaves the display representation of most objects unspecified and
@@ -1748,3 +1753,63 @@ other order gave 117-44i.
 
 The root is also the smaller number, so this order is faster.  If there is no rational root,
 the power is not computed at all.
+
+### [47] A real has no imaginary part
+
+`opt/n_tower.c`, `gnumadd`, `gnumsub`, `gnummul`, `gnumdiv`; `srt/tower/utower.c`, the same names.
+
+A real operand must not be turned into a complex number with the imaginary part 0.0.  The added
+zero has a sign, and it can change the sign of a zero in the result: -5 + (1.0-0.0i) became
+-4.0+0.0i, and 2.0 * (-2.0+0.0i) became -4.0-0.0i.  A negative real part with a zero imaginary part
+is on the branch cut of `sqrt` and `log`, where the sign of the zero selects the side.  So
+the square root of the product was -2.0i for one order of the operands and +2.0i for the other.
+
+The tower therefore applies the real to each part by itself.  This also lets `realmul` and the others
+handle an exact number beyond the range of a double.  `utower.c` does the same with doubles only; for
+a sum it takes -0.0 as the missing part, because adding -0.0 changes no number.
+
+In the product of two complex numbers the full formula comes first.  The shortcuts for a zero part
+are used only if it gives a NaN, that is, if a zero met an infinity.
+
+### [48] The checks in compiled code
+
+`lib/skint/compile/srt/scmi.mvh`, `$fail` and the `ck` macros; `srt/scmi.c`, `ck_string` and the
+others; `cups-dsmarv.scm`, `$ds_argerr`.
+
+A compiled operation checks an argument if a wrong one could make it read or write memory it does
+not own, or make an object that is not one.  The program then prints the argument and exits with 1.
+The `fx` and `fl` operations check their arguments too, although a wrong one could only give them a
+wrong number.
+
+This is for the errors a program cannot catch.  Where R7RS says that an error is signaled, the
+library raises an object in Scheme, and must not reach a check on the way.  The reader did: at the
+end of the input it passed the eof object to `list->string`.
+
+A check has to cost little where it succeeds, which is always.  Four things keep it cheap.
+
+The failing branch is a tail call.  An ordinary call there would need a frame, and the C compiler
+saves and restores registers for the frame on every pass through the function, whether the call
+is made or not.  A tail call is a jump only if both functions have the same signature.  So the
+reporter, `$ds_argerr`, is a function of the generated module with the signature of its units, and
+receives the wrong object in the place of `$ac` and the code of the message in the place of
+`$nargs`.  `ds-stack-guard-report` in the generator has the measurements behind this.
+
+An index needs one comparison for its type and its range.  A fixnum v is stored as 4v + 3, with
+zeros in the high half.  Subtracting 3 and rotating right by 2 gives v for a fixnum that is not
+negative, and a number greater than any length for every other object.
+
+An operation that calls C is checked in C, after the call has been made.
+
+An operand of an `fx` or `fl` operation is not checked if its type is known.  These operations are a
+few instructions long, and it is not the instructions of the checks that cost.  With them the C
+compiler finds a function too large to inline into itself, and a loop that ran in registers goes
+through the frame: a loop over flonums took a third longer.  So the generator finds the types
+(`ds-infer-types!`).  A variable has a type if all that is ever bound to it has the type, and for the
+parameters of a procedure that is only called, never used as a value, all the calls are known.
+Variables that are assigned have no type.  In numeric loops this leaves almost no checks, and the
+times are the same as without any.
+
+The programs of the R7RS benchmarks became about one percent smaller with these checks, as the ordinary
+calls they replaced had taken more room.  Their times did not grow, except for a loop
+that copies a file by characters, where the tests of the port and the character add about a
+nanosecond for each.

@@ -258,8 +258,9 @@ int sdatacmp_ci(const int *d1, const int *d2)
     int c2 = utofold(udecode((const char **)&s2));
     if (c1 < c2) return -1; if (c1 > c2) return 1;
   }
-  if (bc1 < bc2) return -1;
-  if (bc1 > bc2) return 1;
+  /*[cco] equal characters may differ in length, as U+212A and k do */
+  if (s2 < e2) return -1;
+  if (s1 < e1) return 1;
   return 0;
 }
 
