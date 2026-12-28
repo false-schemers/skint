@@ -954,18 +954,30 @@
 ; information on variable use (free/global variables) and ctypes
 
 ; description of single instance of variable use
-(define-variant var-use (assignment-to? application-of?))
+; captured? is #t for a use inside a lambda expression that does not bind it
+(define-variant var-use (assignment-to? application-of? captured?))
+
+(define (capture-vinfo ids vinfo) ; vinfo of a lambda expression from that of its body
+  (let loop ([vi vinfo] [res '()])
+    (cond [(null? vi) (reverse res)]
+          [(memq (caar vi) ids) (loop (cdr vi) res)]
+          [(var-use->captured? (cdar vi)) (loop (cdr vi) (cons (car vi) res))]
+          [else (let ([vu (cdar vi)])
+                  (loop (cdr vi)
+                    (cons (cons (caar vi)
+                                (var-use (var-use->assignment-to? vu) (var-use->application-of? vu) #t))
+                          res)))])))
 
 (define exp-vinfo 
   (memoizate-exp-attribute
     (lambda (exp) ; => ((id . var-use) ...)
       (variant-case exp
         [var-exp (id) 
-         (list (cons id (var-use #f #f)))]
+         (list (cons id (var-use #f #f #f)))]
         [varassign-exp (id exp)
-         (cons (cons id (var-use #t #f)) (exp-vinfo exp))]
+         (cons (cons id (var-use #t #f #f)) (exp-vinfo exp))]
         [varaddress-exp (id)
-         (list (cons id (var-use #t #f)))]
+         (list (cons id (var-use #t #f #f)))]
         [if-exp (test-exp then-exp else-exp) 
          (append (exp-vinfo test-exp) (exp-vinfo then-exp) (exp-vinfo else-exp))]
         [primapp-exp (effect prim rands)
@@ -974,21 +986,19 @@
              (let ([exp (car rands)])
                (variant-case exp
                  [var-exp (id) 
-                  (let ([id&vu (cons id (var-use #f #f))])
+                  (let ([id&vu (cons id (var-use #f #f #f))])
                     (loop (cdr rands) (+ n 1) (cons id&vu vi)))]
                  [else (loop (cdr rands) (+ n 1) (append (exp-vinfo exp) vi))]))))]
         [app-exp (rator rands)
          (reduce-right (lambda (exp vi) (append (exp-vinfo exp) vi))
            (variant-case rator
-             [var-exp (id) (list (cons id (var-use #f #t)))]
+             [var-exp (id) (list (cons id (var-use #f #t #f)))]
              [else (exp-vinfo rator)])
            rands)]
         [lambda-exp (ids body)
-         (keep (lambda (id&vu) (not (memq (car id&vu) ids)))
-           (exp-vinfo body))]
+         (capture-vinfo ids (exp-vinfo body))]
         [ilambda-exp (ids id body)
-         (keep (lambda (id&vu) (not (memq (car id&vu) (cons id ids))))
-           (exp-vinfo body))]
+         (capture-vinfo (cons id ids) (exp-vinfo body))]
         [lambda*-exp (arities lambdas)
          (apply append (map exp-vinfo lambdas))]
         [once-exp (id exp) (exp-vinfo exp)] 
@@ -1027,6 +1037,9 @@
 
 (define (var-only-applied-in-exp? id exp)
   (andmap var-use->application-of? (var-uses-in-exp id exp))) 
+
+(define (var-captured-in-exp? id exp)
+  (ormap var-use->captured? (var-uses-in-exp id exp)))
 
 (define exp->free-vars ; exp -> {id ...}
   (memoizate-exp-attribute

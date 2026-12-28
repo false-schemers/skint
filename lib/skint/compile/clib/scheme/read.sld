@@ -415,6 +415,7 @@
                   [(char=? c #\.) dot]
                   ;; the scanner met a number it cannot represent; it says so as the host does
                   [(char=? c #\n) (r-error p "unsupported number syntax (implementation restriction)")]
+                  [(char=? c #\z) (r-error p "invalid token")]
                   [(char=? c #\') (list 'quote (sub-read-carefully))]
                   [(char=? c #\`) (list 'quasiquote (sub-read-carefully))]
                   [(char=? c #\,)

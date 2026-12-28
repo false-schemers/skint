@@ -108,6 +108,7 @@
    instructions below (lib/scmrt.h is the WCPL-side declaration) */
 #define make_string_payload scmrt_make_string_payload
 #define make_string_payload_raw scmrt_make_string_payload_raw
+#define utf8_next scmrt_utf8_next
 #define string_type scmrt_string_type
 #define make_bytevector_payload scmrt_make_bytevector_payload
 #define make_bytevector_payload_raw scmrt_make_bytevector_payload_raw
@@ -176,6 +177,7 @@ static const char *arg_names[] = {
 /* $scmrt services (see above; renamed by the #define block) */
 void *make_string_payload(int32_t len, int32_t fill);
 void *make_string_payload_raw(int64_t len);
+int32_t utf8_next(const unsigned char *s, int32_t n, int32_t *pk);
 obj_t string_type(void);
 void *make_bytevector_payload(int32_t len);
 void *make_bytevector_payload_raw(int64_t len);
@@ -793,41 +795,29 @@ void *sdwn_slow_hreserved(void *r, void *hp, obj_t s)
    allocated and filled in exactly the shape below, so this is the same
    algorithm in C rather than a different one.
 
-   The decode is unvalidated, which is what it replaces and what Skint
-   does: its own udecode (n_unicode.c) is documented as detecting no
-   errors whatsoever at all, and the clib classified a lead byte the
-   same way, by the three thresholds 128/224/240.  The one difference
-   is the bound below: a sequence truncated at the end index stops
-   there instead of reading past it.  Pre-reserved: 2. [cco] */
+   A malformed byte becomes U+FFFD, as in Skint's newsdatan.
+   Pre-reserved: 2. [cco] */
 void *s8tos_slow_hreserved(void *r, void *hp, obj_t b, obj_t s, obj_t e)
 {
   const unsigned char *src =
     (const unsigned char *)(void *)(string_payload(b) + 1);
   int32_t bb = (int32_t)fx_val(s), ee = (int32_t)fx_val(e);
-  int32_t i, n = 0, len;
+  int32_t i, n = 0, len, k;
   int32_t *pay;
-  for (i = bb; i < ee; ) {
-    uint32_t c = src[i];
-    i += (c < 128) ? 1 : (c < 224) ? 2 : (c < 240) ? 3 : 4;
+  for (i = bb; i < ee; i += k) {
+    k = 1;
+    if (src[i] >= 0x80) utf8_next(src + i, ee - i, &k);
     n++;
   }
   pay = (int32_t *)make_string_payload_raw(n);
-  i = bb;
-  for (len = 0; len < n && i < ee; len++) {
-    uint32_t c = src[i++];
-    if (c < 128) {
-      pay[1 + len] = (int32_t)c;
+  for (len = 0, i = bb; i < ee; len++) {
+    if (src[i] < 0x80) {
+      pay[1 + len] = (int32_t)src[i++];
     } else {
-      /* the lead byte's own bits, then six from each continuation
-         byte -- the masks Skint's udecode uses, which agree with the
-         subtractions the Scheme did on every well-formed sequence */
-      int32_t k = (c < 224) ? 1 : (c < 240) ? 2 : 3;
-      uint32_t v = (c < 224) ? (c & 0x1f) : (c < 240) ? (c & 0x0f) : (c & 7);
-      while (k-- > 0 && i < ee) v = (v << 6) | (src[i++] & 0x3f);
-      pay[1 + len] = (int32_t)v;
+      pay[1 + len] = utf8_next(src + i, ee - i, &k);
+      i += k;
     }
   }
-  pay[0] = len;                 /* equals n unless the input was bad */
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
 

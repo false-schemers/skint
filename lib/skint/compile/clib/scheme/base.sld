@@ -48,6 +48,7 @@
           (rename (only (skint) make-record record?)
             (make-record %builtin-make-record)
             (record? %builtin-record?))
+          (rename (only (skint) write) (write %builtin-write)) ; for the report below
           ;; the tower's own operations.  (skint) exports all four;
           ;; without the tower the branch that uses them is not
           ;; expanded, so the names are imported and never referenced,
@@ -852,24 +853,31 @@
     [_ %list*]))
 
     ;; case-lambda, spelled without lambda* (Skint's multi-arity
-    ;; core form, which the compiled backend does not have): the
-    ;; expansion dispatches on the shape of the argument list.
-    (define-syntax %cl-try
+    ;; core form, which the back end does not have as a value).  The
+    ;; shape of the argument list is tested first, and a clause's
+    ;; parameters are bound only once it has been chosen, all together:
+    ;; a clause is expanded once, and outside of the bindings of the
+    ;; others. [cco]
+    (define-syntax %cl-match?
       (syntax-rules ()
-        [(_ () a (body ...) fb)
-         (if (null? a) (let () body ...) fb)]
-        [(_ (p . rest) a (body ...) fb)
-         (if (pair? a)
-             (let ([p (car a)]) (%cl-try rest (cdr a) (body ...) fb))
-             fb)]
-        [(_ p a (body ...) fb)
-         (let ([p a]) body ...)]))
+        [(_ () a) (null? a)]
+        [(_ (p . rest) a) (if (pair? a) (%cl-match? rest (cdr a)) #f)]
+        [(_ p a) #t]))
+
+    (define-syntax %cl-bind
+      (syntax-rules ()
+        [(_ () a (b ...) body) (let (b ...) . body)]
+        [(_ (p . rest) a (b ...) body)
+         (%cl-bind rest (cdr a) (b ... [p (car a)]) body)]
+        [(_ p a (b ...) body) (let (b ... [p a]) . body)]))
 
     (define-syntax %cl-chain
       (syntax-rules ()
         [(_ a) (error "case-lambda: no matching clause" a)]
         [(_ a (fmls . body) . rest)
-         (%cl-try fmls a body (%cl-chain a . rest))]))
+         (if (%cl-match? fmls a)
+             (%cl-bind fmls a () body)
+             (%cl-chain a . rest))]))
 
     (define-syntax case-lambda
       (syntax-rules ()
@@ -1408,7 +1416,9 @@
           (unless (eq? l tail)
             (loop (cdr l))
             ((car (car l)))
-            (set! *winders* (cons (car l) *winders*))))))
+            ;; [cco] this very cell, as %common-tail compares cells: a copy would
+            ;; make a later jump inside the extent leave it and enter it again
+            (set! *winders* l)))))
 
     ;; [cco] R7RS 6.14 of exit: "Runs all outstanding dynamic-wind after
     ;; procedures", and its Note says that is exactly why exit is not just
@@ -1483,15 +1493,24 @@
         (letrec ([default-handler
                   (case-lambda
                     [() default-handler]
-                    [(obj)
-                     (when (and (error-object? obj)
-                                (string? (error-object-message obj)))
-                       (let ([p (current-error-port)])
-                         (write-string "Error: " p)
-                         (write-string (error-object-message obj) p)
-                         (newline p)))
-                     (%exit #f)])])
+                    [(obj) (%report-error obj (current-error-port)) (%exit #f)])])
           default-handler)))
+
+    ;; the line Skint's print-error-message writes; any object can be raised
+    (define (%report-error obj p)
+      (define (rest l)
+        (when (pair? l)
+          (write-char #\space p) (%builtin-write (car l) p) (rest (cdr l))))
+      (write-string "Error" p)
+      (cond [(error-object? obj)
+             (when (symbol? (error-object-kind obj))
+               (write-string " in " p) (%builtin-write (error-object-kind obj) p))
+             (write-string ": " p)
+             (let ([msg (error-object-message obj)])
+               (if (string? msg) (write-string msg p) (%builtin-write msg p)))
+             (rest (error-object-irritants obj))]
+            [else (write-string ": unhandled exception" p) (rest (list obj))])
+      (newline p))
 
     (define (with-exception-handler handler thunk)
       (let ([eh (current-exception-handler)])

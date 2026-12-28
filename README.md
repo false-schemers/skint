@@ -146,6 +146,10 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      which is on the cycle, appears twice. R7RS 6.13.3 asks for a label on every object of the
      cycle. The output is finite and reads back to the same graph up to sharing; `write-shared`
      labels all of it
+  *  a procedure can be given about 255000 arguments, and a continuation as many values, or fewer if the
+     recursion is deep: they are passed on the stack. `apply` and `values` raise a stack overflow error
+     when the arguments do not fit. The arguments written out in one call expression, together with those
+     of the calls nested in it, are limited to about 65000
   *  `string-upcase`, `string-downcase` and `string-foldcase` apply the simple character mappings, so the
      result always has the length of the argument; R7RS specifies the full algorithms, under which it may not
      (`ß` uppercases to `SS`). `string-ci=?` and its relatives follow, being defined over `string-foldcase`

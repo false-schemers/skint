@@ -675,7 +675,10 @@ the re-entered pass writes into the buffer BEFORE it reaches the return, so by
 then the damage is done.  The copy has to happen on the way out, every time.
 
 The multi-sequence paths needed nothing: they already go through map, which
-note 16 fixed.  That is why vector-map over two vectors was right while
+note 16 fixed.  string-map over one string has since joined them: a string that
+is not ASCII has no constant-time string-ref or string-set!, so its loop took
+quadratic time, and on an ASCII string the list costs nothing measurable.  That
+is why vector-map over two vectors was right while
 vector-map over one was not.  The clib copy in clib/scheme/base.sld takes the
 same two expressions, where substring is a builtin and vector-append an
 ordinary definition, so the vector copy costs a pass there.
@@ -1123,12 +1126,15 @@ about 1.6 times the size; the 5000-clause case is still 367 s, because its cost
 is ds-compile-program and not the dedup.  The default is untouched, so every
 module compiled before this is byte-identical after it.
 
-What was deliberately not done: indexing the two lookups in ds-canon-map.  That
-is the real fix and it would keep the dedup, but the keys are lowered trees
-rather than strings, so it needs a structural hash and a hash table this library
-does not have -- and the shapes that would benefit are generated, not written.
-The measurement is here so the decision can be made on numbers rather than
-again from scratch.
+Indexing the two lookups in ds-canon-map was first left undone, on the ground
+that the shapes that would benefit are generated, not written.  That was wrong:
+a program of fifty small tests spent more than half of its compile there.  Both
+lookups go through a vector of buckets now, by ds-tree-hash, a structural hash
+of the lowered tree.  The groups are still kept in a list as well, because their
+order decides the names, so the module is byte-identical to the one the plain
+lookups gave.  A cond of 1200 clauses takes 13.6 s where it took 24.4 s,
+measured together with skomp -S.  The passes are still seven, and stop at the
+same cap.
 
 ### [30] Mixed exactness in a comparison, and the transitivity requirement
 

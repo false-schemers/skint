@@ -405,6 +405,8 @@ extern int *mapsdata(const int *d, int (*f)(int));
 extern int sdatacmp(const int *d1, const int *d2);
 extern int sdatacmp_ci(const int *d1, const int *d2);
 extern unsigned long sdatahash(const int *d);
+extern int *sdatasplice(int *d, int i, const int *d1); /* updated d or NULL */
+extern int *listsdata(obj l); /* from a list of chars; NULL if too long */
 /* string procedures */
 #ifdef NDEBUG
   #define string_refp(o, i) (string_chars(o)+(i))
@@ -428,6 +430,8 @@ extern int *stringrcat(int sc, obj pso[]);
 #define uadvance(sp, n) ((sp) + (n))
 #define umemchr memchr
 #define uungetch(c, pcb, next) ((next)-1)
+/* the char before s, which is moved back to it; see udecode_back */
+#define unextc_back(s) (*(unsigned char *)--(s))
 #define ufputc fputc
 #define ucbputc cbputc
 /* char ops */
@@ -714,9 +718,9 @@ static void oportputc(int c, obj o) {
   cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o);
   assert(vt); vt->putch(c, pp);
 }
-static void oportputs(const char *s, obj o) {
-  cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o);
-  assert(vt); while (*s) vt->putch(unextc(s), pp); /* chars to text port */
+static void oportputs(const char *s, int n, obj o) { /* n bytes: a string may contain a null */
+  cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o); const char *e = s + n;
+  assert(vt); while (s < e) vt->putch(unextc(s), pp); /* chars to text port */
 }
 static void oportwrite(const unsigned char *s, int n, obj o) {
   cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o);

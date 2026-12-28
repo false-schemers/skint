@@ -2219,6 +2219,20 @@
 (test #t (eof-object? (read-line (open-input-string ""))))
 (test "abc" (read-line (open-input-string "abc")))
 (test "abc" (read-line (open-input-string "abc\ndef\n")))
+; a line ends with a linefeed, a return, or both
+(define (all-lines p)
+  (let loop ((r '()))
+    (let ((l (read-line p))) (if (eof-object? l) (reverse r) (loop (cons l r))))))
+(test '("ab" "cd" "ef" "" "g" "" "h") (all-lines (open-input-string "ab\rcd\r\nef\n\ng\r\r\nh\r")))
+(test '("ab" #\c "cd") 
+  (let* ((p (open-input-string "ab\r\ncd")) (l1 (read-line p)) (c (peek-char p))) (list l1 c (read-line p))))
+; a null is a character like any other
+(test '(3 0 1) 
+  (let* ((s (string #\a (integer->char 0) #\b)) (p (open-input-string (string-append s "\nc"))) (l (read-line p)))
+    (list (string-length l) (char->integer (string-ref l 1)) (string-length (read-line p)))))
+(test 6 
+  (let ((s (string #\a (integer->char 0) #\b)) (p (open-output-string)))
+    (write-string s p) (display s p) (string-length (get-output-string p))))
 
 (test #t (eof-object? (read-string 3 (open-input-string ""))))
 (test "abc" (read-string 3 (open-input-string "abcd")))
@@ -3352,6 +3366,23 @@
 ; completely static quasiquote - entire structure is literal
 (define (foo-8) `(1 2 (3 4) 5))
 (test #t (eq? (foo-8) (foo-8))) ; entire structure is shared
+
+; string mutators and converters
+(define (mutated s f) (let ((s (string-copy s))) (f s) s))
+(test "axyde" (mutated "abcde" (lambda (s) (string-copy! s 1 "wxyz" 1 3))))
+(test "aabcd" (mutated "abcde" (lambda (s) (string-copy! s 1 s 0 4))))
+(test "bcdee" (mutated "abcde" (lambda (s) (string-copy! s 0 s 1))))
+(test "ab--e" (mutated "abcde" (lambda (s) (string-fill! s #\- 2 4))))
+(test "abcde" (mutated "abcde" (lambda (s) (string-fill! s #\- 2 2))))
+(test '((#\b #\c) #(#\b #\c) "bc")
+  (list (string->list "abcd" 1 3) (string->vector "abcd" 1 3) (vector->string #(#\a #\b #\c #\d) 1 3)))
+(test '("ab" "c" #t) (let ((p (open-input-string "abc"))) (let* ((a (read-string 2 p)) (b (read-string 9 p))) (list a b (eof-object? (read-string 1 p))))))
+(test '("AB" (#\b #\a)) (let ((r '())) (string-for-each (lambda (c) (set! r (cons c r))) "ab") (list (string-map char-upcase "ab") r)))
+
+; an underscore is not a pattern variable, so it may be repeated under an ellipsis
+(define-syntax seconds-of (syntax-rules () ((_ (_ x) ...) (list x ...))))
+(test '(2 4) (seconds-of (1 2) (3 4)))
+(test '() (seconds-of))
 
 
 (test-end)

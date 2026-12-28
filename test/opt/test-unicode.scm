@@ -191,4 +191,23 @@
 (test '(#t #t #t #t) (list (string-ci=? "\x212A;" "k") (string-ci=? "\x17F;x" "Sx") (string-ci=? "a\x212B;" "A\xe5;") (string-ci<? "\x212A;" "ka")))
 (test '(#f #f #f) (list (string-ci=? "\x212A;" "ka") (string-ci<? "\x212A;" "k") (string-ci>? "\x212A;" "k")))
 
+; the Lowercase property is wider than the category Ll
+(test '(#t #t #t #f #f) (map char-lower-case? '(#\xAA #\xBA #\x2B0 #\x5D0 #\x13A0)))
+; simple folding: these have a lowercase, but do not fold to it
+(test '(#\x130 #\x13A0 #\x13F5) (map char-foldcase '(#\x130 #\x13A0 #\x13F5)))
+(test '(#\x13A0 #\x13F0) (map char-foldcase '(#\xAB70 #\x13F8)))
+(test #t (string-ci=? "\x13A0;\x13F0;" "\xAB70;\x13F8;"))
+
+; procedures that change the length in bytes
+(define (mutated s f) (let ((s (string-copy s))) (f s) s))
+(test "a\x3BB;\x20AC;de" (mutated "abcde" (lambda (s) (string-copy! s 1 "\x3BB;\x20AC;"))))
+(test "\x3BB;bc\x3BB;" (mutated "\x3BB;\x20AC;\x1F600;\x3BB;" (lambda (s) (string-copy! s 1 "abcd" 1 3))))
+(test "\x3BB;\x3BB;\x20AC;" (mutated "\x3BB;\x20AC;\x1F600;" (lambda (s) (string-copy! s 1 s 0 2))))
+(test "a\x20AC;\x20AC;d" (mutated "a\x3BB;cd" (lambda (s) (string-fill! s #\x20AC 1 3))))
+(test '(#\x3BB #\x20AC) (string->list "a\x3BB;\x20AC;b" 1 3))
+(test "\x39B;B" (string-map char-upcase "\x3BB;b"))
+(test "\x3BB;\x20AC;" (read-string 2 (open-input-string "\x3BB;\x20AC;b")))
+; four bytes over the last character
+(test '(#\xFFFD #\xFFFD #\xFFFD #\xFFFD) (string->list (utf8->string (bytevector #xF4 #x90 #x80 #x80))))
+
 (test-end)

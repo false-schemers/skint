@@ -2532,7 +2532,8 @@
              (ds-begin-unit Lc base)]))))
 
 (define (ds-gen-withcc cont val scope tail?)
-  (let ([cs (ds-eval-to-slot cont scope)] [vs *ds-slot*])
+  ;; let*, as the first init moves *ds-slot* past the slot it takes [cco]
+  (let* ([cs (ds-eval-to-slot cont scope)] [vs *ds-slot*])
     (ds-gen-value val scope)
     (ds-e (list 'store vs (list 'get 'ac)))
     ;; invoke the continuation closure like a call: $env = the
@@ -3852,17 +3853,23 @@
 ;; interchangeable when their code is, however their IL spelled it.
 ;; Nothing is turned into text either way -- assoc compares the lowered
 ;; trees with equal?. [cco]
+;; Both lookups are indexed, by ds-tree-hash; the groups are still kept in a
+;; list too, as their order is what the output depends on. [cco]
 (define (ds-canon-map units)
-  (let ([name->key (map (lambda (u) (cons (car u) (car u))) units)])
-    (define (key-of name) (cond [(assoc name name->key) => cdr] [else name]))
+  (let ([name->key (map (lambda (u) (cons (car u) (car u))) units)]
+        [size (+ 1 (* 2 (length units)))])
     (let iterate ([n 0])
-      (let* ([groups '()])
+      (let* ([groups '()] [index (make-vector size '())]
+             [key-of (ds-name-lookup name->key)])
         (for-each
          (lambda (u)
            (let* ([k (ds-il-marv (ds-rename-instrs (cadr u) key-of))]
-                  [hit (assoc k groups)])
+                  [i (remainder (ds-tree-hash k 0) size)]
+                  [hit (assoc k (vector-ref index i))])
              (if hit (set-cdr! hit (cons (car u) (cdr hit)))
-                 (set! groups (cons (cons k (list (car u))) groups)))))
+                 (let ([g (cons k (list (car u)))])
+                   (vector-set! index i (cons g (vector-ref index i)))
+                   (set! groups (cons g groups))))))
          units)
         (let ([newmap
                (apply append
@@ -3873,6 +3880,35 @@
                            groups))])
           (cond [(or (>= n 6) (equal? newmap name->key)) newmap]
                 [else (set! name->key newmap) (iterate (+ n 1))]))))))
+
+;; a structural hash: trees that are equal? have the same one.  h stays under
+;; 2^24, so that the product is a fixnum. [cco]
+(define (ds-tree-hash x h)
+  (define (mix h k) (remainder (+ (* h 31) k) 16777213))
+  (cond [(pair? x)
+         (let loop ([x x] [h (mix h 1)])
+           (if (pair? x)
+               (loop (cdr x) (ds-tree-hash (car x) h))
+               (ds-tree-hash x h)))]
+        [(string? x)
+         (let ([n (string-length x)])
+           (let loop ([i 0] [h (mix h 2)])
+             (if (= i n) h
+                 (loop (+ i 1) (mix h (char->integer (string-ref x i)))))))]
+        [(and (number? x) (not (fixnum? x))) (mix h 3)] ; left to equal?
+        [else (mix h (immediate-hash x 16777213))]))
+
+;; a procedure from a name to its value in the alist, or to itself
+(define (ds-name-lookup alist)
+  (let* ([size (+ 1 (* 2 (length alist)))] [index (make-vector size '())])
+    (define (slot name) (remainder (ds-tree-hash name 0) size))
+    (for-each
+     (lambda (p)
+       (let ([i (slot (car p))])
+         (vector-set! index i (cons p (vector-ref index i)))))
+     (reverse alist)) ; the first one is found, as by assoc
+    (lambda (name)
+      (cond [(assoc name (vector-ref index (slot name))) => cdr] [else name]))))
 
 (define (ds-min-name names)
   (let loop ([xs (cdr names)] [best (car names)])
@@ -5088,11 +5124,8 @@
          ;; most of the compile.  Measured with the front end only: a cond of
          ;; 1200 clauses spends 16.3 s of its 27.6 s in ds-canon-map, and
          ;; 5287 units from 2000 top-level definitions spend 19.3 s of 41.6 s
-         ;; there.  The reason is in ds-canon-map: up to seven passes, each
-         ;; lowering every unit and then comparing the lowered tree against
-         ;; every group it has so far with equal?, with a name lookup that is
-         ;; an assq over all the units inside that.  Nothing here is wrong,
-         ;; and nothing a person writes reaches the sizes where it shows.
+         ;; there.  Both figures are from before its lookups were indexed;
+         ;; what is left is up to seven passes, each lowering every unit.
          ;;
          ;; So level 0 means "do not dedup", which is the first meaning any
          ;; optimization level has been given, and it is the one that was
@@ -5104,8 +5137,7 @@
          [cmap (if (and *ds-dedup?* (> (cp-optimize) 0))
                    (ds-canon-map units)
                    (map (lambda (u) (cons (car u) (car u))) units))]
-         [canon (lambda (nm)
-                  (cond [(assoc nm cmap) => cdr] [else nm]))]
+         [canon (ds-name-lookup cmap)]
          [kept (let loop ([us units] [seen '()] [acc '()])
                  (cond [(null? us) (reverse acc)]
                        [(member (canon (caar us)) seen)

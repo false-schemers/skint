@@ -500,6 +500,7 @@ declare_instruction(smk,        "S2\0'(c )",    0,  "make-string",              
 declare_instruction(slen,       "S3",           0,  "string-length",            '1', AUTOGL)
 declare_instruction(sget,       "S4",           0,  "string-ref",               '2', AUTOGL)
 declare_instruction(sput,       "S5",           0,  "string-set!",              '3', AUTOGL)
+declare_instruction(sspl,       "S6",           0,  "string-splice!",           '3', AUTOGL)
 declare_instruction(ssub,       "S7",           0,  "substring",                '3', AUTOGL)
 declare_instruction(spos,       "S8",           0,  "string-position",          '2', AUTOGL)
 declare_instruction(ssto8,      "S9",           0,  "substring->utf8",          '3', AUTOGL)

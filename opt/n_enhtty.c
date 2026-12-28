@@ -668,18 +668,15 @@ static int ttctl(ctlop_t op, ttfile_t *tp, ...) {
       return 0;
     } break;
     case CTLOP_RDLN: {
-      va_list args; int c, n, **pd;
+      va_list args; int c, **pd;
       va_start(args, tp); 
       pd = va_arg(args, int **);
       c = ttgetch(tp);
       if (c == EOF) {
         *pd = NULL;
       } else {
-        char *s; ttungetch(c, tp);
-        s = tp->next; n = (int)(tp->cb.fill - s);
-        if (n > 0 && s[n-1] == '\n') --n;
-        *pd = newsdatan(s, n);
-        tp->next = tp->cb.fill;
+        ttungetch(c, tp);
+        *pd = nextline(&tp->next, tp->cb.fill);
       }  
       va_end(args);
       return 0;

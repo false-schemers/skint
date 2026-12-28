@@ -117,7 +117,7 @@ obj *close0(obj *r, obj *sp, obj *hp);
        while (n__-- > 0) *--dp__ = *--sp__; } while(0)
 #define objmove(dst, src, cnt) \
   do { int n__ = (cnt); obj *dp__ = (dst), *sp__ = (src); \
-       if (dp__ > sp__) { dp__ += n__, sp__ += n; while (n__-- > 0) *--dp__ = *--sp__; } \
+       if (dp__ > sp__) { dp__ += n__, sp__ += n__; while (n__-- > 0) *--dp__ = *--sp__; } \
        else if (dp__ < sp__) while (n__-- > 0) *dp__++ = *sp__++; } while(0)
 #endif
 
@@ -230,6 +230,8 @@ typedef obj* regcall (*ins_t)(IPARAMS);
 #define gonexti()     musttail return ((ins_from_obj(*ip))(IARGS1))
 #define unwindi(c)    return (unload_ac(), unload_ip(), rd = (c), hp)
 #define check_sp()    if (unlikely(sp > (obj*)rz)) fail("stack overflow")
+/* [cco] to use before n words, any number of them, are put at address p of the stack */
+#define check_room(p, n) if (unlikely((n) > (obj*)rz - (p))) fail("stack overflow")
 #ifdef VM_MUSTTAIL_GUARANTEE
   #define callsubi()  check_sp(); reload_ip(); gonexti()
   #define retfromi()  reload_ip(); gonexti()
@@ -603,8 +605,10 @@ define_instruction(gset) {
 }
 
 define_instruction(appl) {
-  int n, i; obj l = spop(), t = l;
-  for (n = 0; is_pair(t); t = pair_cdr(t)) ++n; sgrow(n);
+  int n, i; obj l = spop(), t = l; ptrdiff_t room = (obj*)rz - sp;
+  /* [cco] the count stops past the room there is, so a circular list ends here too */
+  for (n = 0; is_pair(t) && n <= room; t = pair_cdr(t)) ++n;
+  check_room(sp, n); sgrow(n);
   for (i = 0; i < n; ++i, l = pair_cdr(l)) sref(i) = pair_car(l);
   ckx(ac); rd = ac; rx = fixnum_obj(0);
   ac = fixnum_obj(n); /* argc */
@@ -645,7 +649,7 @@ define_instruction(rcmv) {
   if (is_unit(val)) { /* (values) in improper context */
     ac = fixnum_obj(0);
   } else if (is_tuple(val)) { /* (values a1 a2 ...) in improper context */
-    int n = tuple_len(val), i;
+    int n = tuple_len(val), i; check_room(sp, n);
     for (i = n-1; i >= 0; --i) spush(tuple_ref(val, i));
     ac = fixnum_obj(n);
   } else { /* regular single value */ 
@@ -783,9 +787,9 @@ define_instruction(rck) {
     obj *ks = &procedure_ref(rd, 2), *ke = ks + n;
     if (ke-ks > 3 && *--ke == fixnum_obj(0) && *--ke == cx_callmv_adapter_closure) {
       obj *sb = r + VM_REGC;
+      check_room(sb, (ke - ks) - 1 + c); 
       rd = *--ke; rx = fixnum_obj(0); n = (int)(ke - ks); /* cns */
       /* arrange stack as follows: [ks..ke] [arg ...] */
-      assert((cxg_rend - cxg_regs - VM_REGC) > n + c);
       if (c) objmove(sb+n, sp-c, c);
       objcpy(sb, ks, n);
       sp = sb+n+c; callsubi();
@@ -1264,6 +1268,18 @@ define_instruction(sput) {
   gonexti();
 }
 
+/* (string-splice! to at from): the characters of from replace as many of to [cco] */
+define_instruction(sspl) {
+  obj x = spop(), y = spop(); int *d;
+  cks(ac); ckk(x); cks(y);
+  if (get_fixnum(x) > string_len(ac)) failtype(x, "valid start string index");
+  if (string_len(y) > string_len(ac) - get_fixnum(x)) failtype(y, "string that fits");
+  d = sdatasplice((int *)string_data(ac), (int)get_fixnum(x), string_data(y));
+  if (unlikely(!d)) fail("combined string is too long");
+  set_native(ac, STRING_NTAG, d);
+  gonexti();
+}
+
 define_instruction(ssub) {
   obj x = spop(), y = spop(); int is, ie, *d; 
   cks(ac); ckk(x); ckk(y); 
@@ -1330,7 +1346,7 @@ define_instruction(sapp) {
   /* special arrangement for handcoded proc */
   if (!o) o = ac; n = get_fixnum(o);
   d = stringrcat(n, sp-n);
-  if (!d) { for (i = 0; i < n; ++i) cks(sref(i)); fail("non-string argument"); }
+  if (!d) { for (i = 0; i < n; ++i) cks(sref(i)); fail("combined string is too long"); }
   sdrop(n); ac = hp_string_obj(d);
   gonexti();
 }
@@ -1340,6 +1356,7 @@ define_instruction(sapp2) {
   obj x = spop(), y = spop(); int *d; 
   cks(x); cks(y);
   d = catsdata(string_data(x), string_data(y));
+  if (!d) fail("combined string is too long");
   ac = hp_string_obj(d);
   gonexti();
 }
@@ -1424,6 +1441,7 @@ define_instruction(bapp) {
   if (!o) o = ac; c = get_fixnum(o);
   for (n = 0, a = 0; a < c; ++a) {
     obj b = sref(a); ckb(b);
+    if (bytevector_len(b) > FIXNUM_MAX - n) fail("combined bytevector is too long");
     n += bytevector_len(b);
   }
   d = allocbytevector(n);
@@ -1914,6 +1932,7 @@ define_instruction(vapp) {
   if (!o) o = ac; c = get_fixnum(o);
   for (n = 0, a = 0; a < c; ++a) {
     obj v = sref(a); ckv(v);
+    if (vector_len(v) > FIXNUM_MAX - n) fail("combined vector is too long");
     n += vector_len(v);
   }
   hp_reserve(vector_bsz(n));
@@ -1930,7 +1949,9 @@ define_instruction(vapp2) {
   /* specialized version of vapp; both args on stack */
   obj x = sref(0), y = sref(1); int n1, n2, n;
   ckv(x); ckv(y);
-  n1 = vector_len(x), n2 = vector_len(y), n = n1 + n2;
+  n1 = vector_len(x), n2 = vector_len(y);
+  if (n2 > FIXNUM_MAX - n1) fail("combined vector is too long");
+  n = n1 + n2;
   hp_reserve(vector_bsz(n));
   /* NB: vector_ref fails to return pointer to empty vector's start */
   hp -= n2; if (n2) objcpy(hp, &vector_ref(y, 0), n2);
@@ -1977,11 +1998,12 @@ define_instruction(ltob) {
 }
 
 define_instruction(stol) {
-  obj l = null_obj(); int n;
+  obj l = null_obj(); int n; const char *s;
   cks(ac); n = string_len(ac);
   hp_reserve(pair_bsz()*n);
+  s = string_chars(ac) + sdatacspan(string_data(ac));
   while (n > 0) {
-    *--hp = l; *--hp = char_obj(string_get(ac, n-1));
+    *--hp = l; *--hp = char_obj(unextc_back(s));
     l = hend_pair();
     --n;
   }
@@ -1990,17 +2012,13 @@ define_instruction(stol) {
 }
 
 define_instruction(ltos) {
-  obj l; int n, i, *d;
-  for (n = 0, l = ac; is_pair(l); l = pair_cdr(l)) {
+  obj l; int *d;
+  for (l = ac; is_pair(l); l = pair_cdr(l)) {
     obj x = pair_car(l); ckc(x);
-    ++n; 
   }
   cku(l);
-  d = makesdata(n, ' ');
-  for (i = 0; i < n; ac = pair_cdr(ac), ++i) {
-    obj x = pair_car(ac);
-    d = sdataput(d, i, get_char(x));
-  }
+  d = listsdata(ac);
+  if (unlikely(!d)) fail("list is too long for a string");
   ac = hp_string_obj(d);
   gonexti();
 }
@@ -4110,11 +4128,13 @@ define_instruction(gos) {
   vt = ckoportvt(ac);
   if (vt == (cxtype_oport_t *)OPORT_BYTEVECTOR_NTAG) {
     bvofile_t *bp = oportdata(ac);
+    if (bvolen(bp) > FIXNUM_MAX) fail("output is too long for a string");
     ac = hp_string_obj(newsdatan(bp->cb.buf, (int)bvolen(bp)));
   } else if (vt != (cxtype_oport_t *)OPORT_STRING_NTAG) {
     ac = eof_obj();
   } else {
     cbuf_t *pcb = oportdata(ac);
+    if (cblen(pcb) > FIXNUM_MAX) fail("output is too long for a string");
     ac = hp_string_obj(newsdatan(cbdata(pcb), (int)cblen(pcb)));
   }
   gonexti();
@@ -4125,12 +4145,14 @@ define_instruction(gob) {
   vt = ckoportvt(ac);
   if (vt == (cxtype_oport_t *)OPORT_BYTEVECTOR_NTAG) {
     bvofile_t *bp = oportdata(ac);
+    if (bvolen(bp) > FIXNUM_MAX) fail("output is too long for a bytevector");
     ac = hp_bytevector_obj(newbytevector((unsigned char *)bp->cb.buf, (int)bvolen(bp)));
   } else if (vt != (cxtype_oport_t *)OPORT_STRING_NTAG) {
     ac = eof_obj();
   } else {
-    cbuf_t *pcb = oportdata(ac);
-    int len = (int)cblen(pcb);
+    cbuf_t *pcb = oportdata(ac); int len;
+    if (cblen(pcb) > FIXNUM_MAX) fail("output is too long for a bytevector");
+    len = (int)cblen(pcb);
     ac = hp_bytevector_obj(newbytevector((unsigned char *)pcb->buf, len));
   }
   gonexti();
@@ -4228,8 +4250,9 @@ define_instruction(wrc) {
 }
 
 define_instruction(wrs) {
-  obj x = ac, y = spop(); cks(x); ckw(y);
-  oportputs(string_chars(x), y);
+  obj x = ac, y = spop(); const int *d; cks(x); ckw(y);
+  d = string_data(x);
+  oportputs(sdatachars(d), sdatacspan(d), y);
   ac = void_obj();
   gonexti();
 }

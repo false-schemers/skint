@@ -28,6 +28,7 @@ typedef struct cxtype_s {
 
 extern void *make_string_payload(int32_t len, int32_t fill);
 extern void *make_string_payload_raw(int64_t len);
+extern int32_t utf8_next(const unsigned char *s, int32_t n, int32_t *pk);
 extern uint64_t string_type(void);
 extern void *make_bytevector_payload(int32_t len);
 extern void *make_bytevector_payload_raw(int64_t len);
