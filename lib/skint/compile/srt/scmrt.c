@@ -2697,7 +2697,17 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
          spelled by that module, since this one cannot know its shape */
       {
         char tb[1200];
-        if (tower_text(o, tb, (int32_t)sizeof(tb), 10) >= 0) {
+        int32_t tn = tower_text(o, tb, (int32_t)sizeof(tb), 10);
+        if (tn >= (int32_t)sizeof(tb)) {
+          /* [cco] longer than the buffer: the answer is the size to ask with */
+          char *big = (char *)malloc((size_t)tn);
+          if (!big) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+          tower_text(o, big, tn, 10);
+          pr_str(sk, big);
+          free(big);
+          return;
+        }
+        if (tn >= 0) {
           pr_str(sk, tb);
           return;
         }

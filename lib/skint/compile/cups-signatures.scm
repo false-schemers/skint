@@ -108,8 +108,11 @@
   (variant-case exp
     [var-exp (id) (cond [(assq id env) => cdr] [else #f])]
     [quote-exp (obj)
-     (cond [(and (integer? obj) (exact? obj)) 'fx]
-           [(and (number? obj) (inexact? obj)) 'fl]
+     ;; the type is the object's representation and not its exactness:
+     ;; an exact integer past the fixnum range is not an fx, nor is an
+     ;; inexact complex an fl [cco]
+     (cond [(fixnum? obj) 'fx]
+           [(flonum? obj) 'fl]
            [(boolean? obj) 'bool]
            [(char? obj) 'char]
            [else #f])]

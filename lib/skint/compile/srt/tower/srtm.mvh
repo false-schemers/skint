@@ -588,6 +588,31 @@
     (effect () -> ())
     (local.set $ac (call $srtm:tanh_slow (local.get $ac))))
 
+  ;; The fl operations whose generic counterparts leave the real line.
+  ;; (asin 2.0), (log -1.0) and (expt -8.0 0.5) are complex numbers and
+  ;; flasin, fllog and flexpt answer NaN, a flonum being all they may
+  ;; answer: these go to libm, as Skint's jasin, jlog and jpow do.
+  ;; Nothing to reserve. [cco]
+  (macro $jasin ()
+    (effect () -> ())
+    (local.set $ac (call $srtm:asin_slow (local.get $ac))))
+
+  (macro $jacos ()
+    (effect () -> ())
+    (local.set $ac (call $srtm:acos_slow (local.get $ac))))
+
+  (macro $jlog ()
+    (effect () -> ())
+    (local.set $ac (call $srtm:log_slow (local.get $ac))))
+
+  (macro $jpow ()
+    (locals ($y i64))
+    (effect (i64) -> ())
+    (seq
+      (local.set $y)
+      (local.set $ac (call $srtm:expt_slow (local.get $ac)
+                                           (local.get $y)))))
+
   ;; expt: an exact fixnum power that fits a fixnum stays exact
   ;; (repeated multiplication with range check; |factors| <= 2^29
   ;; keeps every partial product inside i64); anything else goes
@@ -776,6 +801,108 @@
       (local.set $b)
       (local.set $ac ($srtm:tower_binary $srtm:isqrtb_slow_hreserved
                                          (local.get $ac) (local.get $b)))))
+
+  ;; THE BITWISE OPERATIONS over exact integers of any size.  Two
+  ;; fixnums are answered inline, as $scmi's fx macros answer them,
+  ;; and the cover takes the rest: a bignum is a heap object, so the
+  ;; fx macros would read its address as the integer. [cco]
+  (macro $gbnot ()
+    (effect () -> ())
+    (local.set $ac
+      (if (result i64) ($scmn:is_fixnum (local.get $ac))
+        (then ($scmn:fixnum_obj
+                (i64.xor ($scmn:get_fixnum (local.get $ac))
+                         (i64.const -1))))
+        (else ($srtm:tower_unary $srtm:bnot_slow_hreserved
+                                 (local.get $ac))))))
+
+  (macro $gband ()
+    (locals ($y i64))
+    (effect (i64) -> ())
+    (seq
+      (local.set $y)
+      (local.set $ac
+        (if (result i64)
+          ($scmn:are_fixnums (local.get $ac) (local.get $y))
+          (then ($scmn:fixnum_obj
+                  (i64.and ($scmn:get_fixnum (local.get $ac))
+                           ($scmn:get_fixnum (local.get $y)))))
+          (else ($srtm:tower_binary $srtm:band_slow_hreserved
+                                    (local.get $ac) (local.get $y)))))))
+
+  (macro $gbior ()
+    (locals ($y i64))
+    (effect (i64) -> ())
+    (seq
+      (local.set $y)
+      (local.set $ac
+        (if (result i64)
+          ($scmn:are_fixnums (local.get $ac) (local.get $y))
+          (then ($scmn:fixnum_obj
+                  (i64.or ($scmn:get_fixnum (local.get $ac))
+                          ($scmn:get_fixnum (local.get $y)))))
+          (else ($srtm:tower_binary $srtm:bior_slow_hreserved
+                                    (local.get $ac) (local.get $y)))))))
+
+  (macro $gbxor ()
+    (locals ($y i64))
+    (effect (i64) -> ())
+    (seq
+      (local.set $y)
+      (local.set $ac
+        (if (result i64)
+          ($scmn:are_fixnums (local.get $ac) (local.get $y))
+          (then ($scmn:fixnum_obj
+                  (i64.xor ($scmn:get_fixnum (local.get $ac))
+                           ($scmn:get_fixnum (local.get $y)))))
+          (else ($srtm:tower_binary $srtm:bxor_slow_hreserved
+                                    (local.get $ac) (local.get $y)))))))
+
+  ;; arithmetic-shift: inline for a fixnum shifted by -31 to 29, which
+  ;; keeps the count inside what i64 shifts take and the left shift
+  ;; inside 59 bits, so the range check that follows is exact.  Any
+  ;; other count, and a result past the fixnum range, is the cover's.
+  (macro $gash ()
+    (locals ($y i64) ($n i64) ($v i64))
+    (labels $big)
+    (effect (i64) -> ())
+    (seq
+      (local.set $y)
+      (block $big
+        (if ($scmn:are_fixnums (local.get $ac) (local.get $y))
+          (then
+            (local.set $n ($scmn:get_fixnum (local.get $y)))
+            (local.set $v ($scmn:get_fixnum (local.get $ac)))
+            (if (i32.and (i64.ge_s (local.get $n) (i64.const -31))
+                         (i64.le_s (local.get $n) (i64.const 29)))
+              (then
+                (if (i64.ge_s (local.get $n) (i64.const 0))
+                  (then (local.set $v (i64.shl (local.get $v)
+                                               (local.get $n))))
+                  (else (local.set $v (i64.shr_s (local.get $v)
+                                                 (i64.sub (i64.const 0)
+                                                          (local.get $n))))))
+                (if (i32.and (i64.ge_s (local.get $v) (i64.const -536870912))
+                             (i64.le_s (local.get $v) (i64.const 536870911)))
+                  (then
+                    (local.set $ac ($scmn:fixnum_obj (local.get $v)))
+                    (br $big)))))))
+        (local.set $ac ($srtm:tower_binary $srtm:ash_slow_hreserved
+                                           (local.get $ac) (local.get $y))))))
+
+  ;; integer-length and bit-count: a fixnum's is $scmi's own macro, and
+  ;; the count of anything larger still fits a fixnum
+  (macro $gilen ()
+    (effect () -> ())
+    (if ($scmn:is_fixnum (local.get $ac))
+      (then ($scmi:ilen))
+      (else (local.set $ac (call $srtm:ilen_slow (local.get $ac))))))
+
+  (macro $gbcnt ()
+    (effect () -> ())
+    (if ($scmn:is_fixnum (local.get $ac))
+      (then ($scmi:ibcnt))
+      (else (local.set $ac (call $srtm:bcnt_slow (local.get $ac))))))
 
   ;; exact: fixnum identity; an integral flonum in fixnum range
 
@@ -973,6 +1100,18 @@
                             (param $a i64) (param $b i64) (result ptr))
   (func $atan2_slow_hreserved (param $r ptr) (param $hp ptr)
                             (param $a i64) (param $b i64) (result ptr))
+  (func $bnot_slow_hreserved (param $r ptr) (param $hp ptr)
+                            (param $a i64) (result ptr))
+  (func $band_slow_hreserved (param $r ptr) (param $hp ptr)
+                            (param $a i64) (param $b i64) (result ptr))
+  (func $bior_slow_hreserved (param $r ptr) (param $hp ptr)
+                            (param $a i64) (param $b i64) (result ptr))
+  (func $bxor_slow_hreserved (param $r ptr) (param $hp ptr)
+                            (param $a i64) (param $b i64) (result ptr))
+  (func $ash_slow_hreserved (param $r ptr) (param $hp ptr)
+                            (param $a i64) (param $b i64) (result ptr))
+  (func $ilen_slow (param $a i64) (result i64))
+  (func $bcnt_slow (param $a i64) (result i64))
   (func $neg_slow_hreserved (param $r ptr) (param $hp ptr)
                             (param $a i64) (result ptr))
   (func $trunc_slow_hreserved (param $r ptr) (param $hp ptr)

@@ -584,6 +584,29 @@
                        (i64.div_s ($scmn:get_fixnum (local.get $ac))
                                   ($scmn:get_fixnum (local.get $y)))))))
 
+  ;; fxmodquo: the floored quotient, that is the truncated one less one
+  ;; when a nonzero remainder and the divisor differ in sign.  The one
+  ;; quotient that leaves the range, the least fixnum's by -1, wraps
+  ;; back to it as fx+ and fx* wrap, and as Skint's imqu does. [cco]
+  (macro $imqu ()
+    (locals ($y i64) ($lx i64) ($ly i64) ($z i64))
+    (effect (i64) -> ())
+    (seq
+      (local.set $y)
+      (local.set $lx ($scmn:get_fixnum (local.get $ac)))
+      (local.set $ly ($scmn:get_fixnum (local.get $y)))
+      (if (i64.eq (local.get $ly) (i64.const 0))
+        (then (drop (call $scmrt:arg_error (local.get $y)
+                          (ref.data $scmi:msg_not_nonzero)))))
+      (local.set $z (i64.rem_s (local.get $lx) (local.get $ly)))
+      (local.set $ac ($scmn:fixnum_obj
+        (i64.sub (i64.div_s (local.get $lx) (local.get $ly))
+                 (i64.extend_i32_u
+                   (i32.and (i64.ne (local.get $z) (i64.const 0))
+                            (i32.xor (i64.lt_s (local.get $z) (i64.const 0))
+                                     (i64.lt_s (local.get $ly)
+                                               (i64.const 0))))))))))
+
   ;; fxremainder (truncating; sign of dividend)
   (macro $irem ()
     (locals ($y i64))

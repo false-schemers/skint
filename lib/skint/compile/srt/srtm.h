@@ -25,7 +25,9 @@
 extern void *number_to_string(uint64_t o, uint64_t radix);
 extern uint64_t string_to_number(uint64_t o, uint64_t radix);
 /* The written form of a number this module owns a kind for: the length
- * written, or -1 when the object is not one of its kinds.  The fixed
+ * written, or -1 when the object is not one of its kinds.  An answer of
+ * cap or more says nothing was written and a buffer of that size will
+ * do, since an exact integer has no longest spelling.  The fixed
  * runtime's writer and reader cannot know what a tower number looks
  * like, so they ask; the fixnum-and-flonum copy answers -1 to
  * everything, which leaves the writer printing what it printed before. */

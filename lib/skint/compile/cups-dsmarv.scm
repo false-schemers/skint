@@ -1192,6 +1192,8 @@
     gatan2 glog10 gsinh gcosh gtanh gfloor gceil ground
     grealp gratp grpart gipart gmagn gangl gnumer gdenom
     gmkrec gmkpol granum gisqrt gisqrtb
+    gbnot gband gbior gbxor gash gilen gbcnt
+    jasin jacos jlog jpow
     expt trunc exact inexact gzerop gposp gnegp fquo gneg n2s cknum))
 
 (define (ds-rt-prefix name)
@@ -1548,7 +1550,7 @@
 ;;
 ;; The test is on the MACRO and not on the Scheme name, because
 ;; several fx and fl names map onto a generic macro ((fxmodulo . mod),
-;; (flexpt . expt), (flsin . gsin)), and what decides is the macro
+;; (flmodquo . fquo), (flsin . gsin)), and what decides is the macro
 ;; that is emitted. [cco]
 (define *ds-tower-reserve-words* 2)
 
@@ -1563,6 +1565,9 @@
     gabs gneg trunc exact inexact s2n gfloor gceil ground
     grpart gipart gmagn gangl gnumer gdenom gmkrec gmkpol granum
     gisqrt gisqrtb
+    ;; the bitwise operations over exact integers of any size; gilen
+    ;; and gbcnt answer a count, which is a fixnum, and are not here
+    gbnot gband gbior gbxor gash
     gsin gcos gtan gasin gacos gatan gatan2 gexp glog gsqrt
     ;; gsinh, gcosh and gtanh are NOT here: they answer a
     ;; flonum, which is an immediate, and R7RS has no generic
@@ -1585,7 +1590,7 @@
     (fx+ . iadd) (fx- . isub) (fx* . imul) (fx=? . ieq)
     (fx<? . ilt) (fx<=? . ile) (fx>? . igt) (fx>=? . ige)
     (fx!=? . ine) (fxquotient . iquo) (fxremainder . irem)
-    (fxmodquo . fquo) (fxmin . imin) (fxmax . imax)
+    (fxmodquo . imqu) (fxmin . imin) (fxmax . imax)
     (fl=? . jeq) (fl<? . jlt) (fl>? . jgt) (fl<=? . jle)
     (fl>=? . jge) (fl!=? . jne) (flexpt . expt) (flldexp . jldexp)
     (flquotient . jquo) (flmodquo . fquo) (flmodulo . fmod)
@@ -1682,10 +1687,21 @@
   '((real? . grealp) (rational? . gratp)
     (real-part . grpart) (imag-part . gipart)
     (magnitude . gmagn) (angle . gangl)
-    (numerator . gnumer) (denominator . gdenom)))
+    (numerator . gnumer) (denominator . gdenom)
+    ;; The bitwise names coincide with the fx ones only while every
+    ;; exact integer is a fixnum.  With the tower they take a bignum
+    ;; too, and the fx macros read its address as a payload. [cco]
+    (bitwise-not . gbnot) (integer-length . gilen) (bit-count . gbcnt)
+    ;; and these fl names do with their generic counterparts only while
+    ;; a result off the real line is a NaN; with the tower the generic
+    ;; macro builds the complex number, which no fl operation answers.
+    ;; flexpt below and fllog, at its own site, are the other two.
+    (flasin . jasin) (flacos . jacos)))
 
 (define *ds-tower-prim-bin*
-  '((make-rectangular . gmkrec) (make-polar . gmkpol)))
+  '((make-rectangular . gmkrec) (make-polar . gmkpol)
+    (bitwise-and . gband) (bitwise-ior . gbior) (bitwise-xor . gbxor)
+    (arithmetic-shift . gash) (flexpt . jpow)))
 
 (define (ds-prim-un-entry name)
   (or (and (ds-tower?) (assq name *ds-tower-prim-un*))
@@ -3196,22 +3212,24 @@
                    (ds-e (list 'rt 'gatan2)))
             (ds-e (list 'rt 'gatan))))]
      [(memq name '(log fllog))
-      (let ([ss (ds-prim-args rands scope)])
-        (ds-tower-reserve! 'glog)
+      (let ([ss (ds-prim-args rands scope)]
+            ;; fllog stays on the real line, where the tower's log leaves it
+            [lg (if (and (ds-tower?) (eq? name 'fllog)) 'jlog 'glog)])
+        (ds-tower-reserve! lg)
         (ds-e (list 'load (car ss)))
-        (ds-e (list 'rt 'glog))
+        (ds-e (list 'rt lg))
         (when (= (length ss) 2)
           (let ([sl (ds-alloc-slot!)] [s2 (ds-alloc-slot!)])
             ;; with the tower $ac holds the first logarithm, which a
             ;; collection moves: it is spilled BEFORE the reserve
-            (cond [(ds-tower-collects? 'glog)
+            (cond [(ds-tower-collects? lg)
                    (ds-e (list 'store sl (list 'get 'ac)))
                    (ds-reserve *ds-tower-reserve-words*)]
                   [else
                    (ds-reserve 2)
                    (ds-e (list 'store sl (list 'get 'ac)))])
             (ds-e (list 'load (cadr ss)))
-            (ds-e (list 'rt 'glog))
+            (ds-e (list 'rt lg))
             (ds-e (list 'store s2 (list 'get 'ac)))
             (ds-tower-reserve! 'div)
             (ds-e (list 'load sl))
@@ -3371,11 +3389,11 @@
                       ;; an arity error for the rest (-, /, min)
                       (when (null? ss)
                         (case name
-                          [(+ fx+ fxior fxxor)
+                          [(+ fx+ fxior fxxor bitwise-ior bitwise-xor)
                            (ds-e (list 'const 'ac 3))]
                           [(* fx*)
                            (ds-e (list 'const 'ac 7))]
-                          [(fxand fxeqv)
+                          [(fxand fxeqv bitwise-and)
                            (ds-e (list 'const 'ac *ds-word-mask*))]
                           [(fl+)
                            (ds-e (list 'set "$ac" '(rep flonum_obj (f64.const 0.0))))]
@@ -4030,7 +4048,7 @@
 ;; from the identity (when there is one); one-argument / fl/ are
 ;; reciprocals and one-argument - fx- fl- are negations
 (define (ds-binfold-unit name)
-  (let* ([macro (cdr (assq name *ds-prim-bin*))]
+  (let* ([macro (cdr (ds-prim-bin-entry name))]
          [need1 (if (memq name '(+ * fl+ fl* fx+ fx* fxand fxior string-append
                                  fxxor fxeqv bitwise-and bitwise-ior
                                  bitwise-xor))
@@ -4052,18 +4070,8 @@
          [lp (ds-binfold-entry name)])
     (list lp
           (if (eq? name 'string-append)
-              ;; string-append is the one binfold whose accumulator
-              ;; would be a HEAP OBJECT.  A pairwise fold keeps it in
-              ;; $t1, a MARV local, across the loop's reserve -- and a
-              ;; local is not a GC root, so a collection there leaves
-              ;; $t1 pointing into the old semispace and the next
-              ;; append reads freed memory.  Every other binfold
-              ;; accumulates a NUMBER, an immediate in this runtime,
-              ;; which is why the hazard never showed before.  (With a
-              ;; full numeric tower + and * would allocate too, and
-              ;; would need the same treatment.)
-              ;;
-              ;; The argument area is already the consecutive run of
+              ;; string-append does not fold.  The argument area is
+              ;; already the consecutive run of
               ;; slots $scmi:sappn walks, so ONE call does the whole
               ;; append: no loop, no accumulator, nothing live in a
               ;; local across the reserve, and a freshly allocated
@@ -4082,69 +4090,75 @@
                            '(cmp i32.eq (local.get $nargs) (i32.const 0))
                            (list (list 'arity-error 1) '(halt))))
                '())
-           (list
-            ;; the accumulator starts from the identity, or from arg0
-            (if ident
-                (list 'set "$t1" (list 'marv ident))
-                (ds-fp-load "$t1" 0))
-            (list 'set "$t0" (list 'imm (if ident 0 1))))
-           ;; one-argument reciprocal / negation (identity-less names
-           ;; only, i.e. the accumulator holds the sole argument)
-           (if (and one-arg (not ident))
-               (list
-                (list 'guard
-                      '(cmp i32.eq (local.get $nargs) (i32.const 1))
-                      (append
-                       ;; (/ x) and (- x) cons in the tower -- a
-                       ;; reciprocal is a ratio and the least fixnum's
-                       ;; negation is an exact integer -- so the unit
-                       ;; owes the macro a reserve here as the loop
-                       ;; below does.  The sole argument is then read
-                       ;; from its SLOT, which is a root, and not from
-                       ;; $t1, which a collection would leave stale.
-                       (if (ds-tower-collects?
-                            (if (eq? one-arg 'recip) macro negmacro))
-                           (list (ds-reserve-instr *ds-tower-reserve-words*))
-                           '())
-                       (case one-arg
-                         [(recip)
-                          (append (list (list 'set "$ac" '(imm 7)))
-                                  (if (eq? name 'fl/)
-                                      (list '(rt itoj)) '())
-                                  (list (if (ds-tower-collects? macro)
-                                            (list 'push
-                                                  (list 'marv
-                                                        (slot-load '(i64.const 0))))
-                                            '(push (get t1)))
-                                        (list 'rt macro)))]
-                         [else
-                          (list (if (ds-tower-collects? negmacro)
-                                    (list 'set "$ac"
-                                          (list 'marv (slot-load '(i64.const 0))))
-                                    (list 'set "$ac" '(get t1)))
-                                (list 'rt negmacro))])
-                       (list (list 'set "$t1" '(get ac))))))
-               '())
-           ;; fold the argument area into $t1, index in $t0
+           ;; THE ACCUMULATOR IS ARGUMENT SLOT 0, not a local.  With
+           ;; the tower a partial sum can be a heap object, each step
+           ;; reserves before it conses, and a collection there moves
+           ;; what a MARV local points to without telling it: the
+           ;; collector scans the frame, so the running result waits
+           ;; in the frame.  Slot 0 has been read by the time the
+           ;; first result is written over it.  At the head of the
+           ;; loop $ac holds the same value as the slot, and that is
+           ;; what the unit answers when the arguments run out. [cco]
            (list
             (list 'block '$ds_bf_done
-                  (list
-                   (list 'loop '$ds_bf_lp
-                         (list
-                          '(br-if $ds_bf_done (marv
-                                        (i64.ge_u (local.get $t0)
-                                                  (i64.extend_i32_u
-                                                   (local.get $nargs)))))
-                          (ds-reserve-instr 2)
-                          (list 'set "$ac" '(get t1))
-                          (list 'push (list 'marv
-                                            (slot-load '(local.get $t0))))
-                          (list 'rt macro)
-                          (list 'set "$t1" '(get ac))
-                          '(step "$t0" 1)
-                          '(br $ds_bf_lp)))))
-            (list 'set "$ac" '(get t1)))
-           (if ident '() (list (list 'set "$ac" '(get t1))))
+                  (append
+                   (if ident
+                       ;; the identity alone answers a call with no
+                       ;; arguments; otherwise it is folded with the
+                       ;; first one, whose type is checked that way
+                       (list
+                        (list 'set "$ac" (list 'marv ident))
+                        '(br-if $ds_bf_done
+                                (cmp i32.eq (local.get $nargs)
+                                     (i32.const 0)))
+                        (ds-reserve-instr 2)
+                        (list 'set "$ac" (list 'marv ident))
+                        '(push (slot 0))
+                        (list 'rt macro)
+                        '(store 0 (get ac)))
+                       '())
+                   ;; one-argument reciprocal / negation.  (/ x) and
+                   ;; (- x) cons in the tower -- a reciprocal is a
+                   ;; ratio and the least fixnum's negation an exact
+                   ;; integer -- so they reserve as the loop does
+                   (if (and one-arg (not ident))
+                       (list
+                        (list 'guard
+                              '(cmp i32.eq (local.get $nargs) (i32.const 1))
+                              (append
+                               (if (ds-tower-collects?
+                                    (if (eq? one-arg 'recip) macro negmacro))
+                                   (list (ds-reserve-instr
+                                          *ds-tower-reserve-words*))
+                                   '())
+                               (case one-arg
+                                 [(recip)
+                                  (append (list (list 'set "$ac" '(imm 7)))
+                                          (if (eq? name 'fl/)
+                                              (list '(rt itoj)) '())
+                                          (list '(push (slot 0))
+                                                (list 'rt macro)))]
+                                 [else
+                                  (list '(load 0) (list 'rt negmacro))])
+                               (list '(store 0 (get ac))))))
+                       '())
+                   (if ident '() (list '(load 0)))
+                   (list
+                    (list 'set "$t0" '(imm 1))
+                    (list 'loop '$ds_bf_lp
+                          (list
+                           '(br-if $ds_bf_done (marv
+                                         (i64.ge_u (local.get $t0)
+                                                   (i64.extend_i32_u
+                                                    (local.get $nargs)))))
+                           (ds-reserve-instr 2)
+                           '(load 0)
+                           (list 'push (list 'marv
+                                             (slot-load '(local.get $t0))))
+                           (list 'rt macro)
+                           '(store 0 (get ac))
+                           '(step "$t0" 1)
+                           '(br $ds_bf_lp)))))))
            (ds-raw-tail-return)))
           8 0)))
 

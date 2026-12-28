@@ -3539,7 +3539,12 @@ numt_t intash(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *
       } else { /* y > 0 */
         if (y >= BIGNUM_MAX_BITS) return setfail(EDOM); /* out of memory */
         if (y < FIXNUM_WIDTH - 1) { 
-          long z = x << y; if ((z >> y) == x) return setfix(zp, z); 
+          /* [cco] the range as well as the round trip, as opt/n_tower.c
+             has it: where long is 64 bits every such shift comes back
+             intact, and a value past the fixnum range was called one */
+          long z = x << y;
+          if ((z >> y) == x && z >= FIXNUM_MIN && z <= FIXNUM_MAX)
+            return setfix(zp, z);
         } /* else fall thru */
       }
     }

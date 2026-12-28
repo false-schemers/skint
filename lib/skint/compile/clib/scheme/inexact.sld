@@ -23,6 +23,9 @@
           (rename (only (skint) flonum? flfinite? flinfinite? flnan?)
             (flonum? %builtin-flonum?) (flfinite? %builtin-flfinite?)
             (flinfinite? %builtin-flinfinite?) (flnan? %builtin-flnan?))
+          (rename (only (skint) real? real-part imag-part)
+            (real? %builtin-real?) (real-part %builtin-real-part)
+            (imag-part %builtin-imag-part))
           (rename (only (skint) atan log)
             (atan %builtin-atan) (log %builtin-log))
           (rename (only (skint) tan sqrt sin exp cos asin acos)
@@ -67,17 +70,10 @@
         [_ %residual-sin]))
     (define %residual-sin (lambda (a0) (%builtin-sin a0)))
     (define-syntax sin %cover-sin)
-    (define (nan? x) (if (%builtin-flonum? x) (%builtin-flnan? x) #f))
     ;; log takes one argument (log z) or two (log z base)
     (define (log x . rest)
       (if (pair? rest) (%builtin-log x (car rest))
           (%builtin-log x)))
-    (define (infinite? x) (if (%builtin-flonum? x) (%builtin-flinfinite? x) #f))
-    ;; finite?/infinite?/nan? over all reals: exact numbers
-    ;; are always finite and never NaN; flonums defer to the
-    ;; fl* primitives.  (Defining these here keeps the generic
-    ;; names out of every backend's prim table.)
-    (define (finite? x) (if (%builtin-flonum? x) (%builtin-flfinite? x) #t))
     (define-syntax %cover-exp
       (syntax-rules ()
         [(_ . args) (%builtin-exp . args)]
@@ -107,4 +103,37 @@
         [_ %residual-acos]))
     (define %residual-acos (lambda (a0) (%builtin-acos a0)))
     (define-syntax acos %cover-acos)
-))
+  )
+
+  ;; finite?/infinite?/nan?: exact reals are always finite and never
+  ;; NaN; flonums defer to the fl* primitives.  (Defining these here
+  ;; keeps the generic names out of every backend's prim table.)
+  (cond-expand
+    [full-numeric-tower
+     (begin
+       ;; what is neither a flonum nor real is a complex number, which is
+       ;; finite when both its parts are, and infinite or a NaN when
+       ;; either is [cco]
+       (define (nan? x)
+         (if (%builtin-flonum? x) (%builtin-flnan? x)
+             (if (%builtin-real? x) #f
+                 (if (nan? (%builtin-real-part x)) #t
+                     (nan? (%builtin-imag-part x))))))
+       (define (infinite? x)
+         (if (%builtin-flonum? x) (%builtin-flinfinite? x)
+             (if (%builtin-real? x) #f
+                 (if (infinite? (%builtin-real-part x)) #t
+                     (infinite? (%builtin-imag-part x))))))
+       (define (finite? x)
+         (if (%builtin-flonum? x) (%builtin-flfinite? x)
+             (if (%builtin-real? x) #t
+                 (if (finite? (%builtin-real-part x))
+                     (finite? (%builtin-imag-part x))
+                     #f)))))]
+    [else
+     (begin
+       (define (nan? x) (if (%builtin-flonum? x) (%builtin-flnan? x) #f))
+       (define (infinite? x)
+         (if (%builtin-flonum? x) (%builtin-flinfinite? x) #f))
+       (define (finite? x)
+         (if (%builtin-flonum? x) (%builtin-flfinite? x) #t)))]))
