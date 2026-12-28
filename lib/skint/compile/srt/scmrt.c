@@ -70,7 +70,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <time.h>
-#include <sys/stat.h>              /* os_file_isreg; wcpl has it too */
+#include <sys/stat.h>              /* os_file_exists; wcpl has it too */
 /* The glibc test has to NEST inside a __WCPL__ one rather than stand on
    its own: WCPL requires every #if condition to mention __WCPL__, and
    skips an inactive branch whole, so it never reads the inner test.  A
@@ -3284,8 +3284,8 @@ static int os_remove(const char *name)
   return rc;
 }
 
-/* [cco] existence of a regular file, not readability; MSVC has no S_ISREG */
-static int os_file_isreg(const char *name)
+/* [cco] is anything but a directory there, readable or not; MSVC has no S_ISDIR */
+static int os_file_exists(const char *name)
 {
   wchar_t *wn;
   struct _stat st;
@@ -3294,7 +3294,7 @@ static int os_file_isreg(const char *name)
   if (!wn) return 0;
   rc = _wstat(wn, &st);
   free(wn);
-  return rc == 0 && (st.st_mode & _S_IFMT) == _S_IFREG;
+  return rc == 0 && (st.st_mode & _S_IFMT) != _S_IFDIR;
 }
 
 static const char *os_getenv(const char *name)
@@ -3354,11 +3354,11 @@ static FILE *os_fopen(const char *name, const char *mode)
 
 static int os_remove(const char *name) { return remove(name); }
 
-/* [cco] existence of a regular file, not readability; see the Windows arm above */
-static int os_file_isreg(const char *name)
+/* [cco] is anything but a directory there, readable or not; see the Windows arm above */
+static int os_file_exists(const char *name)
 {
   struct stat st;
-  return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+  return stat(name, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
 static const char *os_getenv(const char *name) { return getenv(name); }
@@ -3387,11 +3387,12 @@ static FILE *os_fopen(const char *name, const char *mode)
 
 static int os_remove(const char *name) { return remove(name); }
 
-/* [cco] existence of a regular file, not readability; see the Windows arm above */
-static int os_file_isreg(const char *name)
+/* [cco] is anything but a directory there, readable or not; see the Windows arm above */
+static int os_file_exists(const char *name)
 {
   struct stat st;
-  return stat(name, &st) == 0 && S_ISREG(st.st_mode);
+  st.st_mode = 0;                   /* [cco] wcpl's stat only ors bits into it */
+  return stat(name, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
 static const char *os_getenv(const char *name) { return getenv(name); }
@@ -4131,7 +4132,7 @@ void write_shared_obj(obj_t o)
 int32_t file_exists_p(obj_t o)
 {
   char *name = str_obj_bytes(o);
-  int32_t r = (int32_t)os_file_isreg(name);
+  int32_t r = (int32_t)os_file_exists(name);
   free(name);
   return r;
 }

@@ -1759,7 +1759,17 @@
   (define-syntax r-error
     (syntax-rules () [(_ p msg a ...) (read-error p msg a ...)]))
   (define fold-case? (or ci? (port-fold-case? port)))
-  (define shared '())
+  (define shared #f)
+  ; labels are kept in a tree by their digits, made at the first label; see notes.md [42]
+  ; a node is (ref . ((digit . node) ...)), where ref is #f if there is no such label [cco]
+  (define (label-node l) ; l: the digits, last one first
+    (unless shared (set! shared (list #f)))
+    (let loop ([n shared] [l l])
+      (cond [(null? l) n]
+            [(assv (car l) (cdr n)) => (lambda (p) (loop (cdr p) (cdr l)))]
+            [else (let ([c (list #f)])
+                    (set-cdr! n (cons (cons (car l) c) (cdr n)))
+                    (loop c (cdr l)))])))
   (define (make-shared-ref loc) (lambda () (unbox loc)))
   (define (shared-ref? form) (procedure? form))
   (define (patch-ref! form) (if (procedure? form) (patch-ref! (form)) form))
@@ -1979,14 +1989,14 @@
                                 [(char-numeric? c) ; ignore leading 0s following CL
                                  (loop (if (and (null? l) (char=? c #\0)) l (cons c l)))]
                                 [(char=? c #\#) 
-                                 (let ([s (if (null? l) "0" (list->string (reverse! l)))])
-                                   (cond [(assoc s shared) => cdr]
+                                 (let* ([n (label-node l)] [s (if (null? l) "0" (list->string (reverse! l)))])
+                                   (cond [(car n)]
                                          [else (r-error p "unknown #n# reference:" s)]))]   
                                 [(char=? c #\=) 
-                                 (let ([s (if (null? l) "0" (list->string (reverse! l)))])
-                                   (when (assoc s shared) (r-error p "duplicate #n= tag:" s))
+                                 (let* ([n (label-node l)] [s (if (null? l) "0" (list->string (reverse! l)))])
+                                   (when (car n) (r-error p "duplicate #n= tag:" s))
                                    (let* ([loc (box #f)] [ref (make-shared-ref loc)])
-                                     (set! shared (cons (cons s ref) shared))
+                                     (set-car! n ref)
                                      (let ([form (sub-read-carefully p)])
                                        (cond [(eq? form ref) (r-error p "#n= has itself as target" s)]
                                              [else (set-box! loc form) form]))))]
@@ -2107,7 +2117,7 @@
   ; body of %read
   (let ([form (sub-read port)])
     (if (not (reader-token? form))
-        (if (null? shared) form (patch-shared form))
+        (if shared (patch-shared form) form)
         (r-error port "unexpected token:" (cdr form)))))
 
 (define read

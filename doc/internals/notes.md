@@ -1314,7 +1314,7 @@ the answer.  That tests readability, and the report asks for existence: "The fil
 procedure returns #t if the named file exists at the time the procedure is called, and #f
 otherwise."  A regular file that is present but cannot be opened is the case that comes
 apart, and it is not hypothetical -- measured on a mode-000 file, `fopen` with "r" fails
-where `stat` succeeds and reports S_ISREG.  That file exists, and the old answer was #f.
+where `stat` succeeds.  That file exists, and the old answer was #f.
 
 The new path is a `ustat` cover beside `ufopen`, `uremove` and `urename`: a macro onto
 `stat` in an ASCII build, and in a Unicode build a wrapper that converts the UTF-8 name
@@ -1323,9 +1323,24 @@ exactly like `uremove`.
 
 Two things to record, because both were got wrong first.
 
-A directory is not a file.  Answering #t for `"."` because a reviewer's test expected it is
-not a reading of the sentence above; `st_mode` is what settles it, through `S_ISREG`, and a
-directory is excluded.  Nor is a locked file a counterexample in the other direction: on
+A directory is not a file here, and everything else that has a name is.  The report does not
+define the word.  The test applied is whether the file operations of the report are meant for
+the object.  They are not meant for a directory.  They work on a device and on a named pipe,
+so those answer #t.  The first version asked for `S_ISREG`, which answered #f for `/dev/null`
+although `open-input-file` and `open-output-file` both accept it; the test is `!S_ISDIR` now.
+A socket also answers #t, although it does not open.
+
+Chibi, Gauche, Guile, Foment, Kawa and TR7 answer #t for a directory too.  That is the POSIX
+sense of the word, and the report allows it.  It is not followed for a second reason:
+`file-exists?` is how `t.scm` looks for libraries and included files, and a directory named
+`foo.sld` must not be taken for a library.  WG1 voted the procedure in (ballot item 60) and
+the ballots do not say what it answers for a directory.
+
+Under WebAssembly the compiled runtime clears `st_mode` before the call.  WCPL's
+`to_public_stat` sets the type with `|=` and does not clear the field first, so the bits that
+were in the variable stay: a directory was measured as c000, which is neither kind.
+
+Nor is a locked file a counterexample in the other direction: on
 Windows the CRT reports ENOENT for one, and when the C library says the name is not there,
 that is the answer -- there is nothing to look behind.
 
@@ -1334,7 +1349,7 @@ The abstraction was already in the tree.  `s.h` defines `stat_t` per platform an
 supplies `S_ISREG` and `S_ISDIR` for MSVC, which lacks them.  A fresh `ustat_t` typedef
 over `struct stat` in `n.h` duplicated that and contradicted it: with `stat` redirected to
 `stat64`, the struct the call wants is `struct stat64`, so the Linux build would not
-compile.  `stat_t` and `S_ISREG` were there to be used.  Only the Windows build was tried
+compile.  `stat_t` and the `S_IS` macros were there to be used.  Only the Windows build was tried
 before that was found, which is the whole argument for compiling both arms of a platform
 split before believing either.
 
@@ -1582,3 +1597,74 @@ deep each back edge's target sits on the path, which is a lowlink over the whole
 neither scan carries one: `n.c` has a bit per node and `scmrt.c` a state. The output stays
 finite and reads back to a graph bisimilar to the argument, and `write-shared` labels all of
 it.
+
+### [41] Why `(scheme base)` exports `library`, and when an unbound literal matches
+
+`free-id=?`, `preprocess-cond-expand` and `make-cond-expand-transformer` in `pre/t.scm`, and
+the export lists of `(scheme base)` there and in `lib/skint/compile/clib/scheme/base.sld`.
+
+R7RS makes `cond-expand` an expression without saying how it recognizes `and`, `or`, `not`,
+`else` and `library`. A `syntax-rules` macro can recognize them only by binding, and the sample
+definition in 7.3 is such a macro. Its literal list contains `library`, but appendix A does not
+put `library` in `(scheme base)`. The report therefore defines a keyword and provides no
+binding for it. The question was raised on the R7RS lists in 2016 and no erratum followed.
+
+Skint recognizes all five names by binding, and `(scheme base)` exports `library` so that there
+is a binding to compare with. The cost is that a program which imports `(scheme base)` cannot
+define `library`, although R7RS does not warn it that the name is taken. 5.2 is not an excuse
+for this: it forbids redefining an imported name, but the program has no way to know that the
+name is imported. The behaviour is documented instead of changed, because every alternative
+that was considered replaces one special case with another:
+
+- Recognizing the names by spelling makes `cond-expand` ignore a local binding of `else` that
+  `cond` in the same place respects.
+- Recognizing only `library` by spelling puts two rules into one form.
+- Accepting an unbound `library` equates names from two namespaces, for this one name.
+- Letting a program redefine this one import adds an exception to
+  `make-controlled-environment`, and a user library that exports `library` still conflicts with
+  `(scheme base)` on import.
+
+The keywords of a `cond-expand` declaration in `define-library` are matched by spelling. No
+bindings are in scope there, so the problem does not arise.
+
+`free-id=?` raises the same question for ordinary macros. When neither identifier is bound,
+the environments answer `'peek` with the registry in which each name would be allocated, and
+the identifiers are equal only if both the registry and the name are the same. An unbound `foo`
+in a library and an unbound `foo` in a program are names from two namespaces that have not been
+allocated yet. They would become `lib://...?foo` and a global of the program, and an equal
+spelling does not make them one identifier. The second case of 4.3.2 (the identifiers are the
+same and neither has a lexical binding) can be read to say that they match, and other
+implementations match them.
+
+The comparison of names alone was tried and rejected. With it, the meaning of a macro use
+depends on the definitions processed so far: for a library macro `kw` with the literal `foo`,
+`(kw foo)` matches the literal before the program defines `foo` and does not match it
+afterwards. With the registries compared, the answer is the same in both places. A library that
+wants its literal to be recognized elsewhere binds it and exports it.
+
+### [42] Datum labels are kept in a tree by their digits
+
+`read` kept the labels of a datum in an association list, searched with `assoc`.  Every `#n=`
+and `#n#` walked the list, so a datum with N labels took time in N squared: 8,000 labels took
+half a second interpreted, and 32,000 took nine seconds compiled.
+
+The first replacement was a vector of 1000 buckets.  It was measured only on data with many
+labels.  On a small datum with one label `read` took almost twice as long as with the list,
+since the vector is allocated for each datum that has a label.  A larger vector is worse:
+with 100,000 buckets the same datum took 225 microseconds instead of 4.  Labels are rare and
+a datum with thousands of them is rarer, so a fixed size charges the common case for the
+uncommon one.
+
+A label arrives as a list of digits, so the list is the key of a tree.  A node is
+`(ref . ((digit . node) ...))`, and `ref` is `#f` where no label ends.  Nothing is allocated
+before the first label.  A step looks at ten entries at most, so the time depends on the
+length of the label and not on the number of labels.  One label costs what it cost in the
+list, and 8,000 labels cost what they cost in the buckets.  The digits are taken last one
+first, because that is the order in which the reader has collected them.  Leading zeroes are
+dropped by the reader, so label 0 has no digits, and its `ref` is in the root.
+
+`label-node` makes the nodes it does not find.  A reference to an unknown label therefore adds
+nodes, but it is an error and ends the `read`.
+
+The compiled reader has the same procedure.  It imports its names one by one, and `=>` has to
+be among them: without it `cond` does not recognize the clause and answers the procedure.

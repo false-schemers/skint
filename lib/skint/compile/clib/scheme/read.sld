@@ -22,7 +22,7 @@
 ;;;     ports have no fold-case slot (Skint uses port slots).
 ;;;   * the \\x escape caps come from current s.scm: at most
 ;;;     max-char-hex-digits (6) digits, value <= max-char-code
-;;;     (#x10FFFF); the shared-alist lookup uses assoc.
+;;;     (#x10FFFF); labels are looked up by their digits.
 ;;;   * only #u8(...) constructs a vector (a bytevector); the
 ;;;     other numerical vector types and #e/#i exactness have no
 ;;;     compiled-runtime objects and raise a read error.
@@ -45,9 +45,9 @@
             (%read-ahead %builtin-read-ahead))
           (only (skint) fixnum? flonum? fx+ fx<=?)
           (only (scheme base)
-            let let* letrec begin cond case else when unless and or quote set!
+            let let* letrec begin cond => case else when unless and or quote set!
             define-record-type apply raise %%error-object
-            car cdr cons list pair? null? not eq? eqv? memv assoc
+            car cdr cons list pair? null? not eq? eqv? memv assv
             set-car! set-cdr! vector-length vector-ref vector-set!
             list->vector list->string string-length string-ref
             string-append string=? string? string->symbol symbol->string symbol?
@@ -94,8 +94,19 @@
 
     (define (%read p simple? ci?)
       (unless (input-port? p) (r-error #f "input port expected" p))
-      (let ([shared '()]
+      (let ([shared #f]
             [fold-case? (or ci? opt-fold-case)])
+
+        ;; labels are kept in a tree by their digits, made at the first label, as in s.scm;
+        ;; a node is (ref . ((digit . node) ...)), where ref is #f if there is no such label [cco]
+        (define (label-node l) ; l: the digits, last one first
+          (unless shared (set! shared (list #f)))
+          (let loop ([n shared] [l l])
+            (cond [(null? l) n]
+                  [(assv (car l) (cdr n)) => (lambda (p) (loop (cdr p) (cdr l)))]
+                  [else (let ([c (list #f)])
+                          (set-cdr! n (cons (cons (car l) c) (cdr n)))
+                          (loop c (cdr l)))])))
 
         (define (char-delimiter? c)
           (or (eof-object? c) (char-whitespace? c)
@@ -324,18 +335,16 @@
                     [(char-numeric? c)
                      (loop (if (and (null? l) (char=? c #\0)) l (cons c l)))]
                     [(char=? c #\=)
-                     (let ([s (if (null? l) "0" (list->string (%reverse! l)))])
-                       (when (assoc s shared) (r-error p "duplicate #n= tag:" s))
+                     (let* ([n (label-node l)] [s (if (null? l) "0" (list->string (%reverse! l)))])
+                       (when (car n) (r-error p "duplicate #n= tag:" s))
                        (let* ([loc (box #f)] [ref (make-shared-ref loc)])
-                         (set! shared (cons (cons s ref) shared))
+                         (set-car! n ref)
                          (let ([form (sub-read-carefully)])
                            (cond [(eq? form ref) (r-error p "#n= has itself as target" s)]
                                  [else (set-box! loc form) form]))))]
                     [(char=? c #\#)
-                     (let ([s (if (null? l) "0" (list->string (%reverse! l)))])
-                       (let ([entry (assoc s shared)])
-                         (if entry (cdr entry)
-                             (r-error p "undefined #n# tag:" s))))]
+                     (let* ([n (label-node l)] [s (if (null? l) "0" (list->string (%reverse! l)))])
+                       (or (car n) (r-error p "undefined #n# tag:" s)))]
                     [else (r-error p "invalid terminator for #N notation")]))))
 
         (define (sub-read-settings top)
@@ -419,7 +428,8 @@
 
         ;; resolve shared refs in place (structure may be cyclic)
         (define (nmr form)
-          (cond [(shared-ref? form) (unbox (shared-ref-loc form))]
+          (cond [(shared-ref? form) ; follow #1=#0# to the end [cco]
+                 (let loop ([f form]) (if (shared-ref? f) (loop (unbox (shared-ref-loc f))) f))]
                 [(pair? form)
                  (let loop ([f form])
                    (set-car! f (nmr (car f)))

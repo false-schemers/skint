@@ -145,10 +145,31 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
   *  `string-upcase`, `string-downcase` and `string-foldcase` apply the simple character mappings, so the
      result always has the length of the argument; R7RS specifies the full algorithms, under which it may not
      (`ß` uppercases to `SS`). `string-ci=?` and its relatives follow, being defined over `string-foldcase`
+  *  `char-ready?` and `u8-ready?` answer `#t` for every input port. R7RS 6.13.2 promises that the next
+     read does not wait after such an answer. The promise holds for strings, bytevectors and files. It
+     does not hold for a pipe or a terminal, where the read waits if no input has arrived. A text port
+     reads a line at a time, so the read also waits if only a part of a line has arrived
+  *  `(scheme base)` exports `library`, which is not in its list in R7RS (appendix A). `cond-expand`
+     recognizes `library`, like `and`, `or`, `not` and `else`, by its binding and not by its spelling,
+     so the name has to be bound where a `(library ...)` requirement is used. A program that is run with
+     `-p`, or a library, therefore cannot define `library` while it imports the name, and a requirement in
+     the scope of another binding of `library` is an error. A parameter or a local variable may have this
+     name. To define it, import `(except (scheme base) library)`. If the program also uses a
+     `(library ...)` requirement, import `(rename (scheme base) (library has-library))` and write
+     `(has-library (scheme write))` in the requirement. R7RS does not say how `cond-expand` recognizes
+     these names, and other implementations differ
+  *  a literal of a `syntax-rules` macro that has no binding matches only in the library or program that
+     contains the macro. The same name without a binding in another library or program is a different
+     identifier. R7RS 4.3.2 can be read to say that the two match, and other implementations match them.
+     A library that exports such a macro should bind the literal and export it, as `(scheme base)` does
+     with `else` and `=>`
 
 Where R7RS leaves the behaviour unspecified, SKINT answers as follows:
 
   *  the operands of a procedure call are evaluated right to left
+  *  `file-exists?` answers `#f` for a directory, and `#t` for any other name that exists, including a
+     device or a named pipe. R7RS 6.14 does not say what counts as a file. Many implementations answer
+     `#t` for a directory as well
   *  an escape from a `dynamic-wind` before thunk runs the after thunk. R7RS calls the effect of
      using a captured continuation to leave the extent of a before or after thunk unspecified
      (6.10), and SKINT treats the extent as entered once before is called
