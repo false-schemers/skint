@@ -1527,12 +1527,24 @@
     ;; the inner loop stops at a zero y and hands back x, which dropped an inexact
     ;; zero: (gcd 0.0 5) was 5 where the host gives 5.0.  modulo carries exactness
     ;; everywhere else, so the one place to take it is that stop.
+    ;; an argument that is no integer is refused: the remainder of an infinity
+    ;; is a NaN, and that never comes to zero.  the step is remainder and not
+    ;; modulo, which adds y back where the signs differ and may round. [cco]
+    (define (%gcd2 x y)
+      (if (zero? y) (if (exact? y) x (inexact x)) (%gcd2 y (remainder x y))))
     (define (gcd . args)
       (let loop ([a 0] [args args])
         (if (null? args) (abs a)
-            (loop (let loop2 ([x a] [y (car args)])
-                    (if (zero? y) (if (exact? y) x (inexact x)) (loop2 y (modulo x y))))
-                  (cdr args)))))
+            (let ([b (car args)])
+              (if (not (integer? b)) (error "gcd: not an integer" b))
+              (loop (cond-expand
+                      ;; a remainder of a bignum and a flonum is rounded, and a
+                      ;; rounded one has other divisors: such a pair goes exact
+                      [full-numeric-tower
+                       (if (eq? (exact? a) (exact? b)) (%gcd2 a b)
+                           (inexact (%gcd2 (exact a) (exact b))))]
+                      [else (%gcd2 a b)])
+                    (cdr args))))))
 
     (define (%string-cmp a b)
       ;; -1, 0 or 1 by lexicographic char order; a proper prefix

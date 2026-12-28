@@ -561,7 +561,10 @@ obj_t rem_slow(obj_t a, obj_t b)
     return mk_fixnum(fx % fy);
   }
   x = num_f64(a); y = num_f64(b);
-  return mk_flonum(x - trunc(x / y) * y);
+  /* fmod is exact, which x - trunc(x/y)*y is not once the quotient passes
+     2^53.  A zero answer stays positive, as Skint has it. [cco] */
+  x = fmod(x, y);
+  return mk_flonum(x == 0.0 ? 0.0 : x);
 }
 
 /* floored remainder (R7RS modulo, sign of the divisor) */
@@ -576,9 +579,9 @@ obj_t mod_slow(obj_t a, obj_t b)
     return mk_fixnum(fz);
   }
   x = num_f64(a); y = num_f64(b);
-  z = x - trunc(x / y) * y;
+  z = fmod(x, y);
   if (z != 0.0 && ((z < 0.0) != (y < 0.0))) z += y;
-  return mk_flonum(z);
+  return mk_flonum(z == 0.0 ? 0.0 : z);
 }
 
 /* floored quotient: the truncating quotient adjusted down when a

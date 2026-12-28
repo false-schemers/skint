@@ -1668,3 +1668,22 @@ nodes, but it is an error and ends the `read`.
 
 The compiled reader has the same procedure.  It imports its names one by one, and `=>` has to
 be among them: without it `cond` does not recognize the clause and answers the procedure.
+
+### [43] The top limb of a negated divisor
+
+`opt/n_tower.c`, `bnz_dmod`, and its copy in `srt/tower/utower.c`.
+
+The division shifts the divisor until its top bit is set, multiplies divisor and dividend by
+one factor so that the divisor comes close to a power of 2^32, and stores the divisor negated.
+The factor depends on the top limb.  If that limb is `ffffffff`, the factor is a plain power
+of 2^32, and the divisor only gets a zero limb below it before it is negated.
+
+Negation turns a top limb of `ffffffff` into 0 when some limb below it is not zero, and then
+the limb is dropped.  If all the limbs below are zero, it turns into 1 and has to be kept.  The
+branch dropped it in both cases, and the dividend was stored over it.  The estimate of the
+quotient was then far too small.  The loop that corrects the estimate by one at a time expects
+no more than three steps, so it stopped at its assertion, or without assertions ran for as long
+as the difference was large.
+
+The divisors concerned are the products of 2^32 - 1 and a power of two that take more than one
+limb, such as `#xFFFFFFFF00000000`.

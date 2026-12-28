@@ -413,8 +413,8 @@ static char *skip_uinteger(const char *s, int radix)
     char limit_lc = 'a' + radix - 10;
     char limit_uc = 'A' + radix - 10;
     while ((*s >= '0' && *s <= '9') ||
-           (*s >= 'a' && *s <= limit_lc) ||
-           (*s >= 'A' && *s <= limit_uc)) ++s;
+           (*s >= 'a' && *s < limit_lc) ||
+           (*s >= 'A' && *s < limit_uc)) ++s;
   } else {
     char limit = '0' + radix;
     while (*s >= '0' && *s < limit) ++s;
@@ -1411,7 +1411,10 @@ static bignum_t *bnz_dmod(bignum_t **rem, const bignum_t *num, const bignum_t *d
       ZERO_LIMBS(b_block + 0, 1);
       COPY_LIMBS(b_block + 1, a_block + sdstart, sdsize);
       sdstart = 0;
-      LIMBS_DEC(b_block, sdsize + 1);
+      /* the top limb may be nonzero, as below -- notes.md [43] */
+      sdsize += 1;
+      LIMBS_DEC(b_block, sdsize);
+      sdsize -= (b_block[sdsize -1]? 0: 1);
 
       ZERO_LIMBS(b_block + sdsize, 1);
       COPY_LIMBS(b_block + sdsize + 1, a_block + snstart, snsize);
@@ -6543,9 +6546,9 @@ void intsqrt(numt_t *pqt, nump_t *qp, numt_t *prt, nump_t *rp, numt_t xt, const 
   assert(NUMT_IS_INTNUM(xt) && "non-integer number");
   assert(intsign(xt, xp) >= 0 && "negative number");
   if (isfix(xt)) {
-    long x = getfix(xp), q;
+    int64_t x = getfix(xp), q; /* a long may be too short for q*q */
     for (q = 1; q*q > x || x > q*(q+2); q = (q + x/q)/2);
-    *pqt = setfix(qp, q), *prt = setfix(rp, x-q*q);
+    *pqt = setfix(qp, (long)q), *prt = setfix(rp, (long)(x-q*q));
   } else {
     bignum_t *bx = getbig(xp), *bq = NULL, *br = NULL;
     bnisqrt(bx, &bq, &br); assert(bq != NULL && br != NULL);
@@ -7231,9 +7234,11 @@ static numt_t ratround(nump_t *zp, numt_t xt, const nump_t *xp)
 static numt_t ratscale(nump_t *zp, numt_t xt, const nump_t *xp, long b, long e)
 {
   if (!xt) return setfail(EDOM);
-  assert(b > 0 && b <= FIXNUM_MAX && e < FIXNUM_MAX);
-  if (!e) {
+  assert(b > 0 && b <= FIXNUM_MAX);
+  if (!e || (isfix(xt) && getfix(xp) == 0)) {
     return numdup(zp, xt, xp);
+  } else if (labs(e) > BIGNUM_MAX_BITS / bnx_bitsl((limb_t)b)) {
+    return setfail(ERANGE); /* the power is too large to build, as in gnumexpt */
   } else {
     nump_t bp[1]; numt_t bt = setfix(bp, b);
     nump_t sp[1]; numt_t st = intexptu(sp, bt, bp, (uint64_t)labs(e));
@@ -7338,8 +7343,8 @@ static numt_t strtorat(nump_t *zp, const char *str, char **endp, int radix)
         numfini(nt, np);
       }
       nt = nummove(np, zt, zp);
-      if (str[0] == '-') intsub(zp, nt, np, ft, fp);
-      else intadd(zp, nt, np, ft, fp);
+      if (str[0] == '-') zt = intsub(zp, nt, np, ft, fp);
+      else zt = intadd(zp, nt, np, ft, fp);
       numfini(nt, np);
       numfini(ft, fp);
       if (tolower(*ep) == 'p') ebase = 2;
@@ -8514,6 +8519,8 @@ static numt_t gnumtoex(nump_t *zp, numt_t xt, const nump_t *xp)
     zt = dtorat(zp, getflo(xp));
   } else {
     numt_t rt = dtorat(zp, getflo(xp)), it = dtorat(zp+2, getflo(xp+2));
+    /* no type in the imaginary slot would mean a real number */
+    if (!rt || !it) { numfini(rt, zp); numfini(it, zp+2); return setfail(EDOM); }
     zt = (isfix(it) && getfix(zp+2) == 0) ? rt : NUMT_MKCOM(rt, it);
   }
   if (!NUMT_IS_RECTNUM(zt)) return setfail(EDOM);
@@ -8619,6 +8626,27 @@ static numt_t gnumdenom(nump_t *zp, numt_t xt, const nump_t *xp)
   }
 }
 
+/* an operation on a bignum and an integral flonum: done on exact integers, answered inexactly */
+static numt_t gnumintop(numt_t (*op)(nump_t *, numt_t, const nump_t *, numt_t, const nump_t *),
+  nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
+{
+  nump_t ep[2], rp[2]; numt_t et, rt; double d;
+  et = dtorat(ep, isflo(xt) ? getflo(xp) : getflo(yp));
+  rt = isflo(xt) ? op(rp, et, ep, yt, yp) : op(rp, xt, xp, et, ep);
+  numfini(et, ep);
+  if (!rt) return setfail(EDOM);
+  d = inttod(rt, rp); numfini(rt, rp);
+  return setflo(zp, d);
+}
+
+/* is this a pair for gnumintop? a zero flonum is left to the doubles */
+static int isintmix(numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
+{
+  if (isbig(xt) && isflo(yt)) return flisint(getflo(yp)) && getflo(yp) != 0.0;
+  if (isflo(xt) && isbig(yt)) return flisint(getflo(xp));
+  return 0;
+}
+
 /* z = gcd(x, y)  [integer numbers only; result is always non-negative] */
 /* NB: gnumgcd(0,0)=0; result is inexact if either arg is inexact */
 static numt_t gnumgcd(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t *yp)
@@ -8631,12 +8659,17 @@ static numt_t gnumgcd(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
     /* inexact: convert to exact, compute gcd, return as inexact */
     double xd = isflo(xt) ? getflo(xp) : rattod(xt, xp);
     double yd = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    /* use floating-point gcd via fmod (only valid for integral floats) */
+    /* a bignum may be past the range of a double, so that pair goes exact */
+    if (isbig(xt) ? flisint(getflo(yp)) : isbig(yt) && flisint(getflo(xp)))
+      return gnumintop(&intgcd, zp, xt, xp, yt, yp);
+    /* use floating-point gcd via fmod (only valid for integral floats, and finite) */
     xd = fabs(xd); yd = fabs(yd);
-    if (xd != floor(xd) || yd != floor(yd)) return setfail(EDOM);
+    if (!flisint(xd) || !flisint(yd)) return setfail(EDOM);
     if (xd == 0.0) return setflo(zp, yd);
     while (yd != 0.0) { double t = fmod(xd, yd); xd = yd; yd = t; }
     return setflo(zp, xd);
+  } else if (!isint(xt) || !isint(yt)) {
+    return setfail(EDOM);
   } else {
     /* both exact integers */
     nump_t axp[1]; numt_t axt = intabs(axp, xt, xp);
@@ -8654,11 +8687,15 @@ static numt_t gnumtquo(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
   assert(NUMT_IS_VALID(xt) && "unsupported number type");
   assert(NUMT_IS_VALID(yt) && "unsupported number type");
   if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isflo(xt) || isflo(yt)) {
+  if (isintmix(xt, xp, yt, yp)) {
+    return gnumintop(&intquo, zp, xt, xp, yt, yp);
+  } else if (isflo(xt) || isflo(yt)) {
     double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
     double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
     double i; modf(x/y, &i);
     return setflo(zp, i);
+  } else if (!isint(xt) || !isint(yt)) {
+    return setfail(EDOM);
   } else {
     return intquo(zp, xt, xp, yt, yp);
   }
@@ -8671,11 +8708,15 @@ static numt_t gnumtrem(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
   assert(NUMT_IS_VALID(xt) && "unsupported number type");
   assert(NUMT_IS_VALID(yt) && "unsupported number type");
   if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isflo(xt) || isflo(yt)) {
+  if (isintmix(xt, xp, yt, yp)) {
+    return gnumintop(&intrem, zp, xt, xp, yt, yp);
+  } else if (isflo(xt) || isflo(yt)) {
     double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
     double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    double qi; modf(x/y, &qi);
-    return setflo(zp, x - qi*y);
+    double r = fmod(x, y);
+    return setflo(zp, (r == 0.0) ? 0.0 : r);
+  } else if (!isint(xt) || !isint(yt)) {
+    return setfail(EDOM);
   } else {
     return intrem(zp, xt, xp, yt, yp);
   }
@@ -8688,10 +8729,14 @@ static numt_t gnumfquo(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
   assert(NUMT_IS_VALID(xt) && "unsupported number type");
   assert(NUMT_IS_VALID(yt) && "unsupported number type");
   if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isflo(xt) || isflo(yt)) {
+  if (isintmix(xt, xp, yt, yp)) {
+    return gnumintop(&intfquo, zp, xt, xp, yt, yp);
+  } else if (isflo(xt) || isflo(yt)) {
     double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
     double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
     return setflo(zp, floor(x/y));
+  } else if (!isint(xt) || !isint(yt)) {
+    return setfail(EDOM);
   } else {
     return intfquo(zp, xt, xp, yt, yp);
   }
@@ -8704,10 +8749,14 @@ static numt_t gnumfrem(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
   assert(NUMT_IS_VALID(xt) && "unsupported number type");
   assert(NUMT_IS_VALID(yt) && "unsupported number type");
   if (!isreal(xt) || !isreal(yt)) return setfail(EDOM);
-  if (isflo(xt) || isflo(yt)) {
+  if (isintmix(xt, xp, yt, yp)) {
+    return gnumintop(&intfrem, zp, xt, xp, yt, yp);
+  } else if (isflo(xt) || isflo(yt)) {
     double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
     double y = isflo(yt) ? getflo(yp) : rattod(yt, yp);
-    return setflo(zp, x - floor(x/y)*y);
+    return setflo(zp, flmlo(x, y));
+  } else if (!isint(xt) || !isint(yt)) {
+    return setfail(EDOM);
   } else {
     return intfrem(zp, xt, xp, yt, yp);
   }
@@ -8719,8 +8768,8 @@ static void gnumisqrt(numt_t *pqt, nump_t *qp, numt_t *prt, nump_t *rp, numt_t x
   if (!xt) { errno = EDOM; *prt = *pqt = NUMT_NONE; return; }
   assert(NUMT_IS_VALID(xt) && "unsupported number type");
   if (!isreal(xt) || !realcmp0(xt, xp, NCMP_GE)) {
-    *pqt = *prt = NUMT_NONE;
-  } if (isflo(xt)) {
+    errno = EDOM; *pqt = *prt = NUMT_NONE;
+  } else if (isflo(xt)) {
     double x = getflo(xp), q = floor(sqrt(x));
     /* adjust for floating-point rounding near perfect squares */
     while ((q+1)*(q+1) <= x) q += 1.0;
@@ -8741,11 +8790,11 @@ numt_t gnumsqrt(nump_t *zp, numt_t xt, const nump_t *xp)
     /* exact: try integer sqrt first, then fall back to inexact */
     if (isint(xt)) {
       if (isfix(xt)) {
-        long x = getfix(xp), ax = labs(x), q;
+        long x = getfix(xp); int64_t ax = labs(x), q; /* a long may be too short for q*q */
         for (q = 1; q*q > ax || ax > q*(q+2); q = (q + ax/q)/2);
         if (q*q == ax) {
-          if (x >= 0) return setfix(zp, q);
-          else return NUMT_MKCOM(setfix(zp, 0), setfix(zp+2, q));
+          if (x >= 0) return setfix(zp, (long)q);
+          else return NUMT_MKCOM(setfix(zp, 0), setfix(zp+2, (long)q));
         } else {
           if (x >= 0) return setflo(zp, sqrt(x));
           else return NUMT_MKCOM(setflo(zp, 0.0), setflo(zp+2, sqrt(-x)));
@@ -8892,7 +8941,7 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
       if (x == 0.0 && intsign(yt, yp) > 0) 
         return intodd(yt, yp) ? setflo(zp, x) : setflo(zp, 0.0);
       /* 0.0^y or -0.0^y where y < 0 */
-      if (x == 0.0 && intsign(yt, yp) > 0) 
+      if (x == 0.0 && intsign(yt, yp) < 0) 
         return intodd(yt, yp) ? setflo(zp, 1.0/x) : setflo(zp, HUGE_VAL);
       /* 1.0^y or -1.0^y */
       if (x == 1.0 || x == -1.0)
@@ -9108,7 +9157,8 @@ static numt_t gnumexpt(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
     if (isrect(xt)) recttodd(xt, xp, &rx, &ix); else comptodd(xt, xp, &rx, &ix);
     if (isrect(yt)) recttodd(yt, yp, &ry, &iy); else comptodd(yt, yp, &ry, &iy);
     cmath_pow(rx, ix, ry, iy, &rz, &iz);
-    /* if inputs were purely real, and xt is positive, result is real */
+    /* if inputs were purely real, and xt is not negative, result is real */
+    if (isreal(xt) && isreal(yt) && rx == 0.0) return setflo(zp, pow(fabs(rx), ry));
     if (isreal(xt) && isreal(yt) && rx > 0.0 && iz == 0.0) return setflo(zp, rz); 
     return NUMT_MKCOM(setflo(zp, rz), setflo(zp+2, iz));
   }
@@ -9610,7 +9660,7 @@ static int gnumodd(numt_t xt, const nump_t *xp)
   if (!isreal(xt)) return -1;
   if (isflo(xt)) {
     double d = getflo(xp);
-    return flisint(d) ? flisint((d + 1.0) / 2.0) : -1;
+    return flisint(d) ? fmod(d, 2.0) != 0.0 : -1;
   } else if isint(xt) {
     return intodd(xt, xp);
   }

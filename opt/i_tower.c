@@ -143,7 +143,7 @@ define_instruction(oddp) {
     ac = bool_obj((get_fixnum(ac) & 1) != 0);
   } else if (likely(is_flonum(ac))) {
     double f = get_flonum(ac);
-    ac = bool_obj(flisint((f + 1.0) / 2.0));
+    ac = bool_obj(flisint(f) && fmod(f, 2.0) != 0.0);
   } else if (likely(is_bignum(ac))) {
     ac = bool_obj(bnodd(get_bignum(ac)));
   } else if (likely(is_fatnum(ac)) && fnisint(get_fatnum(ac))) {

@@ -244,8 +244,10 @@ double flmqu(double x, double y) {
 }
 
 double flmlo(double x, double y) {
-  ASSERT(y != 0.0 && flisint(x) && flisint(y));
-  return x - y * floor(x / y);
+  double z; ASSERT(y != 0.0 && flisint(x) && flisint(y));
+  z = fmod(x, y); /* exact, unlike x - y * floor(x / y) */
+  if (z != 0.0 && (z < 0.0) != (y < 0.0)) z += y;
+  return (z == 0.0) ? 0.0 : z;
 }
 
 double flgcd(double x, double y) {
