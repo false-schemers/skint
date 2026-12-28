@@ -4726,10 +4726,9 @@ define_instruction(scall44) {
 }
 
 define_instruction(fexis) {
-  /* [cco] a regular file that is there, which is not the same as one that opens for
-   * reading -- s.h supplies stat_t and S_ISREG on every target */
+  /* [cco] anything that is there and is not a directory; see notes.md [33] */
   stat_t st; cks(ac);
-  ac = bool_obj(ustat(string_chars(ac), &st) == 0 && S_ISREG(st.st_mode));
+  ac = bool_obj(ustat(string_chars(ac), &st) == 0 && !S_ISDIR(st.st_mode));
   gonexti(); 
 }
 

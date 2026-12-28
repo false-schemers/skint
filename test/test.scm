@@ -2378,6 +2378,20 @@
 (test '(1 2 3 4 5) (read (open-input-string "(1 . (2 3 4 . (5)))")))
 (test '1 (cadr (read (open-input-string "#0=(1 . #0#)"))))
 (test '(1 2 3) (cadr (read (open-input-string "(#0=(1 2 3) #0#)"))))
+; a label whose datum is another label's reference
+(test '((1) (1) (1)) (read (open-input-string "(#0=(1) #1=#0# #1#)")))
+(test #t (let ([x (read (open-input-string "(#0=(1) #1=#0# #2=#1# #2#)"))])
+  (and (eq? (car x) (cadr x)) (eq? (car x) (caddr x)) (eq? (car x) (cadddr x)))))
+; labels with a common ending or a common beginning, a zero label, and leading zeros
+(test '(a b c b a c) (read (open-input-string "(#1000=a #2000=b #0=c #2000# #01000# #00#)")))
+(test '(a b c c b a) (read (open-input-string "(#1=a #12=b #123=c #123# #12# #1#)")))
+(test 1500 (let ([o (open-output-string)])
+  (write-char #\( o)
+  (do ([i 0 (+ i 1)]) [(= i 1500)] (write-string (format "#~a=(~a) " i i) o))
+  (do ([i 0 (+ i 1)]) [(= i 1500)] (write-string (format "#~a# " i) o))
+  (write-char #\) o)
+  (let loop ([a (read (open-input-string (get-output-string o)))] [n 0])
+    (cond [(= n 1500) n] [(eq? (car a) (list-ref a 1500)) (loop (cdr a) (+ n 1))] [else (list 'bad n)]))))
 
 (test '(quote (1 2)) (read (open-input-string "'(1 2)")))
 (test '(quote (1 (unquote 2))) (read (open-input-string "'(1 ,2)")))
@@ -2423,6 +2437,17 @@
 (test-read-error "(#; #;x . z)")
 (test-read-error "(#0#)")
 (test-read-error "(#0=#0#)")
+(test-read-error "(#1000=a #2000#)")
+(test-read-error "(#123=a #12#)")
+(test-read-error "(#12=a #123#)")
+(test-read-error "(#7=a #007=b)")
+
+; a directory is not a file, a device is; the tests run from the root of the repository
+(test #t (file-exists? "test/test.scm"))
+(test #f (file-exists? "test"))
+(test #f (file-exists? "."))
+(test #f (file-exists? "test/no-such-file"))
+(test #t (or (file-exists? "/dev/null") (file-exists? "NUL")))
 
 (test #\a (read (open-input-string "#\\a")))
 (test #\space (read (open-input-string "#\\space")))

@@ -290,6 +290,54 @@ whole-program compiler is for, and the check has no run-time cost, so the trade 
 deliberate; a program that wants the call to exist unreached can put it behind a
 procedure the compiler cannot see through, such as one reached through `apply`.
 
+#### Ports and files
+
+`char-ready?` and `u8-ready?` answer `#t` for every input port, as in Skint. R7RS
+6.13.2 promises that the next read does not wait after such an answer. The promise
+holds for strings, bytevectors and files. It does not hold for a pipe or a
+terminal, where the read waits if no input has arrived.
+
+`file-exists?` answers `#f` for a directory, and `#t` for any other name that exists,
+including a device or a named pipe, as in Skint.
+
+#### The name `library`
+
+`(scheme base)` exports `library`, which is not in its list in R7RS (appendix
+A). `cond-expand` recognizes the names in a requirement by their bindings, as
+Skint does, so `(library ...)` works only where `library` has the binding that
+`(scheme base)` provides. A program or a library that imports the name cannot
+define it: `(define library 1)` is refused when the module is built. A parameter
+or a local variable may have this name.
+
+A program that defines `library` can leave the import out:
+
+```scheme
+(import (except (scheme base) library))
+```
+
+If it also uses a `(library ...)` requirement, it can rename the import and use
+the new name in the requirement:
+
+```scheme
+(import (rename (scheme base) (library has-library)) (scheme write))
+(define library 1)
+(cond-expand
+  ((has-library (scheme write)) (write library))
+  (else #f))
+```
+
+Both forms of import depend on the export, so they are not portable. R7RS does
+not say how `cond-expand` recognizes these names, and other implementations
+differ.
+
+#### Literals of macros
+
+A literal of a `syntax-rules` macro that has no binding matches only in the
+library or program that contains the macro, as in Skint. The same name without a
+binding in another library or program is a different identifier. R7RS 4.3.2 can
+be read to say that the two match, and other implementations match them. A
+library that exports such a macro should bind the literal and export it.
+
 #### Errors
 
 A compiled program reports a non-recoverable error and exits with a non-zero
