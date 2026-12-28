@@ -448,9 +448,10 @@ size_t dnfmtsize(int radix)
    precision.  An infinity or a NaN answers its name whatever the radix,
    before the radix is looked at, exactly as n.c does it -- which is why
    (number->string +inf.0 3) is a name and not an error in a build whose
-   caller does not check the radix first.  Radix ten asks %g for
-   DN_DECIMAL_DIG-1 digits, keeps them when they read back as the same
-   double and asks for one more when they do not, then strips the + and the
+   caller does not check the radix first.  Radix ten asks %g for DBL_DIG
+   digits (a subnormal may need fewer, so for one), keeps them when they
+   read back as the same double and asks for one more when they do not
+   (notes.md [45]), then strips the + and the
    leading zeros out of the exponent and appends .0 when there is neither a
    point nor an exponent.  Returns buf, or NULL for a radix in which an
    inexact number has no text. */
@@ -458,7 +459,7 @@ char *dntostr(char *buf, size_t len, double x, int radix)
 {
   char *res = buf;
   char *s;
-  int bbits;
+  int bbits, prc;
   if (x != x) return strcpy(buf, "+nan.0");
   if (x > DBL_MAX) return strcpy(buf, "+inf.0");
   if (x < -DBL_MAX) return strcpy(buf, "-inf.0");
@@ -467,8 +468,8 @@ char *dntostr(char *buf, size_t len, double x, int radix)
     return po2b_dtoa(x, buf, len, bbits, (radix == 16) ? 'p' : 'e', 'g', -1);
   }
   if (radix != 10) return NULL;
-  sprintf(buf, "%.*g", DN_DECIMAL_DIG-1, x);
-  if (strtod(buf, NULL) != x) sprintf(buf, "%.*g", DN_DECIMAL_DIG, x);
+  prc = (x < DBL_MIN && x > -DBL_MIN) ? 1 : DBL_DIG;
+  do sprintf(buf, "%.*g", prc, x); while (prc++ < DN_DECIMAL_DIG && strtod(buf, NULL) != x);
   for (s = buf; *s != 0; ++s) { if (*s == '.' || *s == 'e') break; }
   if (*s == '.' || *s == 'e') {
     if (*s == '.') s = strchr(s+1, 'e');

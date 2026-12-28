@@ -162,7 +162,7 @@
 #define log10_slow             srtm_log10_slow
 #define n2s_slow_hreserved     srtm_n2s_slow_hreserved
 /* $scmrt payload services */
-#define str_obj_bytes      scmrt_str_obj_bytes
+#define str_num_bytes      scmrt_str_num_bytes
 #define strpay_from_ascii  scmrt_strpay_from_ascii
 #define arg_error          scmrt_arg_error
 #define string_type        scmrt_string_type
@@ -258,7 +258,7 @@ typedef struct cxtype_s {
 } cxtype_t;
 
 /* $scmrt services (renamed by the block above) */
-char *str_obj_bytes(obj_t o);
+char *str_num_bytes(obj_t o);
 void *strpay_from_ascii(const char *s, size_t n);
 void *arg_error(obj_t bad, const char *what);
 /* $dn services (renamed by the block above) */
@@ -437,7 +437,7 @@ obj_t string_to_number(obj_t o, obj_t ro)
      block of its own: WCPL wants the last statement of a non-void
      function to be an explicit return, and a block ending in one does
      not count. [cco] */
-  res = cstring_to_number(str_obj_bytes(o), radix, NULL);
+  res = cstring_to_number(str_num_bytes(o), radix, NULL);
   if (res == RA_PENDING) { ra_stash_drop(); res = (obj_t)0; }   /* #f */
   return res;
 }
@@ -1948,20 +1948,6 @@ void *cknum_slow(obj_t x)
    check that silently accepted a prefix -- "12abc" parsed as 12 and
    "0x10" as 0, where Scheme answers #f for both.  So the end pointer
    is asked for and the parse rejected unless it reached the NUL. */
-/* A ZERO DENOMINATOR IS NO NUMBER: (string->number "1/0") is #f, and
-   so are "10/0" and "1e400/3", while a decimal that overflows IS a
-   number -- "1e400" is +inf.0.  The parser does not distinguish them:
-   it answers an infinity for both and sets ERANGE, which strtonum4
-   clears on purpose for the polar conversions.  So the token's own
-   text decides here: an overflow in a ratio is the case Scheme
-   refuses. [cco] */
-static int ra_has_slash(const char *text)
-{
-  const char *q = text;
-  for (; *q != '\0'; q++) if (*q == '/') return 1;
-  return 0;
-}
-
 static numt_t parse_text(fatnum4_t *f4, const char *text, int32_t radix)
 {
   char *ep = NULL;
@@ -1970,9 +1956,7 @@ static numt_t parse_text(fatnum4_t *f4, const char *text, int32_t radix)
   errno = 0;
   t = strtognum(&f4->p[0], text, &ep, (int)radix);
   f4->t = t;
-  if (t != NUMT_NONE
-      && ((ep != NULL && *ep != '\0')
-          || (errno == ERANGE && ra_has_slash(text)))) {
+  if (t != NUMT_NONE && ep != NULL && *ep != '\0') {
     numfini(t, &f4->p[0]);
     f4->t = NUMT_NONE;
     t = NUMT_NONE;
@@ -2107,7 +2091,7 @@ void *s2n_hreserved(void *r, void *hp, obj_t str, obj_t ro)
   int radix = radix_arg(ro);
   char *bytes;
   numt_t t;
-  bytes = str_obj_bytes(str);
+  bytes = str_num_bytes(str);
   t = parse_text(&f4, bytes, (int32_t)radix);
   free(bytes);
   if (t == NUMT_NONE) {

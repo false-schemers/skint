@@ -61,6 +61,7 @@ extern int32_t rt_is_objptr(uint64_t o);
 extern void pay_charge(size_t n);
 extern void pay_discharge(size_t n);
 extern char *str_obj_bytes(uint64_t o);
+extern char *str_num_bytes(uint64_t o);
 extern void *strpay_from_ascii(const char *s, size_t n);
 extern void *open_input_file(uint64_t o);
 extern void *open_output_file(uint64_t o);

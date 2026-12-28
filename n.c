@@ -2245,8 +2245,9 @@ char *dntostr(char *buf, size_t len, double x, int radix, int mode, int prc)
       else if (mode == 'e' || mode == 'a') sprintf(buf, "%.*e", prc, x);
       else if (gotprc) sprintf(buf, "%.*g", prc, x);
       else { /* compatibility with sloppy old skint that used %.16g */
-        sprintf(buf, "%.*g", DBL_DECIMAL_DIG-1, x); /* fine as it was? */
-        if (strtod(buf, NULL) != x) sprintf(buf, "%.*g", DBL_DECIMAL_DIG, x); 
+        /* [cco] 15 digits, or as many more as it takes to read back as x -- notes.md [45] */
+        prc = (ax < DBL_MIN) ? 1 : DBL_DIG;
+        do sprintf(buf, "%.*g", prc, x); while (prc++ < DBL_DECIMAL_DIG && strtod(buf, NULL) != x);
       }
       for (s = buf; *s != 0; ++s) { if (*s == '.' || *s == 'e') break; }
       if (*s == '.' || *s == 'e') {

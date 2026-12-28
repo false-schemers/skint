@@ -13469,4 +13469,59 @@
 (test "ff/10" (number->string 255/16 16))
 (test 255/16 (string->number (number->string 255/16 16) 16))
 
+; an exact power with a rational exponent is the power of the principal root
+(test -117+44i (expt -7+24i 3/2))
+(test -38+41i (expt 3+4i 5/2))
+(test -11/125+2/125i (expt -3+4i -3/2))
+(test -38+41i (expt (expt 2+i 3) 5/3))
+(test -2+2i (expt -4 3/4))
+(test #t (= (expt 2 1000001) (expt 8 1000001/3)))
+(test #t (inexact? (expt (expt 1+2i 1009) 1/1009)))
+
+; integer square roots: large ones, and flonums
+(define (isqrt-ok? n)
+  (let-values ([(s r) (exact-integer-sqrt n)])
+    (and (= n (+ (* s s) r)) (<= 0 r (* 2 s)))))
+(test #t
+  (let loop ([i 1])
+    (or (= i 600)
+        (let ([n (expt 7 i)])
+          (and (isqrt-ok? n) (isqrt-ok? (* n n)) (isqrt-ok? (- (* n n) 1)) (isqrt-ok? (+ (* n n) n n))
+               (loop (+ i 1)))))))
+(test #t ; the box of the remainder moves when an allocation collects
+  (let loop ([i 0])
+    (or (= i 30000) (and (isqrt-ok? (+ (expt 10 40) i)) (loop (+ i 1))))))
+(test '(1e20 1.860284270036646e20) (call-with-values (lambda () (exact-integer-sqrt 1e40)) list))
+(test 'error (guard (e [#t 'error]) (exact-integer-sqrt +inf.0)))
+
+; reading: many digits, zero denominators, an exponent of zero
+(test #t
+  (let loop ([r 2])
+    (or (= r 19)
+        (and (let try ([i 0])
+               (or (= i 60)
+                   (let ([n (- (expt 7 (* i 3)) (expt r i))])
+                     (and (eqv? n (string->number (number->string n r) r))
+                          (eqv? (- n) (string->number (number->string (- n) r) r))
+                          (try (+ i 1))))))
+             (loop (+ r 1))))))
+(test '(#f #f #f #f #f #f #f)
+      (map string->number '("1/0+i" "1+1/0i" "1.5+1/0i" "1/0+1.5i" "1/0@1" "1@1/0" "-1/00")))
+(test '(+inf.0 1/10 1) (map string->number '("#i1/0" "1/10" "1/01")))
+(test '(0 0 0) (map string->number '("#e0e99999999999" "#e0.0e-99999999999" "#e-0e99999999999")))
+
+; inexact complex functions: large imaginary and real parts, division by zero
+(define (near? x y) (<= (abs (- x y)) (* 1e-14 (abs y))))
+(define (cnear? z x y) (and (near? (real-part z) x) (near? (imag-part z) y)))
+(test #t (cnear? (tan 1.0+25.0i) 3.507614547488031e-22 1.0))
+(test #t (near? (real-part (exp 710.0+1.0i)) 1.2070325234545281e308))
+(test #t (cnear? (sin 1.0+710.5i) 1.5496675607696623e308 9.95030097923166e307))
+(test #t (cnear? (cos 1.0-710.5i) 9.95030097923166e307 1.5496675607696623e308))
+(test +inf.0+inf.0i (/ 1.0+2.0i 0.0))
+
+; a decimal logarithm of an exact ratio near 1
+(test #t (near? (log 1000000000001/1000000000000 10) 4.3429448190303463e-13))
+(test #t (near? (log (/ (+ (expt 10 30) 1) (expt 10 30)) 10) 4.342944819032518e-31))
+
+
 (test-end)

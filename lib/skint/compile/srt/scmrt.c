@@ -136,6 +136,7 @@
 #define pay_charge         scmrt_pay_charge
 #define pay_discharge      scmrt_pay_discharge
 #define str_obj_bytes      scmrt_str_obj_bytes
+#define str_num_bytes      scmrt_str_num_bytes
 #define strpay_from_ascii  scmrt_strpay_from_ascii
 /* $srtm, the swappable math module: the compiler picks which
  * implementation is linked, so these four names are declared, never
@@ -3082,6 +3083,18 @@ char *str_obj_bytes(obj_t o)
     }
   }
   buf[n] = '\0';
+  return buf;
+}
+
+/* the same for string->number: no number has a null character in it, so a
+   string that has one answers "", which is not a number either; the bytes
+   alone would end at the null */
+char *str_num_bytes(obj_t o)
+{
+  strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  char *buf = str_obj_bytes(o);
+  int32_t i;
+  for (i = 0; i < p->len; i++) if (p->chars[i] == 0) buf[0] = '\0';
   return buf;
 }
 

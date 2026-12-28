@@ -16,7 +16,6 @@
  * bnbitnot) with &x.bn, so the storage is only ever accessed as bignum_t */
 
 /* complex number arithmetic */
-#define CMATH_LOG_DBL_MAX 709.782712893384
 #define C90_BIG 1.0e154
 
 /* x*y, handles inf/NaN properly */
@@ -128,8 +127,9 @@ static void c90_sinhcosh(double x, double *sh, double *ch)
     return;
   }
   /* e^-ax < e^-44 < eps/2: sinh == cosh == e^ax/2 to full precision.
-     Compute as exp(ax - ln2) so we only overflow when the result really does. */
-  { double t = exp(ax - M_LN2);
+     Compute as (e^(ax/2)/2)*e^(ax/2) so we only overflow when the result really does;
+     ax/2 is exact, while ax - ln2 would lose bits that exp turns into an error */
+  { double e = exp(0.5 * ax), t = (0.5 * e) * e;
     *ch = t;
     *sh = (x < 0.0) ? -t : t; }
 }
@@ -152,18 +152,17 @@ double c90_cbrt(double x)
 }
 
 /* cmath_exp: exp(rx + i*ix), with overflow scaling for small |ix| */
+static double bnx_scale_expmul(double x, double v);
+
 void cmath_exp(double rx, double ix, double *prz, double *piz) 
 {
   double er;
-  int ix_neg = (ix < 0.0) || (ix == 0.0 && zero_is_neg(ix));
   if (ix == 0.0) { *prz = exp(rx); *piz = ix; return; }
   if (rx != rx) { *prz = rx; *piz = ix; return; }
   er = exp(rx);
-  if (er == HUGE_VAL && fabs(ix) < 1.0) {
-    double log_ix = log(fabs(ix)), scaled = rx + log_ix;
-    *prz = HUGE_VAL;
-    if (scaled < CMATH_LOG_DBL_MAX) *piz = (ix_neg ? -1.0 : 1.0) * exp(scaled);
-    else *piz = ix_neg ? -HUGE_VAL : HUGE_VAL;
+  if (er == HUGE_VAL && rx < HUGE_VAL) { /* a product may still fit */
+    *prz = bnx_scale_expmul(rx, cos(ix));
+    *piz = bnx_scale_expmul(rx, sin(ix));
     return;
   }
   *prz = er * cos(ix);
@@ -212,6 +211,11 @@ void cmath_sqrt(double rx, double ix, double *prz, double *piz)
 void cmath_sin(double rx, double ix, double *prz, double *piz) 
 {
   double sh, ch, srx = sin(rx), crx = cos(rx);
+  if (fabs(ix) > 710.0 && fabs(ix) < HUGE_VAL && srx != 0.0) { /* a product may fit where cosh does not */
+    *prz = bnx_scale_expmul(fabs(ix), 0.5 * srx);
+    *piz = bnx_scale_expmul(fabs(ix), 0.5 * copysign(crx, crx * ix));
+    return;
+  }
   c90_sinhcosh(ix, &sh, &ch);
   *prz = (srx == 0.0) ? srx : (srx * ch);
   *piz = (crx == 0.0) ? crx * copysign(1.0, sh) : (crx * sh);
@@ -221,6 +225,11 @@ void cmath_sin(double rx, double ix, double *prz, double *piz)
 void cmath_cos(double rx, double ix, double *prz, double *piz) 
 {
   double sh, ch, srx = sin(rx), crx = cos(rx);
+  if (fabs(ix) > 710.0 && fabs(ix) < HUGE_VAL && srx != 0.0) { /* see cmath_sin */
+    *prz = bnx_scale_expmul(fabs(ix), 0.5 * crx);
+    *piz = bnx_scale_expmul(fabs(ix), 0.5 * copysign(srx, -srx * ix));
+    return;
+  }
   c90_sinhcosh(ix, &sh, &ch);
   *prz = (crx == 0.0) ? crx : (crx * ch);
   *piz = (srx == 0.0) ? (-srx) * copysign(1.0, sh) : -(srx * sh);
@@ -233,7 +242,10 @@ void cmath_tan(double rx, double ix, double *prz, double *piz)
   if (ix == HUGE_VAL || ix == -HUGE_VAL) {
     *prz = 0.0; *piz = (ix > 0.0) ? 1.0 : -1.0; return;
   }
-  if (fabs(ix) > 20.0) { *prz = 0.0; *piz = (ix > 0.0) ? 1.0 : -1.0; return; }
+  if (fabs(ix) > 20.0) { /* as in bnctantodd */
+    *prz = 4.0 * sin(rx) * cos(rx) * exp(-2.0 * fabs(ix));
+    *piz = (ix > 0.0) ? 1.0 : -1.0; return;
+  }
   { double cos_rx = cos(rx), sinh_ix, cosh_ix, d;
     c90_sinhcosh(ix, &sinh_ix, &cosh_ix);
     d = cos_rx*cos_rx + sinh_ix*sinh_ix;
@@ -414,6 +426,7 @@ void cmath_cbrt(double rx, double ix, double *prz, double *piz)
 #define CNF_INFNAN 4  /* infinity or nan */
 #define CNF_POLAR  8  /* polar notation  */
 #define CNF_NONR7  16 /* extended syntax */
+#define CNF_DIV0   32 /* zero denominator */
 
 /* expects radix to be 2, 8, 10, or 16 */
 static char *skip_uinteger(const char *s, int radix)
@@ -497,7 +510,11 @@ static char *skip_ureal(const char *s, int radix, int *pflags)
   }
   if (*t == '/') {
     const char *u = skip_uinteger(t + 1, radix);
-    if (u > t + 1) return (char *)u;
+    if (u > t + 1) {
+      while (*++t == '0') ;
+      if (t == u) *pflags |= CNF_DIV0;
+      return (char *)u;
+    }
   }
   return (char *)t;
 }
@@ -2800,6 +2817,7 @@ bignum_t *strtobn(const char *str, char **endp, int radix)
   /* IMPROV */
   int isneg; int has_bn, ndigs;
   bignum_t *v = NULL;
+  limb_t m, d; /* digits collected so far, and their weight */
 
   assert(str != NULL);
   assert(radix >= 2); /* U4: not checked in release builds */
@@ -2815,19 +2833,25 @@ bignum_t *strtobn(const char *str, char **endp, int radix)
   default: isneg = 0; break;
   }
 
-  for (v = bn0, has_bn = ndigs = 0;; str++) {
+  for (v = bn0, has_bn = ndigs = 0, m = 1, d = 0;; str++) {
     char ch = *str;
     int git = (((ch >= '0') && (ch <= '9'))? ch - '0':
       ((ch >= 'a') && (ch <= 'z')) ? ch - 'a' + 10:
       ((ch >= 'A') && (ch <= 'Z')) ? ch - 'A' + 10 : 36);
     bignum_t *r;
+    if (git < radix) {
+      if (git > 0) has_bn = 1;
+      ++ndigs;
+      d = d * radix + git; m *= radix;
+      if (m <= LIMB_MAX / radix) continue;
+    }
+    if (m > 1) {
+      r = bny_maddl(v, m, d);
+      bnfree(v);
+      v = r; m = 1; d = 0;
+    }
     if (git >= radix)
       break;
-    if (git > 0) has_bn = 1;
-    ++ndigs;
-    r = bny_maddl(v, radix, git);
-    bnfree(v);
-    v = r;
   }
   if (endp)
     *endp = (char *)str;
@@ -3101,6 +3125,8 @@ double bntod_approx(const bignum_t *n)
   return n->isneg ? -d : d;
 }
 
+int bnisqrt(const bignum_t *n, bignum_t **out_root, bignum_t **out_rem);
+
 /* bnisqrt_initial_seed: hardware-accelerated overestimate for Newton-Raphson */
 static bignum_t *bnisqrt_initial_seed(const bignum_t *n_abs)
 {
@@ -3108,7 +3134,15 @@ static bignum_t *bnisqrt_initial_seed(const bignum_t *n_abs)
   bignum_t *x = NULL;
   const size_t MAX_EXACT_BITS = (size_t)(DBL_MANT_DIG - 1);
 
-  if (w <= MAX_EXACT_BITS) {
+  if (w > 4 * MAX_EXACT_BITS) {
+    /* the root of the top half, one too large, is right in half the bits */
+    long long k = (long long)(w / 4);
+    bignum_t *n_top = bnashll(n_abs, -2 * k), *r_top = NULL, *r_inc;
+    bnisqrt(n_top, &r_top, NULL);
+    r_inc = bnaddll(r_top, 1);
+    x = bnashll(r_inc, k);
+    bnfree(n_top); bnfree(r_top); bnfree(r_inc);
+  } else if (w <= MAX_EXACT_BITS) {
     double d = fabs(bntod_approx(n_abs));
     double s = sqrt(d);
     x = dtobn(s + 1.0);
@@ -4208,7 +4242,7 @@ static int bnctryoddroot(const bignum_t *nrx, const bignum_t *drx, const bignum_
   cur_in = bndup(nix); cur_id = bndup(dix);
 
   /* reverse-iterate through supported primes from the unified table */
-  for (i = NUM_SUPPORTED_PRIMES-1; i >= 0; --i) {
+  for (i = NUM_SUPPORTED_PRIMES; i-- > 0; ) {
     unsigned long long pr = (unsigned long long)prime_bound_table[2 * i];
     int ok;
     if (pr > temp_m) continue;
@@ -4311,278 +4345,40 @@ static int bnx_maybe_nth_power(const bignum_t *x, size_t n)
   return 1;
 }
 
-/* try to calculate the exact principal power of a real rational;
- * for positive base: returns the positive real root if it exists;
- * for negative base: returns the principal Gaussian rational root
- * if one exists, 0 otherwise. Preconditions:
- *   - nx/dx in lowest terms, dx > 0
- *   - nn/dn in lowest terms, dn > 0
- *   - nn and dn each fit in a single limb
+/* try to calculate the exact power of a positive rational: returns 1 and
+ * the positive rational result if there is one, 0 otherwise. Preconditions:
+ *   - nx/dx in lowest terms, nx > 0, dx > 0
+ *   - nn/dn in lowest terms, nn > 0, dn > 0
  * Postconditions:
  *  on success, all output fractions are in lowest terms with
  *  positive denominators. */
 int bnrtrypow(const bignum_t *nx, const bignum_t *dx, const bignum_t *nn, const bignum_t *dn,
-  bignum_t **pnrr, bignum_t **pdrr, bignum_t **pnir, bignum_t **pdir)
+  bignum_t **pnr, bignum_t **pdr)
 {
-  unsigned long long a, b; int x_neg;
-  bignum_t *abs_nx, *pb, *qb, *root_p, *root_q;
+  unsigned long long a, b;
+  bignum_t *rp, *rq, *t;
 
-  assert(pnrr != NULL && pdrr != NULL && pnir != NULL && pdir != NULL);
+  assert(pnr != NULL && pdr != NULL);
+  assert(!BNZERO(nx) && !nx->isneg);
   assert(!BNZERO(dx) && !dx->isneg);
   assert(!BNZERO(nn) && !nn->isneg);
   assert(!BNZERO(dn) && !dn->isneg);
 
   if (nn->size != 1 || dn->size != 1) return 0;
-
   a = (unsigned long long)nn->limb[0];
   b = (unsigned long long)dn->limb[0];
 
-  x_neg = nx->isneg;
-
-  if (BNZERO(nx)) {
-    *pnrr = bn0;  *pdrr = bn1;
-    *pnir = bn0;  *pdir = bn1;
-    return 1;
-  }
-
-  if (a == b) {
-    *pnrr = bndup(nx);  *pdrr = bndup(dx);
-    *pnir = bn0;        *pdir = bn1;
-    return 1;
-  }
-
-  /* for x^(a/b) to be rational (with gcd(a,b)=1), x must be a perfect b-th power;
-   * we check this before computing x^a, avoiding massive allocations, since
-   * bnx_maybe_nth_power is an O(1) filter that rejects non-powers instantly */
-  if (b > 1) {
-    if (!bnx_maybe_nth_power(nx, (size_t)b) || !bnx_maybe_nth_power(dx, (size_t)b)) {
-      return 0;
-    }
-  }
-
-  if (BNONE(nx, 0) && BNONE(dx, 0)) {
-    /* |x| = 1, handle signs for principal root */
-    if (x_neg) {
-      /* principal value of (-1)^(a/b) = e^{i pi a/b} */
-      if ((a & 1) == 0) {
-        /* Even a: e^{i pi a/b}. For Gaussian rational, need b | a, but gcd(a,b)=1 -> b=1 */
-        if (b == 1) {
-          *pnrr = bn1;  *pdrr = bn1;
-          *pnir = bn0;  *pdir = bn1;
-          return 1;
-        }
-        return 0;
-      }
-      /* Odd a: direction depends on a mod 2b */
-      if (b == 1) {
-        *pnrr = bnneg(bn1);  *pdrr = bn1;
-        *pnir = bn0;         *pdir = bn1;
-        return 1;
-      }
-      if (b == 2) {
-        /* a mod 4: 1 -> +i, 3 -> -i */
-        *pnrr = bn0;  *pdrr = bn1;
-        if ((a & 3) == 1) {
-          *pnir = bn1;  *pdir = bn1;
-        } else {
-          *pnir = bnneg(bn1);  *pdir = bn1;
-        }
-        return 1;
-      }
-      if (b == 4) {
-        /* a mod 8: 1 -> (1+i)/sqrt(2)... wait, |x|=1 so r=1 */
-        /* principal 4th roots of -1: e^{i pi a/4} */
-        /* a=1: e^{i pi/4} = (1+i)/sqrt(2) - not Gaussian rational */
-        /* Actually for |x|=1, the magnitude is 1, so we need the direction to be Gaussian rational */
-        /* e^{i pi/4} is not Gaussian rational (needs sqrt(2)) */
-        return 0;
-      }
-      return 0;
-    }
-    /* Positive 1 */
-    *pnrr = bn1;  *pdrr = bn1;
-    *pnir = bn0;  *pdir = bn1;
-    return 1;
-  }
-
-  abs_nx = bnabs(nx);
-
+  if (!bnx_maybe_nth_power(nx, (size_t)b) || !bnx_maybe_nth_power(dx, (size_t)b)) return 0;
+  /* the root goes first: it exists or not whatever a is, and it is the smaller number */
+  if (!bntryroot(nx, (size_t)b, &rp)) return 0;
+  if (!bntryroot(dx, (size_t)b, &rq)) { bnfree(rp); return 0; }
   if (a > 1) {
-    if (IN_RZ_EXPT(abs_nx, a) || IN_RZ_EXPT(dx, a)) {
-      bnfree(abs_nx);
-      return 0;
-    }
+    if (IN_RZ_EXPT(rp, a) || IN_RZ_EXPT(rq, a)) { bnfree(rp); bnfree(rq); return 0; }
+    t = bnexptull(rp, a); bnfree(rp); rp = t;
+    t = bnexptull(rq, a); bnfree(rq); rq = t;
   }
-
-  if (a == 1) {
-    pb = bndup(abs_nx);
-    qb = bndup(dx);
-  } else {
-    pb = bnexptull(abs_nx, a);
-    qb = bnexptull(dx, a);
-  }
-  bnfree(abs_nx);
-
-  if (!x_neg) {
-    /* Positive base: positive real principal root */
-    if (b == 1) {
-      root_p = pb;
-      root_q = qb;
-    } else {
-      if (!bntryroot(pb, (size_t)b, &root_p)) {
-        bnfree(pb); bnfree(qb);
-        return 0;
-      }
-      bnfree(pb);
-      if (!bntryroot(qb, (size_t)b, &root_q)) {
-        bnfree(root_p); bnfree(qb);
-        return 0;
-      }
-      bnfree(qb);
-    }
-
-    bnreduce(&root_p, &root_q);
-    *pnrr = root_p;  *pdrr = root_q;
-    *pnir = bn0;     *pdir = bn1;
-    return 1;
-  }
-
-  /* Negative base: principal Gaussian rational root */
-  /* Principal arg = pi*a/b. For Gaussian rational, need tan(pi*a/b) in {0, +/-1, +/-inf} */
-  /* This requires a/b mod 2 in {0, 1/4, 1/2, 3/4, 1, 5/4, 3/2, 7/4} */
-  /* With gcd(a,b)=1, this only works for b in {1, 2, 4} */
-
-  if ((a & 1) == 0) {
-    /* Even a, negative base: principal arg = pi*a/b */
-    /* For Gaussian rational with gcd(a,b)=1 and a even, b must be odd */
-    /* The only odd b that works is b=1 */
-    if (b != 1) {
-      bnfree(pb); bnfree(qb);
-      return 0;
-    }
-    /* b=1: result is |x|^a (positive real) */
-    root_p = pb;
-    root_q = qb;
-    bnreduce(&root_p, &root_q);
-    *pnrr = root_p;  *pdrr = root_q;
-    *pnir = bn0;     *pdir = bn1;
-    return 1;
-  }
-
-  /* Odd a, negative base */
-  if (b == 1) {
-    /* Principal arg = pi, result is -|x|^a */
-    if (!bntryroot(pb, 1, &root_p)) {
-      bnfree(pb); bnfree(qb);
-      return 0;
-    }
-    bnfree(pb);
-    if (!bntryroot(qb, 1, &root_q)) {
-      bnfree(root_p); bnfree(qb);
-      return 0;
-    }
-    bnfree(qb);
-
-    bnreduce(&root_p, &root_q);
-    *pnrr = bnneg(root_p);
-    *pdrr = root_q;
-    *pnir = bn0;
-    *pdir = bn1;
-    bnfree(root_p);
-    return 1;
-  }
-
-  if (b == 2) {
-    /* Principal arg = pi*a/2. a mod 4: 1 -> pi/2 (+i), 3 -> 3pi/2 (-i) */
-    bignum_t *r_p = NULL, *r_q = NULL;
-    int imag_neg;
-
-    if (!bntryroot(pb, 2, &r_p)) {
-      bnfree(pb); bnfree(qb);
-      return 0;
-    }
-    bnfree(pb);
-    if (!bntryroot(qb, 2, &r_q)) {
-      bnfree(r_p); bnfree(qb);
-      return 0;
-    }
-    bnfree(qb);
-
-    bnreduce(&r_p, &r_q);
-    imag_neg = ((a & 3) == 3);
-
-    *pnrr = bn0;  *pdrr = bn1;
-    if (imag_neg) {
-      *pnir = bnneg(r_p);
-      bnfree(r_p);
-    } else {
-      *pnir = r_p;
-    }
-    *pdir = r_q;
-    return 1;
-  }
-
-  if (b == 4) {
-    /* Principal arg = pi*a/4. a mod 8 determines quadrant */
-    /* a=1: pi/4 -> (1+i)/sqrt(2) * r where r^4 = |x|^a/4 */
-    /* a=3: 3pi/4 -> (-1+i)/sqrt(2) * r */
-    /* a=5: 5pi/4 -> (-1-i)/sqrt(2) * r */
-    /* a=7: 7pi/4 -> (1-i)/sqrt(2) * r */
-    bignum_t *num, *den, *red_num, *red_den;
-    bignum_t *r_p = NULL, *r_q = NULL;
-    int re_neg, im_neg;
-
-    if (IN_RZ_SHIFT(qb, (long long)(b / 2))) {
-      bnfree(pb); bnfree(qb);
-      return 0;
-    }
-
-    den = bnashll(qb, (long long)(b / 2));
-    num = pb;
-    bnfree(qb);
-
-    {
-      bignum_t *g = bngcd(num, den);
-      red_num = bndiv(num, g);
-      red_den = bndiv(den, g);
-      bnfree(num); bnfree(den); bnfree(g);
-    }
-
-    if (!bntryroot(red_num, 4, &r_p)) {
-      bnfree(red_num); bnfree(red_den);
-      return 0;
-    }
-    bnfree(red_num);
-    if (!bntryroot(red_den, 4, &r_q)) {
-      bnfree(r_p); bnfree(red_den);
-      return 0;
-    }
-    bnfree(red_den);
-
-    bnreduce(&r_p, &r_q);
-
-    /* Select signs based on a mod 8 */
-    switch (a & 7) {
-      case 1: re_neg = 0; im_neg = 0; break;
-      case 3: re_neg = 1; im_neg = 0; break;
-      case 5: re_neg = 1; im_neg = 1; break;
-      case 7: re_neg = 0; im_neg = 1; break;
-      default:
-        bnfree(r_p); bnfree(r_q);
-        return 0;
-    }
-
-    *pnrr = re_neg ? bnneg(r_p) : bndup(r_p);
-    *pdrr = bndup(r_q);
-    *pnir = im_neg ? bnneg(r_p) : bndup(r_p);
-    *pdir = bndup(r_q);
-    bnfree(r_p); bnfree(r_q);
-    return 1;
-  }
-
-  /* b not in {1, 2, 4}: no principal Gaussian rational root */
-  bnfree(pb); bnfree(qb);
-  return 0;
+  *pnr = rp; *pdr = rq; /* in lowest terms, as nx/dx is */
+  return 1;
 }
 
 
@@ -4864,39 +4660,31 @@ int bnctrypow(const bignum_t *nrx, const bignum_t *drx, const bignum_t *nix, con
     return 1;
   }
 
-  /* purely real base -> delegate to real solver */
-  if (BNZERO(nix)) {
-    int res;
-    if (IN_RZ2(nrx, drx)) {
-      bnfree(abs_nrn);
-      return 0;
-    }
-    res = bnrtrypow(nrx, drx, abs_nrn, dn, &yr, &yd, &yi, &ye);
+  /* a positive real base has a positive real root */
+  if (BNZERO(nix) && !nrx->isneg) {
+    int res = !IN_RZ2(nrx, drx) && bnrtrypow(nrx, drx, abs_nrn, dn, &yr, &yd);
     bnfree(abs_nrn);
     if (!res) return 0;
-
-    if (exp_is_neg) {
-      int ok;
-      if (IN_RZ4(yr, yd, yi, ye)) {
-        bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-        return 0;
-      }
-      ok = bnx_crecip(yr, yd, yi, ye, pnrr, pdrr, pnir, pdir);
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return ok;
-    }
-    *pnrr = yr; *pdrr = yd;
-    *pnir = yi; *pdir = ye;
+    *pnrr = exp_is_neg ? yd : yr; *pdrr = exp_is_neg ? yr : yd;
+    *pnir = bn0; *pdir = bn1;
     return 1;
   }
+  bnfree(abs_nrn);
+
+  /* Factor root index: a = 2^k * odd_part */
+  for (odd_part = a, k = 0; (odd_part & 1) == 0; k++) odd_part >>= 1;
+  /* the principal odd root of a negative number is never rational */
+  if (BNZERO(nix) && odd_part > 1) return 0;
 
   /* for z^(b/a) to be rational, |z|^2 must be a perfect a-th power of a rational;
-   * we check this before computing z^b, avoiding massive allocations. */
+   * this is quick to check, and rejects almost everything */
   if (a > 1) {
-    bignum_t *nrx2 = bnmul(nrx, nrx), *dix2 = bnmul(dix, dix);
-    bignum_t *nix2 = bnmul(nix, nix), *drx2 = bnmul(drx, drx);
-    bignum_t *t1 = bnmul(nrx2, dix2), *t2 = bnmul(nix2, drx2);
-    bignum_t *mag_num = bnadd(t1, t2), *mag_den; int mag_ok;
+    bignum_t *nrx2, *dix2, *nix2, *drx2, *t1, *t2, *mag_num, *mag_den; int mag_ok;
+    if (IN_RZ4(nrx, drx, nix, dix)) return 0;
+    nrx2 = bnmul(nrx, nrx); dix2 = bnmul(dix, dix);
+    nix2 = bnmul(nix, nix); drx2 = bnmul(drx, drx);
+    t1 = bnmul(nrx2, dix2); t2 = bnmul(nix2, drx2);
+    mag_num = bnadd(t1, t2);
     bnfree(t1); bnfree(t2);
     mag_den = bnmul(drx2, dix2);
     bnfree(nrx2); bnfree(dix2); bnfree(nix2); bnfree(drx2);
@@ -4904,136 +4692,34 @@ int bnctrypow(const bignum_t *nrx, const bignum_t *drx, const bignum_t *nix, con
     mag_ok = bnx_maybe_nth_power(mag_num, (size_t)a) &&
              bnx_maybe_nth_power(mag_den, (size_t)a);
     bnfree(mag_num); bnfree(mag_den);
-    if (!mag_ok) {
-      bnfree(abs_nrn);
-      return 0;
-    }
+    if (!mag_ok) return 0;
   }
 
-  /* complex base: compute y = x^b first */
-  if (b > 1) {
-    size_t wr = bnwidthu(nrx) + bnwidthu(dix);
-    size_t wi = bnwidthu(nix) + bnwidthu(drx);
-    unsigned long long est = (wr > wi ? wr : wi) * b;
-    if (est > BIGNUM_MAX_BITS) {
-      bnfree(abs_nrn);
-      return 0;
-    }
-  }
-
-  if (!bnx_cpow(nrx, drx, nix, dix, b, &yr, &yd, &yi, &ye)) {
-    bnfree(abs_nrn);
-    return 0;
-  }
-  bnfree(abs_nrn);
-
-  /* If y became purely real, delegate to real solver */
-  if (BNZERO(yi)) {
-    bignumll_t lla;
-    bignum_t *bna = bnx_makell(&lla, (long long)a);
-    int res;
-
-    res = bnrtrypow(yr, yd, bn1, bna, &tr, &td, &ti, &te);
-    bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-    if (!res) return 0;
-
-    yr = tr; yd = td; yi = ti; ye = te;
-    if (exp_is_neg) {
-      int ok;
-      if (IN_RZ4(yr, yd, yi, ye)) {
-        bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-        return 0;
-      }
-      ok = bnx_crecip(yr, yd, yi, ye, pnrr, pdrr, pnir, pdir);
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return ok;
-    }
-    *pnrr = yr; *pdrr = yd;
-    *pnir = yi; *pdir = ye;
-    return 1;
-  }
-
-  /* Magnitude check: |y|^2 must be an exact a-th power */
-  if (a >= 2) {
-    bignum_t *ay, *by, *ay2, *by2, *mag_num, *dy, *mag_den, *g;
-    bignum_t *red_num, *red_den;
-    int mag_ok;
-
-    if (IN_RZ4(yr, yd, yi, ye)) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
-
-    ay = bnmul(yr, ye);
-    by = bnmul(yi, yd);
-    ay2 = bnmul(ay, ay);
-    by2 = bnmul(by, by);
-    mag_num = bnadd(ay2, by2);
-    dy = bnmul(yd, ye);
-    mag_den = bnmul(dy, dy);
-    g = bngcd(mag_num, mag_den);
-
-    red_num = bndiv(mag_num, g);
-    red_den = bndiv(mag_den, g);
-
-    mag_ok = bntryroot(red_num, (size_t)a, NULL) &&
-             bntryroot(red_den, (size_t)a, NULL);
-
-    bnfree(ay); bnfree(by); bnfree(ay2); bnfree(by2);
-    bnfree(dy); bnfree(mag_num); bnfree(mag_den);
-    bnfree(g); bnfree(red_num); bnfree(red_den);
-
-    if (!mag_ok) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
-  }
-
-  /* Factor root index: a = 2^k * odd_part */
-  odd_part = a;
-  k = 0;
-  while ((odd_part & 1) == 0) {
-    odd_part >>= 1;
-    k++;
-  }
-
-  /* Step 1: Handle odd root factor */
+  /* [cco] the root goes first, then the power: x^(b/a) is (x^(1/a))^b for principal
+   * values, while (x^b)^(1/a) is another branch once b*arg(x) leaves (-pi, pi] */
+  yr = bndup(nrx); yd = bndup(drx); yi = bndup(nix); ye = bndup(dix);
   if (odd_part > 1) {
-    if (IN_RZ4(yr, yd, yi, ye)) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
-
-    if (!bnctryoddroot(yr, yd, yi, ye, odd_part, &tr, &td, &ti, &te)) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
+    int ok = bnctryoddroot(yr, yd, yi, ye, odd_part, &tr, &td, &ti, &te);
     bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
+    if (!ok) return 0;
     yr = tr; yd = td; yi = ti; ye = te;
   }
-
-  /* Step 2: Apply repeated square roots for 2^k factor */
   for (i = 0; i < k; i++) {
-    if (IN_RZ4(yr, yd, yi, ye)) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
-    if (!bnctrysqrt(yr, yd, yi, ye, &tr, &td, &ti, &te)) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
+    int ok = !IN_RZ4(yr, yd, yi, ye) && bnctrysqrt(yr, yd, yi, ye, &tr, &td, &ti, &te);
     bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
+    if (!ok) return 0;
     yr = tr; yd = td; yi = ti; ye = te;
   }
-
-  /* Step 3: Reciprocate if exponent was negative */
+  if (b > 1) {
+    size_t wr = bnwidthu(yr) + bnwidthu(ye), wi = bnwidthu(yi) + bnwidthu(yd);
+    int ok = (unsigned long long)(wr > wi ? wr : wi) * b <= BIGNUM_MAX_BITS &&
+             bnx_cpow(yr, yd, yi, ye, b, &tr, &td, &ti, &te);
+    bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
+    if (!ok) return 0;
+    yr = tr; yd = td; yi = ti; ye = te;
+  }
   if (exp_is_neg) {
-    int ok;
-    if (IN_RZ4(yr, yd, yi, ye)) {
-      bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
-      return 0;
-    }
-    ok = bnx_crecip(yr, yd, yi, ye, pnrr, pdrr, pnir, pdir);
+    int ok = bnx_crecip(yr, yd, yi, ye, pnrr, pdrr, pnir, pdir);
     bnfree(yr); bnfree(yd); bnfree(yi); bnfree(ye);
     return ok;
   }
@@ -7389,6 +7075,8 @@ static numt_t strtorat(nump_t *zp, const char *str, char **endp, int radix)
       if (*ep && tolower(*ep) == 'e') ft = strtoint(fp, ep+1, &ep, radix);
       else if (*ep && tolower(*ep) == 'p') ft = strtoint(fp, ep+1, &ep, 10);
       else ft = setfix(fp, 0);
+      if (isbig(ft) && isfix(zt) && getfix(zp) == 0) /* 0 whatever the exponent is */
+        numfini(ft, fp), ft = setfix(fp, 0);
       if (errno || !ep || !isfix(ft)) {
         numfini(zt, zp);
         numfini(ft, fp);
@@ -8572,7 +8260,8 @@ static numt_t gnumdiv(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const 
     double rx, ix, ry, iy, rz, iz;
     if (isrect(xt)) recttodd(xt, xp, &rx, &ix); else comptodd(xt, xp, &rx, &ix);
     if (isrect(yt)) recttodd(yt, yp, &ry, &iy); else comptodd(yt, yp, &ry, &iy);
-    cmath_cdiv(rx, ix, ry, iy, &rz, &iz);
+    if (isreal(yt)) rz = rx / ry, iz = ix / ry; /* the parts are divided on their own, by 0 too */
+    else cmath_cdiv(rx, ix, ry, iy, &rz, &iz);
     return NUMT_MKCOM(setflo(zp, rz), setflo(zp+2, iz));
   }
 }
@@ -8840,12 +8529,12 @@ static void gnumisqrt(numt_t *pqt, nump_t *qp, numt_t *prt, nump_t *rp, numt_t x
   if (!isreal(xt) || !realcmp0(xt, xp, NCMP_GE)) {
     errno = EDOM; *pqt = *prt = NUMT_NONE;
   } else if (isflo(xt)) {
-    double x = getflo(xp), q = floor(sqrt(x));
-    /* adjust for floating-point rounding near perfect squares */
-    while ((q+1)*(q+1) <= x) q += 1.0;
-    while (q*q > x) q -= 1.0;
-    *pqt = setflo(qp, q);
-    *prt = setflo(rp, x - q*q);
+    /* done on the exact integer: q + 1 == q for a large one, and an adjusting loop would not end */
+    nump_t tp[2], ep[1], fp[1]; numt_t tt = dtorat(tp, getflo(xp)), et, ft;
+    if (!tt || !isint(tt)) { numfini(tt, tp); errno = EDOM; *pqt = *prt = NUMT_NONE; return; }
+    intsqrt(&et, ep, &ft, fp, tt, tp);
+    *pqt = setflo(qp, inttod(et, ep)); *prt = setflo(rp, inttod(ft, fp));
+    numfini(tt, tp); numfini(et, ep); numfini(ft, fp);
   } else {
     intsqrt(pqt, qp, prt, rp, xt, xp);
   }
@@ -9463,6 +9152,12 @@ static numt_t gnumlogn(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const
       return setfix(zp, 0); /* consistent with exp */
     } else { /* isreal(xt) */
       double x = isflo(xt) ? getflo(xp) : rattod(xt, xp);
+      if (isrect(xt) && fabs(fabs(x) - 1.0) < 0.125) { /* what x loses matters near 1; ln does not use x */
+        nump_t lp[4]; numt_t lt = gnumlog(lp, xt, xp);
+        double l = getflo(lp) / M_LN10;
+        if (isflo(lt)) return setflo(zp, l);
+        return NUMT_MKCOM(setflo(zp, l), setflo(zp+2, M_PI_LN10));
+      }
       if (isflo(xt) || (x != 0.0 && fabs(x) < HUGE_VAL)) { /* rat is ok */
         if (!(x < 0.0)) return setflo(zp, log10(x)); /* NaN included */
         /* negative real: log10(x) = log10|x| + i*pi/log(10) */
@@ -9912,6 +9607,10 @@ numt_t strtognum(nump_t *zp, const char *str, char **endp, int radix)
       if (endp) *endp = (char*)str;
       return setfail(EDOM); 
     }
+  }
+  if ((flags & CNF_DIV0) && forceie >= 0) { /* only #i makes a number of 1/0 */
+    if (endp) *endp = (char*)str;
+    return setfail(EDOM); 
   }
   /* positon at the start of complex */
   str = (const char *)cp;

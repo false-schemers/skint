@@ -35,7 +35,7 @@
             and or not
             else => unquote unquote-splicing library _ ...
             box fixnum? asse meme list-cat
-            fx+ fx- fx=? fx<? fx<=? fx>? fx>=?)
+            fx+ fx- fx=? fx<? fx<=? fx>? fx>=? %fxsqrt)
           (only (skint hidden)
             %port?
             %current-input-port %current-output-port %current-error-port
@@ -944,23 +944,16 @@
 
 (cond-expand
   [full-numeric-tower
-   ;; Newton from a guess of the right size: from x itself the
-   ;; iteration costs about log2(x) full-width divisions, thousands of
-   ;; them for a 2000-digit argument, where 10^ceil(d/2) over d
-   ;; decimal digits costs a handful.  The guess is never below the
-   ;; root -- x < 10^d, so sqrt(x) < 10^ceil(d/2) -- which is what the
-   ;; iteration needs: from above it descends to the floor and stops
-   ;; the first time it would rise. [cco]
+   ;; The tower has this operation, and %fxsqrt is the way to it.  A
+   ;; flonum goes there as an exact integer, as it does in Skint. [cco]
    (define (exact-integer-sqrt x)
-     (cond [(< x 2) (values x 0)]
-           [else
-            (let loop ([s (expt 10 (quotient
-                                    (+ (string-length (number->string x)) 1)
-                                    2))])
-              (let ([t (quotient (+ s (quotient x s)) 2)])
-                (if (>= t s)
-                    (values s (- x (* s s)))
-                    (loop t))))]))]
+     (cond [(and (exact-integer? x) (>= x 0))
+            (let* ([rem 0] [root (%fxsqrt x (set& rem))])
+              (values root rem))]
+           [(and (inexact? x) (integer? x) (>= x 0))
+            (call-with-values (lambda () (exact-integer-sqrt (exact x)))
+              (lambda (s r) (values (inexact s) (inexact r))))]
+           [else (error "exact-integer-sqrt: domain error" x)]))]
   [else
    ;; Newton from x/2, not from x.  The first iterate from s = x is
    ;; (quotient (+ x 1) 2), and x+1 is not a fixnum when x is the

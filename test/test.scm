@@ -312,6 +312,15 @@
 
 (test 255.0 (string->number (number->string 255.0 16) 16))
 
+; the fewest digits that read back as the same number
+(test '("9.2" "9.95" "8.41" "0.07" "100.0" "1e21" "1e23" "-9.2" "0.3333333333333333")
+      (map number->string (list 9.2 9.95 8.41 0.07 100.0 1e21 1e23 -9.2 (/ 1.0 3))))
+(test '("5e-324" "1.234e-310" "2.2250738585072014e-308" "1.7976931348623157e308" "-0.0")
+      (map number->string (list 5e-324 1.234e-310 2.2250738585072014e-308 1.7976931348623157e308 -0.0)))
+
+; no number has a null character in it
+(test '(#f #f #f #f) (map string->number '("1\x0;" "1\x0;2" "1.5\x0;x" "\x0;")))
+
 (test #f (not 3))
 
 (test #f (not (list 3)))

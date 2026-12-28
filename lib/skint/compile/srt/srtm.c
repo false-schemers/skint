@@ -89,7 +89,7 @@
 #define log10_slow             srtm_log10_slow
 #define n2s_slow_hreserved     srtm_n2s_slow_hreserved
 /* $scmrt payload services */
-#define str_obj_bytes      scmrt_str_obj_bytes
+#define str_num_bytes      scmrt_str_num_bytes
 #define strpay_from_ascii  scmrt_strpay_from_ascii
 #define arg_error          scmrt_arg_error
 #define string_type        scmrt_string_type
@@ -161,7 +161,7 @@ static int64_t fx_val(obj_t o)
 
 #if !defined(__WCPL__)
 /* $scmrt services (renamed by the block above) */
-char *str_obj_bytes(obj_t o);
+char *str_num_bytes(obj_t o);
 void *strpay_from_ascii(const char *s, size_t n);
 void *arg_error(obj_t bad, const char *what);
 void *domain_error(const char *msg);
@@ -430,7 +430,7 @@ obj_t cstring_to_number(char *s, int radix, int32_t *restricted)
 }
 obj_t string_to_number(obj_t o, obj_t ro)
 {
-  return cstring_to_number(str_obj_bytes(o), radix_arg(ro), NULL);
+  return cstring_to_number(str_num_bytes(o), radix_arg(ro), NULL);
 }
 
 /* ------------------------------------------------------------------ */

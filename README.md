@@ -128,6 +128,10 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      exponent is again in the radix in force: `(number->string 1152921504606846976.0 2)` is `"1e111100"`.
      Digits above nine are lower case in every radix, for an exact and an inexact number alike.
      `write-hexadecimal-float` of `(srfi 270)` writes them upper, a case that SRFI leaves open
+  *  an inexact number is written in radix 10 with the fewest digits that `%g` of the C library
+     needs to read back as the same number. For some powers of two this is one digit more than
+     necessary: `(expt 2.0 -24)` is written as `5.9604644775390625e-8`, although
+     `5.960464477539063e-8` reads back as the same number
   *  the walks over a datum descend 4096 levels and then stop rather than running out of C stack:
      `write`, `display`, `write-simple`, `write-shared`, `equal?`, `member`, `assoc` and `circular?`
      raise an error on anything nested deeper. Only the car direction counts -- the cdr direction is

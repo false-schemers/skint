@@ -2020,6 +2020,7 @@ strtobn(const char *str, char **endptr, int radix)
   /* IMPROV */
   int isneg, has_bn, ndigs;
   bignum_t *v = NULL;
+  limb_t m, d; /* the weight of the digits collected so far, and their value */
 
   assert(str != NULL);
   assert(radix >= 2);
@@ -2035,18 +2036,24 @@ strtobn(const char *str, char **endptr, int radix)
     default: isneg = 0; break;
   }
 
-  for (v = bn0, has_bn = ndigs = 0;; str++) {
+  for (v = bn0, has_bn = ndigs = 0, m = 1, d = 0;; str++) {
     char ch = *str;
     int git = (((ch >= '0') && (ch <= '9'))? ch - '0':
       ((ch >= 'a') && (ch <= 'z')) ? ch - 'a' + 10:
       ((ch >= 'A') && (ch <= 'Z')) ? ch - 'A' + 10 : 36);
     bignum_t *r;
+    if (git < radix) {
+      if (git > 0) has_bn = 1;
+      ++ndigs;
+      d = d * radix + git; m *= radix;
+      if (m <= LIMB_MAX / radix) continue;
+    }
+    if (m > 1) {
+      r = bny_maddl(v, m, d);
+      bnfree(v);
+      v = r; m = 1; d = 0;
+    }
     if (git >= radix) break;
-    if (git > 0) has_bn = 1;
-    ++ndigs;
-    r = bny_maddl(v, radix, git);
-    bnfree(v);
-    v = r;
   }
   if (endptr)
     *endptr = (char *)str;
@@ -2261,6 +2268,8 @@ double bntod_approx(const bignum_t *n)
   return n->isneg ? -d : d;
 }
 
+int bnisqrt(const bignum_t *n, bignum_t **out_root, bignum_t **out_rem);
+
 /* bnisqrt_initial_seed: hardware-accelerated overestimate for Newton-Raphson */
 static bignum_t *bnisqrt_initial_seed(const bignum_t *n_abs)
 {
@@ -2268,7 +2277,15 @@ static bignum_t *bnisqrt_initial_seed(const bignum_t *n_abs)
   bignum_t *x = NULL;
   const size_t MAX_EXACT_BITS = (size_t)(DBL_MANT_DIG - 1);
 
-  if (w <= MAX_EXACT_BITS) {
+  if (w > 4 * MAX_EXACT_BITS) {
+    /* the root of the top half, one too large, is right in half the bits */
+    long long k = (long long)(w / 4);
+    bignum_t *n_top = bnashll(n_abs, -2 * k), *r_top = NULL, *r_inc;
+    bnisqrt(n_top, &r_top, NULL);
+    r_inc = bnaddl(r_top, 1);
+    x = bnashll(r_inc, k);
+    bnfree(n_top); bnfree(r_top); bnfree(r_inc);
+  } else if (w <= MAX_EXACT_BITS) {
     double d = fabs(bntod_approx(n_abs));
     double s = sqrt(d);
     x = dtobn(s + 1.0);
@@ -2696,6 +2713,7 @@ bnbitc(const bignum_t *n)
 #define CNF_INFNAN 4  /* infinity or nan */
 #define CNF_POLAR  8  /* polar notation  */
 #define CNF_NONR7  16 /* extended syntax */
+#define CNF_DIV0   32 /* zero denominator */
 
 /* expects radix to be 2, 8, 10, or 16 */
 static char *skip_uinteger(const char *s, int radix)
@@ -2779,7 +2797,11 @@ static char *skip_ureal(const char *s, int radix, int *pflags)
   }
   if (*t == '/') {
     const char *u = skip_uinteger(t + 1, radix);
-    if (u > t + 1) return (char *)u;
+    if (u > t + 1) {
+      while (*++t == '0') ;
+      if (t == u) *pflags |= CNF_DIV0;
+      return (char *)u;
+    }
   }
   return (char *)t;
 }
@@ -4475,26 +4497,18 @@ numt_t rectdiv(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t 
   /*NOTREACHED*/ return 0;
 }
 
-/* The real part of a complex number, exactly when EXACT is set.  An exact
- * read can still answer a flonum, since 1/0 is +inf.0, and ERANGE from it
- * is not an error there; an inexact read keeps it. */
+/* The real part of a complex number, exactly when EXACT is set. */
 static numt_t strtorx(nump_t *zp, const char *str, char **endptr, int radix, int exact)
 {
-  numt_t zt;
-  if (!exact) return strtoflo(zp, str, endptr, radix);
-  zt = strtorat(zp, str, endptr, radix);
-  if (isflo(zt) && errno == ERANGE) errno = 0;
-  return zt;
+  return exact ? strtorat(zp, str, endptr, radix) : strtoflo(zp, str, endptr, radix);
 }
 
 /* Reads a complex number in any of the five notations -- +i, -i, Ri, R+Ii,
  * R@A and a bare real -- exactly when EXACT is set.  Returns NUMT_NONE and
  * sets errno on failure (ERANGE is special!).
  *
- * The exact reading is the general one: since an exact read answers a
- * flonum for 1/0, the mixed-exactness cases below are reached either way,
- * and on the inexact path every part is a flonum, so their first arms
- * always hold. */
+ * On the exact path every part is a ratnum, since strtognum has refused a
+ * zero denominator, and on the inexact path every part is a flonum. */
 static numt_t strtocplx(nump_t *zp, const char *str, char **endptr, int radix, int exact)
 {
   numt_t zt = NUMT_NONE; char *ep = NULL;
@@ -4532,16 +4546,7 @@ static numt_t strtocplx(nump_t *zp, const char *str, char **endptr, int radix, i
           numfini(rt, rp); numfini(it, ip);
           zt = setfail(EDOM);
         } else {
-          /* one inexact part makes the other one inexact too */
-          if (isflo(rt) && !isflo(it)) {
-            zt = NUMT_MKCOM(setflo(zp, getflo(rp)), setflo(&zp[2], rattod(it, ip)));
-            numfini(it, ip);
-          } else if (!isflo(rt) && isflo(it)) {
-            zt = NUMT_MKCOM(setflo(zp, rattod(rt, rp)), setflo(&zp[2], getflo(ip)));
-            numfini(rt, rp);
-          } else {
-            zt = NUMT_MKCOM(nummove(zp, rt, rp), nummove(&zp[2], it, ip));
-          }
+          zt = NUMT_MKCOM(nummove(zp, rt, rp), nummove(&zp[2], it, ip));
           if (isfix(NUMT_COM_I(zt)) && getfix(&zp[2]) == 0) zt = NUMT_COM_R(zt);
           ep += 1; /* skip 'i' */
         }
@@ -4567,8 +4572,8 @@ static numt_t strtocplx(nump_t *zp, const char *str, char **endptr, int radix, i
     }
   }
   if (endptr) *endptr = ep;
-  /* an exact read that answers anything but an exact number -- a compnum
-   * from the polar form, a flonum from 1/0 -- leaves it to the caller */
+  /* an exact read that answers anything but an exact number, which is a
+   * compnum from the polar form, leaves it to the caller */
   if (exact && !isrect(zt)) errno = ERANGE;
   return zt;
 }
@@ -6188,6 +6193,10 @@ numt_t strtognum(nump_t *zp, const char *str, char **endptr, int radix)
       if (endptr) *endptr = (char*)str;
       return setfail(EDOM);
     }
+  }
+  if ((flags & CNF_DIV0) && forceie >= 0) { /* only #i makes a number of 1/0 */
+    if (endptr) *endptr = (char*)str;
+    return setfail(EDOM);
   }
   /* positon at the start of complex */
   str = (const char *)cp;

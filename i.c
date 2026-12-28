@@ -2037,7 +2037,7 @@ define_instruction(stoi) {
   else if (s[0] == '#' && (s[1] == 'd' || s[1] == 'D')) s += 2, radix = 10;
   else if (s[0] == '#' && (s[1] == 'x' || s[1] == 'X')) s += 2, radix = 16;
   l = (errno = 0, strtol(s, &e, radix));
-  if (errno || l < FIXNUM_MIN || l > FIXNUM_MAX || e == s || *e) ac = bool_obj(0);
+  if (errno || l < FIXNUM_MIN || l > FIXNUM_MAX || e == s || *e || string_has_nul(x)) ac = bool_obj(0);
   else ac = fixnum_obj(l);
   gonexti();
 }
@@ -2074,7 +2074,7 @@ define_instruction(stoj) {
   else if (strcmp_ci(s+1, "inf.0") == 0) d = (*s == '-' ? -HUGE_VAL : HUGE_VAL); 
   else if (strcmp_ci(s+1, "nan.0") == 0) d = HUGE_VAL - HUGE_VAL; 
   else d = strtod(s, &e);
-  if (errno || e == s || *e) ac = bool_obj(0);
+  if (errno || e == s || *e || string_has_nul(ac)) ac = bool_obj(0);
   else ac = hp_flonum_obj(d);
   gonexti();
 }
@@ -3411,6 +3411,7 @@ define_instruction(ston) {
   obj x = ac, y = spop(); cks(x); ckk(y);
   s = string_chars(x); radix = get_fixnum(y);
   if (radix < 2 || radix > 10 + 'z' - 'a') failtype(y, "valid radix");
+  if (string_has_nul(x)) s = ""; /* no number has a null in it, and strtonum4 would stop there */
   switch (strtonum4(&f4, s, NULL, radix)) {
     case NUMT_FIX: ac = fixnum_obj(f4.p[0].fix); break;
     case NUMT_FLO: ac = hp_flonum_obj(f4.p[0].flo); break;

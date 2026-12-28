@@ -70,6 +70,9 @@
 #ifndef M_LN2
 #define M_LN2 0.693147180559945309417232121458176568
 #endif
+#ifndef M_LN10
+#define M_LN10 2.302585092994045684017991454684364208
+#endif
 #ifndef M_PI_LN2
 #define M_PI_LN2 4.53236014182719380962768294571666681
 #endif
@@ -384,6 +387,7 @@ extern cxtype_t *STRING_NTAG;
 #define sdatalen(d) ((d)[0])
 #define string_len(o) sdatalen(string_data(o))
 #define string_chars(o) ((const char*)(sdatachars(string_data(o))))
+#define string_has_nul(o) (strlen(string_chars(o)) != (size_t)sdatacspan(string_data(o)))
 #ifdef OPT_UNICODE
 #include "opt/n_unicode.h"
 #else /* ascii representation block */

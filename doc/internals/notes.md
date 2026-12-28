@@ -1715,3 +1715,36 @@ that multiplies or divides, only the sign of the exact number matters.
 
 The copy in `srt/tower/utower.c` does none of this.  It is meant to be small, and an error of
 this kind is acceptable there.
+
+### [45] How many digits a flonum is written with
+
+`n.c`, `dntostr`, and its copy in `srt/dn.c`.
+
+`number->string` has to use the fewest digits that read back as the same number.  The digits
+come from the C library: a flonum is printed with `%.15g`, then with 16 and with 17 digits, until
+`strtod` returns the same number.  An algorithm that produces the shortest digits directly is
+large and needs bignums, which a towerless build does not have.
+
+The search used to start at 16 digits.  Between 8 and 10 the doubles are further apart than the
+decimals with 16 digits, so the decimal nearest to the double 9.2 is 9.199999999999999.  It reads
+back as 9.2, and the search ended there.  A decimal of up to 15 digits always survives the way
+to a normal double and back (`DBL_DIG`), so if there is one, `%.15g` finds it.  A subnormal has
+fewer bits, and for it the search starts at one digit.
+
+Some powers of two, such as 2^-24, are still written with 17 digits where 16 are enough.  Below a
+power of two the doubles are twice as close as above it.  The nearest decimal with 16 digits
+can fall below and not read back, while the next one above does.
+
+### [46] The root before the power
+
+`opt/n_tower.c`, `bnctrypow`, `bnrtrypow`.
+
+An exact power with a rational exponent b/a is computed as the a-th root and then the b-th power
+of it.  The other order gives a wrong answer for complex numbers.  The principal value of
+x^(b/a) has the angle b/a * arg(x).  If the power is taken first, its angle is reduced to
+(-pi, pi], and the root divides the reduced angle.  When b * arg(x) lies outside this range, the
+result is another one of the a roots.  For example, `(expt -7+24i 3/2)` is -117+44i, and the
+other order gave 117-44i.
+
+The root is also the smaller number, so this order is faster.  If there is no rational root,
+the power is not computed at all.
