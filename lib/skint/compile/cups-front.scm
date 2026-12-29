@@ -321,7 +321,7 @@
 ;; layers agreeing.  A character IS a code point: strings are arrays of
 ;; them, the reader and writer carry them, and string->utf8 and
 ;; utf8->string are the srt's own conversions.  The classification and
-;; case operations read the Unicode tables in scmrt.c rather than
+;; case operations read the Unicode tables in $srtc rather than
 ;; testing ASCII ranges, so char-upcase, char-whitespace? and
 ;; string-ci=? answer for the whole repertoire.  And the OS boundary
 ;; carries them: file names, environment names and values go through
@@ -330,7 +330,7 @@
 ;; beneficiaries; those branches used to be dead.
 ;;
 ;; argv is the one place that does not carry Unicode on Windows, which
-;; is also true of Skint; see the note at the OS boundary in scmrt.c.
+;; is also true of Skint; see the note at the OS boundary in $srtc.
 ;;
 ;; The tower features stay unclaimed: no full numeric tower, no
 ;; C99/XSI math.

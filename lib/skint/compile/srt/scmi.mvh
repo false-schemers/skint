@@ -1168,7 +1168,7 @@
                                  ($scmn:get_char (local.get $y)))))))
 
   ;; char-upcase / char-downcase / char-foldcase: the Unicode simple case
-  ;; mappings, from the tables in scmrt.c.  These used to test 97..122 and
+  ;; mappings, from $srtc.  These used to test 97..122 and
   ;; 65..90 inline, and char-foldcase was char-downcase, so every mapping
   ;; outside ASCII was wrong even though a character here is a code point.
   (macro $cupc ()
@@ -1178,7 +1178,7 @@
       (local.set $ac
         ($scmn:char_obj
           (i64.extend_i32_s
-            (call $scmrt:char_to_upper
+            (call $srtc:char_to_upper
                   (i32.wrap_i64 ($scmn:get_char (local.get $ac)))))))))
 
   (macro $cdnc ()
@@ -1188,7 +1188,7 @@
       (local.set $ac
         ($scmn:char_obj
           (i64.extend_i32_s
-            (call $scmrt:char_to_lower
+            (call $srtc:char_to_lower
                   (i32.wrap_i64 ($scmn:get_char (local.get $ac)))))))))
 
   (macro $cflc ()
@@ -1198,7 +1198,7 @@
       (local.set $ac
         ($scmn:char_obj
           (i64.extend_i32_s
-            (call $scmrt:char_to_fold
+            (call $srtc:char_to_fold
                   (i32.wrap_i64 ($scmn:get_char (local.get $ac)))))))))
 
   ;; ================================================================
@@ -1246,7 +1246,7 @@
       ($scmi:ckidx (local.get $ix) ($scmn:string_len (local.get $ac)))
       (local.set $ac ($scmn:char_obj
                        (i64.extend_i32_u
-                         ($scmn:string_get (local.get $ac)
+                         ($srtc:string_get (local.get $ac)
                                            (i32.wrap_i64
                                              ($scmn:get_fixnum
                                                (local.get $ix)))))))))
@@ -1262,7 +1262,7 @@
       ($scmi:ckstr (local.get $ac))
       ($scmi:ckidx (local.get $ix) ($scmn:string_len (local.get $ac)))
       ($scmi:ckchar (local.get $ch))
-      ($scmn:string_put (local.get $ac)
+      ($srtc:string_put (local.get $ac)
                         (i32.wrap_i64 ($scmn:get_fixnum (local.get $ix)))
                         (i32.wrap_i64 ($scmn:get_char (local.get $ch))))))
 
@@ -1428,7 +1428,7 @@
       ($scmi:ckchar (local.get $ac))
       (local.set $ac
         ($scmn:bool_obj
-          (call $scmrt:char_is_upper
+          (call $srtc:char_is_upper
                 (i32.wrap_i64 ($scmn:get_char (local.get $ac))))))))
   (macro $clowp ()
     (effect () -> ())
@@ -1436,7 +1436,7 @@
       ($scmi:ckchar (local.get $ac))
       (local.set $ac
         ($scmn:bool_obj
-          (call $scmrt:char_is_lower
+          (call $srtc:char_is_lower
                 (i32.wrap_i64 ($scmn:get_char (local.get $ac))))))))
 
   ;; list?: proper-list test with cycle detection (Floyd)
@@ -2015,7 +2015,7 @@
       ($scmi:ckchar (local.get $ac))
       (local.set $ac
         ($scmn:bool_obj
-          (call $scmrt:char_is_alpha
+          (call $srtc:char_is_alpha
                 (i32.wrap_i64 ($scmn:get_char (local.get $ac))))))))
 
   (macro $cnump ()
@@ -2024,7 +2024,7 @@
       ($scmi:ckchar (local.get $ac))
       (local.set $ac
         ($scmn:bool_obj
-          (call $scmrt:char_is_numeric
+          (call $srtc:char_is_numeric
                 (i32.wrap_i64 ($scmn:get_char (local.get $ac))))))))
 
   (macro $cspacep ()
@@ -2033,7 +2033,7 @@
       ($scmi:ckchar (local.get $ac))
       (local.set $ac
         ($scmn:bool_obj
-          (call $scmrt:char_is_space
+          (call $srtc:char_is_space
                 (i32.wrap_i64 ($scmn:get_char (local.get $ac))))))))
 
   ;; digit-value: the value for any Nd character, #f otherwise.  The C side
@@ -2043,7 +2043,7 @@
     (effect () -> ())
     (seq
       ($scmi:ckchar (local.get $ac))
-      (local.set $dv (call $scmrt:char_digit_value
+      (local.set $dv (call $srtc:char_digit_value
                            (i32.wrap_i64 ($scmn:get_char (local.get $ac)))))
       (local.set $ac
         (if (result i64)

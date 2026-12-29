@@ -26,29 +26,13 @@ typedef struct cxtype_s {
   void (*free)(void *);
 } cxtype_t;
 
-extern void *make_string_payload(int32_t len, int32_t fill);
-extern void *make_string_payload_raw(int64_t len);
-extern int32_t utf8_next(const unsigned char *s, int32_t n, int32_t *pk);
 extern uint64_t string_type(void);
 extern void *make_bytevector_payload(int32_t len);
 extern void *make_bytevector_payload_raw(int64_t len);
-/* the Unicode character database; the classification and case
-   operations scmi.mvh needs.  digit_value answers -1 when the
-   character is not a digit; the case operations answer the character
-   itself when it has no mapping. */
-extern int32_t char_is_alpha(int32_t c);
-extern int32_t char_is_numeric(int32_t c);
-extern int32_t char_is_space(int32_t c);
-extern int32_t char_is_upper(int32_t c);
-extern int32_t char_is_lower(int32_t c);
-extern int32_t char_digit_value(int32_t c);
-extern int32_t char_to_upper(int32_t c);
-extern int32_t char_to_lower(int32_t c);
-extern int32_t char_to_fold(int32_t c);
 extern uint64_t bytevector_type(void);
 extern void *symbol_to_string(uint64_t o);
-/* the two payload services $srtm needs: a string object's bytes, and a
- * payload built from ASCII.  number->string itself is $srtm's. */
+/* a string object's bytes, which $srtm needs too.  A payload is $srtc's
+ * to build, and number->string itself is $srtm's. */
 /* payload accounting: a kind charges what it mallocs and discharges it
  * in its own release variant.  $srtm's numbers are malloc'd by the
  * tower, so they charge at the allocator rather than at the object. */
@@ -63,7 +47,6 @@ extern void pay_charge(size_t n);
 extern void pay_discharge(size_t n);
 extern char *str_obj_bytes(uint64_t o);
 extern char *str_num_bytes(uint64_t o);
-extern void *strpay_from_ascii(const char *s, size_t n);
 extern void *open_input_file(uint64_t o);
 extern void *open_output_file(uint64_t o);
 extern void *try_open_input_file(uint64_t o);

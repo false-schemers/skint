@@ -36,6 +36,7 @@
 #if defined(__WCPL__)
 #pragma module "scmi"
 #include "scmrt.h"
+#include "srtc.h"
 #include "srtm.h"
 #endif
 
@@ -106,14 +107,21 @@
 #define argvref_slow_hreserved scmi_argvref_slow_hreserved
 /* $scmrt payload/wrapper services used by the allocating
    instructions below (lib/scmrt.h is the WCPL-side declaration) */
-#define make_string_payload scmrt_make_string_payload
-#define make_string_payload_raw scmrt_make_string_payload_raw
-#define utf8_next scmrt_utf8_next
 #define string_type scmrt_string_type
 #define make_bytevector_payload scmrt_make_bytevector_payload
 #define make_bytevector_payload_raw scmrt_make_bytevector_payload_raw
-#define char_to_lower    scmrt_char_to_lower
 #define bytevector_type scmrt_bytevector_type
+/* $srtc's, for the instructions on strings (srt/srtc.h) */
+#define make_string_payload srtc_make_string_payload
+#define make_string_payload_raw srtc_make_string_payload_raw
+#define strpay_get_chars srtc_strpay_get_chars
+#define strpay_put_chars srtc_strpay_put_chars
+#define strpay_copy srtc_strpay_copy
+#define strpay_eq srtc_strpay_eq
+#define strpay_downcase srtc_strpay_downcase
+#define strpay_from_bytes srtc_strpay_from_bytes
+#define strpay_bytes srtc_strpay_bytes
+#define strpay_to_bytes srtc_strpay_to_bytes
 #define symbol_to_string scmrt_symbol_to_string
 #define number_to_string srtm_number_to_string
 #define open_input_file scmrt_open_input_file
@@ -177,11 +185,18 @@ static const char *arg_names[] = {
 /* $scmrt services (see above; renamed by the #define block) */
 void *make_string_payload(int32_t len, int32_t fill);
 void *make_string_payload_raw(int64_t len);
-int32_t utf8_next(const unsigned char *s, int32_t n, int32_t *pk);
+void strpay_get_chars(const int32_t *pay, int32_t b, int32_t *cp, int32_t n);
+void strpay_put_chars(int32_t *pay, int32_t b, const int32_t *cp, int32_t n);
+void strpay_copy(int32_t *to, int32_t at, const int32_t *from, int32_t b,
+                 int32_t n);
+int32_t strpay_eq(const int32_t *a, const int32_t *b);
+void *strpay_downcase(const int32_t *pay);
+void *strpay_from_bytes(const char *s, size_t n);
+int64_t strpay_bytes(const int32_t *pay, int32_t b, int32_t e);
+size_t strpay_to_bytes(const int32_t *pay, int32_t b, int32_t e, char *buf);
 obj_t string_type(void);
 void *make_bytevector_payload(int32_t len);
 void *make_bytevector_payload_raw(int64_t len);
-int32_t char_to_lower(int32_t c);
 obj_t bytevector_type(void);
 void *symbol_to_string(obj_t o);
 void *number_to_string(obj_t o, obj_t radix);
@@ -469,8 +484,8 @@ void *cons_slow_hreserved(void *r, void *hp, obj_t car, obj_t cdr)
 /* the remaining allocating instructions, same convention.  Block   */
 /* access mirrors lib/scmn.mvh: an obj points at its first cell,    */
 /* the header word is the cell just below it.  String payloads are  */
-/* the scmrt strpay_t layout {int32 len; int32 chars[]} behind the  */
-/* wrapper's cell 0; payload memory itself is malloc'd in $scmrt    */
+/* $srtc's, which begin with an int32 length, behind the           */
+/* wrapper's cell 0; payload memory itself is malloc'd in $srtc     */
 /* (no GC allocation), only the 2-word wrapper comes from $hp.      */
 
 #define SCM_NULL_OBJ ((obj_t)13)
@@ -503,10 +518,15 @@ static void *hreserved_pair(void *hp, obj_t car, obj_t cdr, obj_t *out)
 static obj_t pair_car(obj_t o) { return ((obj_t *)(uintptr_t)o)[0]; }
 static obj_t pair_cdr(obj_t o) { return ((obj_t *)(uintptr_t)o)[1]; }
 
+/* a string's payload or a bytevector's: either begins with its length,
+   and what follows that in a string is $srtc's business [cco] */
 static int32_t *string_payload(obj_t o)
 {
   return (int32_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
 }
+
+/* characters are asked of $srtc this many at a time */
+#define CHAR_RUN 64
 
 /* a native wrapper (string, bytevector, port) around a malloc'd
    payload: 2 words, header is the payload kind's cxtype address */
@@ -580,13 +600,9 @@ static int is_pair(obj_t o)
 /* string=? of two strings */
 int32_t string_eq(obj_t a, obj_t b)
 {
-  int32_t *pa, *pb;
   ck_string(a);
   ck_string(b);
-  pa = string_payload(a);
-  pb = string_payload(b);
-  return pa[0] == pb[0]
-         && memcmp(pa + 1, pb + 1, (size_t)pa[0] * 4) == 0;
+  return strpay_eq(string_payload(a), string_payload(b));
 }
 
 /* make-list: len (fixnum obj) and fill.  Pre-reserved: 3*len. */
@@ -646,13 +662,19 @@ void *lcat_slow_hreserved(void *r, void *hp, obj_t l, obj_t tail)
 void *slist_slow_hreserved(void *r, void *hp, obj_t s)
 {
   int32_t *pay = string_payload(s);
-  int32_t i = pay[0];
+  int32_t i = pay[0], k = 0;
+  int32_t cp[CHAR_RUN];
   obj_t res = SCM_NULL_OBJ;
   while (i > 0) {
     obj_t p;
+    if (k == 0) {
+      k = i < CHAR_RUN ? i : CHAR_RUN;
+      strpay_get_chars(pay, i - k, &cp[0], k);
+    }
     i--;
+    k--;
     hp = hreserved_pair(hp,
-                        (obj_t)(((uint64_t)(uint32_t)pay[1 + i] << 8) | 9),
+                        (obj_t)(((uint64_t)(uint32_t)cp[k] << 8) | 9),
                         res, &p);
     res = p;
   }
@@ -699,7 +721,7 @@ void *ssub_slow_hreserved(void *r, void *hp, obj_t s, obj_t b, obj_t e)
   bb = ck_index(b, 0, src[0]);
   n = ck_index(e, bb, src[0]) - bb;
   pay = (int32_t *)make_string_payload_raw(n);
-  if (n > 0) memcpy(pay + 1, src + 1 + bb, (size_t)n * 4);
+  strpay_copy(pay, 0, src, bb, n);
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
 
@@ -715,8 +737,8 @@ void *scat_slow_hreserved(void *r, void *hp, obj_t a, obj_t b)
   n = pa[0];
   m = pb[0];
   pay = (int32_t *)make_string_payload_raw((int64_t)n + m);
-  if (n > 0) memcpy(pay + 1, pa + 1, (size_t)n * 4);
-  if (m > 0) memcpy(pay + 1 + n, pb + 1, (size_t)m * 4);
+  strpay_copy(pay, 0, pa, 0, n);
+  strpay_copy(pay, n, pb, 0, m);
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
 
@@ -746,7 +768,7 @@ void *sappn_slow_hreserved(void *r, void *hp, void *slots, int32_t n)
   for (i = 0; i < n; i++) {
     int32_t *ps = string_payload(sv[i]);
     int32_t m = ps[0];
-    if (m > 0) memcpy(pay + 1 + at, ps + 1, (size_t)m * 4);
+    strpay_copy(pay, at, ps, 0, m);
     at += m;
   }
   return hreserved_wrap(r, hp, (void *)pay, string_type());
@@ -756,7 +778,8 @@ void *sappn_slow_hreserved(void *r, void *hp, void *slots, int32_t n)
 void *lstr_slow_hreserved(void *r, void *hp, obj_t l)
 {
   obj_t t = l;
-  int32_t n = 0, i;
+  int32_t n = 0, i, k;
+  int32_t cp[CHAR_RUN];
   int32_t *pay;
   /* a circular list stops at the longest string there can be */
   while (is_pair(t) && n < 268435455) {
@@ -766,9 +789,12 @@ void *lstr_slow_hreserved(void *r, void *hp, obj_t l)
   }
   if (t != SCM_NULL_OBJ) arg_error(l, "a list");
   pay = (int32_t *)make_string_payload_raw(n);
-  for (i = 0; i < n; i++) {
-    pay[1 + i] = (int32_t)(pair_car(l) >> 8);
-    l = pair_cdr(l);
+  for (i = 0; i < n; i += k) {
+    for (k = 0; k < CHAR_RUN && i + k < n; k++) {
+      cp[k] = (int32_t)(pair_car(l) >> 8);
+      l = pair_cdr(l);
+    }
+    strpay_put_chars(pay, i, &cp[0], k);
   }
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
@@ -776,15 +802,9 @@ void *lstr_slow_hreserved(void *r, void *hp, obj_t l)
 /* string-downcase.  Pre-reserved: 2. */
 void *sdwn_slow_hreserved(void *r, void *hp, obj_t s)
 {
-  int32_t *src, *pay;
-  int32_t n, i;
   ck_string(s);
-  src = string_payload(s);
-  n = src[0];
-  pay = (int32_t *)make_string_payload_raw(n);
-  /* the Unicode simple lowercase mapping, not an ASCII fold [cco] */
-  for (i = 0; i < n; i++) pay[1 + i] = char_to_lower(src[1 + i]);
-  return hreserved_wrap(r, hp, (void *)pay, string_type());
+  return hreserved_wrap(r, hp, strpay_downcase(string_payload(s)),
+                        string_type());
 }
 
 /* subutf8->string and substring->utf8, after Skint's s8tos and ssto8
@@ -802,57 +822,19 @@ void *s8tos_slow_hreserved(void *r, void *hp, obj_t b, obj_t s, obj_t e)
   const unsigned char *src =
     (const unsigned char *)(void *)(string_payload(b) + 1);
   int32_t bb = (int32_t)fx_val(s), ee = (int32_t)fx_val(e);
-  int32_t i, n = 0, len, k;
-  int32_t *pay;
-  for (i = bb; i < ee; i += k) {
-    k = 1;
-    if (src[i] >= 0x80) utf8_next(src + i, ee - i, &k);
-    n++;
-  }
-  pay = (int32_t *)make_string_payload_raw(n);
-  for (len = 0, i = bb; i < ee; len++) {
-    if (src[i] < 0x80) {
-      pay[1 + len] = (int32_t)src[i++];
-    } else {
-      pay[1 + len] = utf8_next(src + i, ee - i, &k);
-      i += k;
-    }
-  }
-  return hreserved_wrap(r, hp, (void *)pay, string_type());
+  return hreserved_wrap(r, hp,
+                        strpay_from_bytes((const char *)(src + bb),
+                                          (size_t)(ee - bb)),
+                        string_type());
 }
 
 void *ssto8_slow_hreserved(void *r, void *hp, obj_t s, obj_t b, obj_t e)
 {
   int32_t *src = string_payload(s);
   int32_t bb = (int32_t)fx_val(b), ee = (int32_t)fx_val(e);
-  int32_t i, at = 0;
-  int64_t total = 0;
   int32_t *raw;
-  unsigned char *pay;
-  for (i = bb; i < ee; i++) {
-    uint32_t c = (uint32_t)src[1 + i];
-    total += (c < 0x80) ? 1 : (c < 0x800) ? 2 : (c < 0x10000) ? 3 : 4;
-  }
-  raw = (int32_t *)make_bytevector_payload_raw(total);
-  pay = (unsigned char *)(void *)(raw + 1);  /* int32 length, then bytes */
-  for (i = bb; i < ee; i++) {
-    uint32_t c = (uint32_t)src[1 + i];
-    if (c < 0x80) {
-      pay[at++] = (unsigned char)c;
-    } else if (c < 0x800) {
-      pay[at++] = (unsigned char)(0xc0 | (c >> 6));
-      pay[at++] = (unsigned char)(0x80 | (c & 63));
-    } else if (c < 0x10000) {
-      pay[at++] = (unsigned char)(0xe0 | (c >> 12));
-      pay[at++] = (unsigned char)(0x80 | ((c >> 6) & 63));
-      pay[at++] = (unsigned char)(0x80 | (c & 63));
-    } else {
-      pay[at++] = (unsigned char)(0xf0 | (c >> 18));
-      pay[at++] = (unsigned char)(0x80 | ((c >> 12) & 63));
-      pay[at++] = (unsigned char)(0x80 | ((c >> 6) & 63));
-      pay[at++] = (unsigned char)(0x80 | (c & 63));
-    }
-  }
+  raw = (int32_t *)make_bytevector_payload_raw(strpay_bytes(src, bb, ee));
+  strpay_to_bytes(src, bb, ee, (char *)(void *)(raw + 1));
   return hreserved_wrap(r, hp, (void *)raw, bytevector_type());
 }
 
@@ -975,8 +957,12 @@ void *strn_slow_hreserved(void *r, void *hp, void *slots, int32_t n)
 {
   obj_t *sv = (obj_t *)slots;
   int32_t *pay = (int32_t *)make_string_payload_raw(n);
-  int32_t i;
-  for (i = 0; i < n; i++) pay[1 + i] = ck_char(sv[i]);
+  int32_t cp[CHAR_RUN];
+  int32_t i, k;
+  for (i = 0; i < n; i += k) {
+    for (k = 0; k < CHAR_RUN && i + k < n; k++) cp[k] = ck_char(sv[i + k]);
+    strpay_put_chars(pay, i, &cp[0], k);
+  }
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
 

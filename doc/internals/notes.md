@@ -624,7 +624,7 @@ emits it only from the case 2/4/8/16 branch, where mode 'a' is the hex variant
 of 'e'.
 
 The compiled library carries Skint's case tables, not its own: uprops, utolc,
-utouc and ufold in srt/scmrt.c are word-for-word the arrays in
+utouc and ufold in srt/unicode/srtc.c are word-for-word the arrays in
 opt/n_unicode.c, and ucase_to and uprop are the same binary search over them.
 The only differences are out of reach -- above U+10FFFF Skint answers -1 and
 the runtime answers the character -- and utotc is left out because nothing in
@@ -1858,3 +1858,27 @@ One frame past the limit has to fit in the red zone of 1024 words.  Two things k
 at most 1000 arguments, `ds-max-args`.  And the generator records how far above its base each procedure
 writes; one that goes further than the red zone allows checks the stack on entry.  `apply` makes a
 check of its own.
+
+### [50] What a character is, in one module of the compiled runtime
+
+`lib/skint/compile/srt/srtc.h`, `srt/unicode/srtc.c` and `srt/unicode/srtc.mvh`;
+`cups-dsmarv.scm`, `ds-srtc-includes`.
+
+The layout of a string was known all over `scmrt.c` and `scmi.c`, together with the encoding of the
+text outside the program.  Now `$srtc` has all of it: the payload of a string, the character classes
+and case mappings, UTF-8, and the calls of the operating system that take text.  It is the compiled
+runtime's `opt/n_unicode.c`, and like `$srtm` it is a module of its own so that a second
+implementation can stand in its place.  The interface says nothing about Unicode.  It promises that a
+payload begins with its length in characters, that an ASCII character is one byte of text, and that no
+character takes more than four.
+
+Loops over a string do not call `$srtc` for each character.  They take a run of characters into an
+array and work on that, or name the whole operation.  The generated code reads and writes a character
+through two macros of the module, so nothing is called there at all.
+
+Two procedures that handle strings call themselves, the reader of literals and the printer.  They keep
+no array in their frames: half a kilobyte more in each frame is six megabytes more of stack for the
+deepest literal allowed.
+
+A string port has a buffer of code points of its own, `cpbuf_t` in `scmrt.c`.  It used to be a string
+payload, which would have tied the ports to the layout.

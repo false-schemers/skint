@@ -15,9 +15,9 @@
 ;;;   * Predicates (is_pair, is_null, ...) return an i32 0/1 --
 ;;;     C's int, NOT a Scheme boolean.  Converting is scmi's job
 ;;;     (bool_obj).
-;;;   * Accessors (pair_car, vector_ref, string_get) return the
-;;;     raw value (obj, i32 count, or i32 codepoint); mutators
-;;;     (pair_set_car, block_set, string_put) return nothing.
+;;;   * Accessors (pair_car, vector_ref, string_len) return the
+;;;     raw value (obj, or i32 count); mutators (pair_set_car,
+;;;     block_set) return nothing.
 ;;;   * hend_* macros and hreserve capture the caller's $hp (and
 ;;;     $r) locals, exactly as n.h's macros capture hp/r.
 ;;;   * Everything is unchecked, like the NDEBUG side of n.h: the
@@ -39,7 +39,7 @@
 ;;;   mtags TYPED=0 PACKED=1 CLOSURE=2 VECTOR=3;
 ;;;   pair hdr 19 (packed 2), box hdr 11 (packed 1),
 ;;;   vector hdr (len<<3)|7, string = native wrapper (even header
-;;;   is the cxtype address) around {i32 len; i32 chars[]}.
+;;;   is the cxtype address) around $srtc's {i32 len; ...}.
 
 (interface $scmn
 
@@ -285,8 +285,8 @@
   ;; Strings (n.h: STRING_NTAG, string_data, string_len, ...)
   ;; ================================================================
   ;; A string is a native wrapper: cell 0 holds a malloc'd payload
-  ;; {i32 len; i32 chars[]}, one int32 codepoint per char (the
-  ;; scmrt.c strpay_t layout, = Skint's int* sdata).
+  ;; that begins with an i32 length in characters.  What follows the
+  ;; length is $srtc's to know.
 
   (macro $is_string ($o)
     (effect () -> (i32))
@@ -304,20 +304,7 @@
     (effect () -> (i32))
     (i32.load offset 0 ($scmn:string_data $o)))
 
-  ;; string_get(o, i): codepoint of char i, as i32
-  (macro $string_get ($o $i)
-    (effect () -> (i32))
-    (i32.load (ptr.add ($scmn:string_data $o)
-                       (i32.add (i32.const 4)
-                                (i32.shl $i (i32.const 2))))))
-
-  ;; string_put(o, i, c): set char i to codepoint c (i32)
-  (macro $string_put ($o $i $c)
-    (effect () -> ())
-    (i32.store (ptr.add ($scmn:string_data $o)
-                        (i32.add (i32.const 4)
-                                 (i32.shl $i (i32.const 2))))
-               $c))
+  ;; string_get and string_put are $srtc's, as the layout is
 
   ;; words to reserve for a string wrapper (the payload is malloc'd)
   (macro $string_bsz ()

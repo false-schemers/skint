@@ -99,13 +99,10 @@
   (func $eqv_p (param $a i64) (param $b i64) (result i32))
 
   ;; string support for the $scmn/$scmi libraries: the cxtype address to
-  ;; use as a string wrapper's header word, and payload allocation
-  ;; (malloc'd {i32 length, i32 chars[]}; one int32 codepoint per
-  ;; char).  The 2-word wrapper itself is allocated by compiled code
-  ;; on the GC heap and finalized by the collector.
+  ;; use as a string wrapper's header word.  The payload is $srtc's; the
+  ;; 2-word wrapper itself is allocated by compiled code on the GC heap
+  ;; and finalized by the collector.
   (func $string_type (result i64))
-  (func $make_string_payload (param $len i32) (param $fill i32)
-        (result ptr))
 
   ;; minimal text output to stdout: renders the core object graph
   ;; (fixnum flonum boolean char string pair vector box null);
@@ -176,18 +173,6 @@
   (func $argv_entry_payload (param $i i32) (result ptr))
   (func $current_jiffy (result i64))
   (func $current_second (result i64))
-  ;; the Unicode character database (scmrt.c): classification and case.
-  ;; digit_value answers -1 when the character is not a digit; the case
-  ;; operations answer the character itself when it has no mapping.
-  (func $char_is_alpha (param $c i32) (result i32))
-  (func $char_is_numeric (param $c i32) (result i32))
-  (func $char_is_space (param $c i32) (result i32))
-  (func $char_is_upper (param $c i32) (result i32))
-  (func $char_is_lower (param $c i32) (result i32))
-  (func $char_digit_value (param $c i32) (result i32))
-  (func $char_to_upper (param $c i32) (result i32))
-  (func $char_to_lower (param $c i32) (result i32))
-  (func $char_to_fold (param $c i32) (result i32))
   (func $set_argv (param $argc i32) (param $argv ptr))
   (func $command_line (result i64))
   (func $values_tag (result i64))

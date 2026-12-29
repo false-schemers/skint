@@ -21,6 +21,7 @@
 #if defined(__WCPL__)
 #pragma module "srtm"
 #include "scmrt.h"
+#include "srtc.h"
 #include "dn.h"
 #endif
 
@@ -90,7 +91,7 @@
 #define n2s_slow_hreserved     srtm_n2s_slow_hreserved
 /* $scmrt payload services */
 #define str_num_bytes      scmrt_str_num_bytes
-#define strpay_from_ascii  scmrt_strpay_from_ascii
+#define strpay_from_bytes  srtc_strpay_from_bytes
 #define arg_error          scmrt_arg_error
 #define string_type        scmrt_string_type
 #endif
@@ -162,7 +163,7 @@ static int64_t fx_val(obj_t o)
 #if !defined(__WCPL__)
 /* $scmrt services (renamed by the block above) */
 char *str_num_bytes(obj_t o);
-void *strpay_from_ascii(const char *s, size_t n);
+void *strpay_from_bytes(const char *s, size_t n);
 void *arg_error(obj_t bad, const char *what);
 void *domain_error(const char *msg);
 obj_t string_type(void);
@@ -224,7 +225,7 @@ void *number_to_string(obj_t o, obj_t ro)
   } else if (dntostr(buf, sizeof(buf), flo_val(o), radix) == NULL) {
     domain_error("argument is not a valid radix for inexact number");
   }
-  return (void *)strpay_from_ascii(buf, strlen(buf));
+  return strpay_from_bytes(buf, strlen(buf));
 }
 
 /* ------------------------------------------------------------------ */

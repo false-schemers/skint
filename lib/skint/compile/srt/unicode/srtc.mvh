@@ -1,0 +1,42 @@
+;;; srtc.mvh -- $srtc, the characters and strings of the Scheme runtime,
+;;; over the whole of Unicode.
+;;;
+;;; A character is a code point and a string's payload is
+;;; {i32 len; i32 chars[]}, one i32 for each character.  This module is
+;;; the only one that knows the second half of that: everything else
+;;; reads the length, which $scmn has a macro for, and comes here for
+;;; the characters.  srt/srtc.h has the services C calls, and tells what
+;;; an implementation of this interface has to keep to.
+;;;
+;;; Its macros use $scmn's and $scmi's use them, so it is included
+;;; between the two.  [cco]
+
+(interface $srtc
+
+  ;; string_get(o, i): codepoint of char i, as i32
+  (macro $string_get ($o $i)
+    (effect () -> (i32))
+    (i32.load (ptr.add ($scmn:string_data $o)
+                       (i32.add (i32.const 4)
+                                (i32.shl $i (i32.const 2))))))
+
+  ;; string_put(o, i, c): set char i to codepoint c (i32)
+  (macro $string_put ($o $i $c)
+    (effect () -> ())
+    (i32.store (ptr.add ($scmn:string_data $o)
+                        (i32.add (i32.const 4)
+                                 (i32.shl $i (i32.const 2))))
+               $c))
+
+  ;; classification and case.  digit_value answers -1 when the character
+  ;; is not a digit; the case operations answer the character itself when
+  ;; it has no mapping.
+  (func $char_is_alpha (param $c i32) (result i32))
+  (func $char_is_numeric (param $c i32) (result i32))
+  (func $char_is_space (param $c i32) (result i32))
+  (func $char_is_upper (param $c i32) (result i32))
+  (func $char_is_lower (param $c i32) (result i32))
+  (func $char_digit_value (param $c i32) (result i32))
+  (func $char_to_upper (param $c i32) (result i32))
+  (func $char_to_lower (param $c i32) (result i32))
+  (func $char_to_fold (param $c i32) (result i32)))

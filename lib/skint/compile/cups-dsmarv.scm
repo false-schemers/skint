@@ -1242,6 +1242,15 @@
       '((include system $dn)
         (include system $srtm))))
 
+;; $srtc is what a character is: the layout of a string, the character
+;; classes, and the encoding of text outside the program.  It is a module
+;; of its own so that it can come in two implementations as $srtm does,
+;; one over the whole of Unicode and one over 8-bit characters; there is
+;; only the first of them so far.  Its macros use $scmn's and $scmi's
+;; macros use them, so its line goes between those two. [cco]
+(define (ds-srtc-includes)
+  '((include system $unicode $srtc)))
+
 ;; The runtime entry points $srtm owns rather than $scmrt.  Written down
 ;; as a list, because the IL spells a call by its name alone and the
 ;; module it belongs to is exactly what the split decides.
@@ -5238,7 +5247,9 @@
     (append
      (list
       '(include system $scmrt)
-      '(include $scmn)
+      '(include $scmn))
+     (ds-srtc-includes)
+     (list
       '(include system $scmi))
      ;; $srtm last: its macro bodies name $scmi's own machinery -- the
      ;; ac_scratch result cell, the message fragments, the fixnum

@@ -151,11 +151,13 @@ whether the host holds them exactly or as flonums.
 
 Turning the module into an executable needs MARV, which is not part of this
 tree. The runtime the module is written against is, under `srt/`: `scmrt` is
-the runtime kernel, `scmn` the object primitives, `scmi` the instruction
-macros. Each is a MARV header, and `scmrt` and `scmi` have companion C files
-that MARV compiles at link time. MARV has to be told where they are, as both a
-library and an include path, and `srt/` is found beside this file. Nothing in
-the compiler reads `srt/`; it is there for the link step.
+the runtime kernel, `scmn` the object primitives, `srtc` the characters and
+strings, `scmi` the instruction macros, `dn` the text of numbers, and `srtm` the
+arithmetic. Each is a MARV header, and all but `scmn` have companion C files
+that MARV compiles at link time. `srt/unicode/` and `srt/tower/` hold the
+modules that depend on a feature of the program. MARV has to be told where they
+are, as both a library and an include path, and `srt/` is found beside this
+file. Nothing in the compiler reads `srt/`; it is there for the link step.
 
 ### The language a compiled program is written in
 
