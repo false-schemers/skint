@@ -21,8 +21,9 @@
 ;;;   * fold-case is tracked in a local variable -- compiled
 ;;;     ports have no fold-case slot (Skint uses port slots).
 ;;;   * the \\x escape caps come from current s.scm: at most
-;;;     max-char-hex-digits (6) digits, value <= max-char-code
-;;;     (#x10FFFF); labels are looked up by their digits.
+;;;     max-char-hex-digits digits, value <= max-char-code, which
+;;;     are 6 and #x10FFFF, or 2 and #xFF without full-unicode;
+;;;     labels are looked up by their digits.
 ;;;   * only #u8(...) constructs a vector (a bytevector); the
 ;;;     other numerical vector types and #e/#i exactness have no
 ;;;     compiled-runtime objects and raise a read error.
@@ -61,6 +62,12 @@
           (only (scheme char) string-foldcase
             char-whitespace? char-numeric? char-alphabetic?))
   (export read)
+  ;; how far \x escapes go, as in current s.scm
+  (cond-expand
+    [full-unicode
+     (begin (define max-char-code #x10FFFF) (define max-char-hex-digits 6))]
+    [else
+     (begin (define max-char-code #xFF) (define max-char-hex-digits 2))])
   (begin
 
     ;; -- read errors: raise a base error object (see header note).
@@ -84,8 +91,6 @@
       (loc shared-ref-loc))
 
     (define opt-fold-case #f)         ; no number tower in this runtime
-    (define max-char-code #x10FFFF)   ; Unicode range, as in current s.scm
-    (define max-char-hex-digits 6)
 
     (define (%reverse! l)
       (let loop ([l l] [r '()])
@@ -248,7 +253,14 @@
                            [(page) #\page]
                            [(return) #\return]
                            [else (r-error p "unknown #\\ name" name)])))]
-                  [else (read-char p) c])))
+                  [else
+                   (read-char p)
+                   ;; the first of the bytes of a character over 8 bits is not
+                   ;; the character: Skint without Unicode stops here too [cco]
+                   (when (and (< max-char-code 256) (char<=? #\x80 c)
+                              (not (char-delimiter? (peek-char p))))
+                     (r-error p "invalid delimiter"))
+                   c])))
 
         ;; [cco] Forward accumulation, not (cons form (recur (sub-read #f))).
         ;; The recursion was a frame per element, and a compiled program's

@@ -1527,25 +1527,18 @@ change, and the limit still bounds the car direction, which is what it is for.
 
 ### [38] A symbol whose name holds U+0000
 
-`scmrt.c` in the compiled runtime: the static datum reader's symbol case, `string_to_symbol`,
-and `pr_bars`.
+`scmrt.c` in the compiled runtime: `intern_bytes`, `symbol_to_string`, the static datum reader's
+symbol case, and the printer's symbol case.
 
-A symbol's name is stored as UTF-8 in a table whose entries are also read as C strings, so a
-name holding U+0000 needs a spelling without a zero byte. `string_to_symbol` writes the
-overlong `C0 80` for it, which `utf8_at` decodes back to zero because it checks nothing, and
-the name survives every measurement that uses `strlen`.
+A symbol's name is the bytes of its text, and the table of names has the length of each beside it.
+Everything that takes a name takes its length from there, so a zero byte in a name is a byte like any
+other: `|a\x0;b|` written as a literal and `string->symbol` of the same string intern the same three
+bytes. `pr_bars` writes a zero as `\x0;`, and tab, newline and return by their escapes, as
+`wrdatum1` does, so the two printers spell one name alike.
 
-The reader did not. A symbol literal written between bars reached the runtime as a counted
-byte string and was interned exactly as it came, so `|a\x0;b|` was stored as three bytes with
-a zero in the middle. `symbol_to_string` then measured it with `strlen` and answered `a`, and
-the literal was not `eq?` to the same name built by `string->symbol`, the two being different
-byte strings. One name had two spellings, which is the part that matters: interning is what
-makes two occurrences of a name one object.
-
-The literal case now writes the same overlong form, so both routes intern the same bytes.
-`pr_bars` gained the escapes `wrdatum1` has had -- the replacement for U+0000 and for tab,
-newline and return -- so the two printers spell one name alike, and a symbol holding a zero
-prints as `|a\x0;b|` rather than with a zero byte in the output.
+Names were measured with `strlen` at first, which cut a name at the zero. The zero was then stored as
+the overlong UTF-8 form `C0 80`, which kept `strlen` and worked, but only for as long as names were
+decoded as UTF-8. In a program of 8-bit characters (note [50]) it would have been two characters.
 
 The interpreter needs none of this: its string blocks carry an explicit character count
 beside the payload, so a zero in the middle is an ordinary character there.
@@ -1884,3 +1877,19 @@ A port holds bytes, as Skint's do, and `portpay_t` in `scmrt.c` has one buffer o
 port.  A string port has its text there encoded as in a file, so it is read by the code that reads
 files, and a string written to it is encoded as a whole.  `get-output-string` decodes what was collected and
 `get-output-bytevector` copies it, whichever of the two kinds the port is.
+
+There are two implementations, and the program's features choose between them: `srt/unicode/srtc.c` for
+`full-unicode` and `srt/srtc.c` without it.  The second one is a Skint built without `OPT_UNICODE`.  A
+character is a byte, nothing is decoded or encoded, the C library says what is a letter, and Windows
+gets its ANSI calls.  What the generated code has to know is in the two `srtc.mvh`: how to reach a
+character of a string, and the greatest character code, which `integer->char` checks against.
+
+The compiler has to read the source of such a program as bytes too, or `"é"` would have one character
+in a literal and two when the same text is read from a file.  A host with Unicode cannot be given the
+bytes as they are.  Its reader would take some of them for letters and others for spaces, and would
+let through what a Skint without Unicode refuses.  So `cp-source-text` in `cups-front.scm` puts a
+stand-in for each byte above 127, a code point from D880 to D8FF: these are in no character class, and
+no valid program has them.  `cp-source-bytes!` puts the bytes back into each form that was read.  The
+files that `include` names are read by the expander, which is the interpreter's own; `source-file-reader`
+in `t.scm` is the parameter through which the compiler gets at them.  A file of nothing but ASCII is read
+by the host as it always was.

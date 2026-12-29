@@ -2053,11 +2053,18 @@
           (reverse! sexps)
           (loop (cons s sexps))))))
 
+; how a file of code is read; (skint compile) sets it while it expands a program
+; whose characters are not the interpreter's own [cco]
+(define source-file-reader
+  (make-parameter
+    (lambda (filepath ci?)
+      (call-with-input-file filepath
+        (lambda (port)
+          (when ci? (set-port-fold-case! port #t))
+          (read-port-sexps port))))))
+
 (define (read-file-sexps filepath ci?)
-  (call-with-input-file filepath
-    (lambda (port) 
-      (when ci? (set-port-fold-case! port #t))
-      (read-port-sexps port))))
+  ((source-file-reader) filepath ci?))
 
 ; used in cond-expand feature tests only
 (define (library-available? lib env)

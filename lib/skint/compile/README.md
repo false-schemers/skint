@@ -125,6 +125,19 @@ checked and a program that breaks one reports it and exits. Leaving `debug` out
 compiles the assumptions away, which is the state a C program reaches by
 defining `NDEBUG`.
 
+`full-unicode` decides what a character is. With it a character is a Unicode
+code point, and text outside the program is UTF-8. Without it a character is one
+of 256 and a string is a sequence of bytes, as in a Skint built without Unicode:
+text passes through the program as the bytes it consists of, only ASCII letters
+have a case, and file names go to Windows in its ANSI code page. The program is
+smaller by the character tables and faster where it works with strings. Its
+source files are read as bytes too, so a character above ASCII in a UTF-8 source
+is as many characters of a string literal as it has bytes. It is an error for a
+program without `full-unicode` to contain a character above 255, such as
+`"\x3bb;"`, or to follow `#\` with a character above ASCII; `#\xe9` is the way
+to write one. A program given as a port or as a list of forms has the characters
+it was read with.
+
 ### What it emits
 
 The module is named `$ds$program`. The name is fixed rather than taken from the
@@ -154,8 +167,9 @@ tree. The runtime the module is written against is, under `srt/`: `scmrt` is
 the runtime kernel, `scmn` the object primitives, `srtc` the characters and
 strings, `scmi` the instruction macros, `dn` the text of numbers, and `srtm` the
 arithmetic. Each is a MARV header, and all but `scmn` have companion C files
-that MARV compiles at link time. `srt/unicode/` and `srt/tower/` hold the
-modules that depend on a feature of the program. MARV has to be told where they
+that MARV compiles at link time. `srtc` and `srtm` come in two versions: the ones
+in `srt/unicode/` and `srt/tower/` are for programs that have `full-unicode` and
+`full-numeric-tower` among their features. MARV has to be told where they
 are, as both a library and an include path, and `srt/` is found beside this
 file. Nothing in the compiler reads `srt/`; it is there for the link step.
 

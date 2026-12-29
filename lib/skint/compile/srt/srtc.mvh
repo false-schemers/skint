@@ -1,0 +1,40 @@
+;;; srtc.mvh -- $srtc, the characters and strings of the Scheme runtime,
+;;; over 8-bit characters.
+;;;
+;;; A character is a byte and a string's payload is {i32 len; u8 chars[]}.
+;;; This is what a program compiled without full-unicode among its
+;;; features gets; srt/unicode/srtc.mvh is the other implementation, and
+;;; tells what this module is for.  [cco]
+
+(interface $srtc
+
+  ;; the greatest character code, as i64
+  (macro $char_limit ()
+    (effect () -> (i64))
+    (i64.const 255))
+
+  ;; string_get(o, i): code of char i, as i32
+  (macro $string_get ($o $i)
+    (effect () -> (i32))
+    (i32.load8_u (ptr.add ($scmn:string_data $o)
+                          (i32.add (i32.const 4) $i))))
+
+  ;; string_put(o, i, c): set char i to code c (i32)
+  (macro $string_put ($o $i $c)
+    (effect () -> ())
+    (i32.store8 (ptr.add ($scmn:string_data $o)
+                         (i32.add (i32.const 4) $i))
+                $c))
+
+  ;; classification and case.  digit_value answers -1 when the character
+  ;; is not a digit; the case operations answer the character itself when
+  ;; it has no mapping.
+  (func $char_is_alpha (param $c i32) (result i32))
+  (func $char_is_numeric (param $c i32) (result i32))
+  (func $char_is_space (param $c i32) (result i32))
+  (func $char_is_upper (param $c i32) (result i32))
+  (func $char_is_lower (param $c i32) (result i32))
+  (func $char_digit_value (param $c i32) (result i32))
+  (func $char_to_upper (param $c i32) (result i32))
+  (func $char_to_lower (param $c i32) (result i32))
+  (func $char_to_fold (param $c i32) (result i32)))

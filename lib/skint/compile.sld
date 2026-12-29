@@ -44,7 +44,10 @@
 ;;;                 expression; a caller that wants the assumptions
 ;;;                 compiled away leaves it out.  Library tests,
 ;;;                 (library (srfi 1)) and friends, are answered
-;;;                 separately, from clib/.
+;;;                 separately, from clib/.  Without `full-unicode' the
+;;;                 program is linked with the 8-bit runtime: a
+;;;                 character is a byte, and source files are read as
+;;;                 bytes too.
 ;;;
 ;;; INPUT and OUTPUT filenames are used exactly as given, so they mean
 ;;; what they would to any other tool: the working directory decides.
@@ -96,7 +99,8 @@
           ;; escape is not recognised.  body is a core form, which a library
           ;; body does not have unless it says so.  [cco]
           (only (skint) string->id id->string body fixnum? flonum?
-            void list* list-head string-position directory-separator)
+            void list* list-head string-position directory-separator
+            box? unbox set-box! set-port-fold-case!)
           (only (skint hidden)
             immediate-hash
             ;; the expander
@@ -127,11 +131,17 @@
             ;; what "improper quote form" was reporting.  [cco]
             record-case
             ;; reading, writing and reporting
-            read-code-sexp read-file-sexps sexp-match? symbol-append
+            read-code-sexp read-file-sexps source-file-reader read-error
+            sexp-match? symbol-append
             gensym features x-error c-error
             andmap ormap list1? list2+?
             ))
   (export compile-program cp-optimize cp-stack-pages cp-features)
+  ;; the characters of the interpreter this library runs in: one without
+  ;; Unicode reads a source as bytes already.  [cco]
+  (cond-expand
+    [full-unicode (begin (define *host-unicode?* #t))]
+    [else (begin (define *host-unicode?* #f))])
   (include "compile/cups-base.scm")
   (include "compile/cups-signatures.scm")
   (include "compile/cups-passes.scm")

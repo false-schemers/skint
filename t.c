@@ -1167,9 +1167,13 @@ char *t_code[] = {
   "%1n,,#0.2,.1,&2{%1${:1,@(y14:read-code-sexp)[01},.0R8?{.1A9]2}.1,.1c,:"
   "0^[21}.!0.0^_1[11",
 
+  "C", 0,
+  "${&0{%2.1,&1{%1:0?{t,.1P79}.0,@(y15:read-port-sexps)[11},.1,@(y20:call"
+  "-with-input-file)[22},@(y14:make-parameter)[01}@!(y18:source-file-read"
+  "er)",
+
   "P", "read-file-sexps",
-  "%2.1,&1{%1:0?{t,.1P79}.0,@(y15:read-port-sexps)[11},.1,@(y20:call-with"
-  "-input-file)[22",
+  "%2.1,.1,${@(y18:source-file-reader)[00}[22",
 
   "P", "library-available?",
   "%2${.2,@(y9:listname?)[01}~?{f]2}${'(y4:peek),.3,.5[02}Y2?{t]2}.0,@(y1"

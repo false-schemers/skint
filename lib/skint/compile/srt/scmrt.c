@@ -1631,21 +1631,13 @@ static obj_t rds_sexp_rec(rds_t *s)
       return native_obj(&string_cxtype, (void *)pay);
     }
     case 'y': {
-      /* [cco] a literal name's bytes are taken as they come, except that a
-         U+0000 becomes the overlong C0 80 that string_to_symbol writes: the
-         two spellings of one name must intern to the same symbol, and a raw
-         NUL also cut the name at symbol_to_string's strlen -- notes.md [38] */
-      size_t n = rds_size_tok(s), i, m = 0;
-      char *buf = (char *)malloc(2 * n + 1);
+      /* [cco] the bytes of the name, a null like any other -- notes.md [38] */
+      size_t n = rds_size_tok(s), i;
+      char *buf = (char *)malloc(n + 1);
       obj_t sym;
       if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
-      for (i = 0; i < n; i++) {
-        char c = (char)rds_char_tok(s);
-        if (c == 0) { buf[m++] = (char)0xc0; buf[m++] = (char)0x80; }
-        else buf[m++] = c;
-      }
-      buf[m] = '\0';
-      sym = intern_bytes(buf, m);
+      for (i = 0; i < n; i++) buf[i] = (char)rds_char_tok(s);
+      sym = intern_bytes(buf, n);
       free(buf);
       return sym;
     }
@@ -2457,25 +2449,20 @@ static void pr_cp(prsink_t *sk, int32_t cp)
   else fp_putcp(sk->fp, cp);
 }
 
-/* [cco] one character of the text s starting at *pi, advancing *pi past it.
-   The terminating null continues no sequence, so there is no reading past it. */
-static int32_t char_at(const char *s, int32_t *pi)
+static void pr_text(prsink_t *sk, const char *s, size_t n)
 {
-  int32_t k, c = char_next((const unsigned char *)s + *pi, 4, &k);
-  *pi = *pi + k;
-  return c;
+  if (sk->sp) {
+    unsigned char *to = port_room(sk->sp, (int64_t)n);
+    if (n > 0) memcpy((void *)to, (void *)s, n);
+    sk->sp->fill = sk->sp->fill + (int32_t)n;
+  } else {
+    fwrite(s, 1, n, sk->fp);
+  }
 }
 
 static void pr_str(prsink_t *sk, const char *s)
 {
-  if (sk->sp) {
-    size_t n = strlen(s);
-    unsigned char *to = port_room(sk->sp, (int64_t)n);
-    memcpy((void *)to, (void *)s, n);
-    sk->sp->fill = sk->sp->fill + (int32_t)n;
-  } else {
-    fputs(s, sk->fp);
-  }
+  pr_text(sk, s, strlen(s));
 }
 
 /* ---- does a symbol name print without vertical bars? -------------
@@ -2521,9 +2508,10 @@ static int sym_ci5(const char *a, const char *b)
   return 1;
 }
 
-static int sym_is_clean(const char *s)
+/* these take the length of a name, which may have a null in it */
+static int sym_is_clean(const char *s, size_t n)
 {
-  size_t n = strlen(s), i;
+  size_t i;
   if (n < 1) return 0;
   for (i = 0; i < n; i++)
     if (sym_class((unsigned char)s[i]) == 0) return 0;
@@ -2542,9 +2530,10 @@ static int sym_is_clean(const char *s)
 
 /* R7RS 6.13.3: a name with a byte above ASCII is barred whatever
    sym_is_clean says of it. */
-static int sym_is_ascii(const char *s)
+static int sym_is_ascii(const char *s, size_t n)
 {
-  for (; *s; s++) if ((unsigned char)*s >= 128) return 0;
+  size_t i;
+  for (i = 0; i < n; i++) if ((unsigned char)s[i] >= 128) return 0;
   return 1;
 }
 
@@ -2552,12 +2541,14 @@ static int sym_is_ascii(const char *s)
    point into either sink correctly, and only | and a backslash are escaped --
    R7RS 7.1.1 lets a <symbol element> be any other character, so the rest goes
    through as it is. */
-static void pr_bars(prsink_t *sk, const char *s)
+static void pr_bars(prsink_t *sk, const char *s, size_t n)
 {
-  int32_t i = 0;
+  size_t i = 0;
   pr_str(sk, "|");
-  while (s[i]) {
-    int32_t cp = char_at(s, &i);
+  while (i < n) {
+    int32_t k, cp = char_next((const unsigned char *)s + i,
+                              n - i < 4 ? (int32_t)(n - i) : 4, &k);
+    i = i + (size_t)k;
     /* [cco] the six Skint escapes, so the two printers spell one name alike */
     if (cp == 0) { pr_str(sk, "\\x0;"); continue; }
     if (cp == 9) { pr_str(sk, "\\t"); continue; }
@@ -2654,10 +2645,13 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
     if (itag == 4) {                                   /* symbol */
       size_t idx = (size_t)(o >> 8);
       if (idx >= rt_syms_len) pr_str(sk, "#<symbol>");
-      else if (writep && !(sym_is_clean(rt_syms[idx])
-                           && sym_is_ascii(rt_syms[idx])))
-        pr_bars(sk, rt_syms[idx]);
-      else pr_str(sk, rt_syms[idx]);
+      else {
+        const char *s = rt_syms[idx];
+        size_t n = (size_t)rt_symlen[idx];
+        if (writep && !(sym_is_clean(s, n) && sym_is_ascii(s, n)))
+          pr_bars(sk, s, n);
+        else pr_text(sk, s, n);
+      }
       return;
     }
     if (itag == 5) { pr_str(sk, "#<void>"); return; }
@@ -3017,11 +3011,10 @@ int32_t bytevector_u8_ref(obj_t o, int32_t i)
 
 void *symbol_to_string(obj_t o)
 {
-  const char *name;
+  size_t idx = (size_t)(o >> 8);
   if ((o & (obj_t)0xffffffff000000ffULL) != (obj_t)17
-      || (size_t)(o >> 8) >= rt_syms_len) arg_error(o, "a symbol");
-  name = rt_syms[(size_t)(o >> 8)];
-  return strpay_from_bytes(name, strlen(name));
+      || idx >= rt_syms_len) arg_error(o, "a symbol");
+  return strpay_from_bytes(rt_syms[idx], (size_t)rt_symlen[idx]);
 }
 
 /* a string argument's payload, of any object at all [cco] */
@@ -3037,29 +3030,9 @@ obj_t string_to_symbol(obj_t o)
 {
   int32_t *p = str_arg(o);
   char *buf = (char *)malloc((size_t)(p[0] > 0 ? p[0] : 1) * 4 + 1);
-  size_t n, i, z = 0;
   obj_t s;
   if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
-  n = strpay_to_bytes(p, 0, p[0], buf);
-  /* [cco] U+0000 as the overlong C0 80: rt_syms is NUL-terminated and
-     char_next is lenient.  Each one was a character of one byte, so there is
-     room for the second. */
-  for (i = 0; i < n; i++) if (buf[i] == 0) z++;
-  if (z > 0) {
-    i = n;
-    n = n + z;
-    while (z > 0) {
-      i--;
-      if (buf[i] == 0) {
-        buf[i + z] = (char)0x80;
-        z--;
-        buf[i + z] = (char)0xc0;
-      } else {
-        buf[i + z] = buf[i];
-      }
-    }
-  }
-  s = intern_bytes(buf, n);
+  s = intern_bytes(buf, strpay_to_bytes(p, 0, p[0], buf));
   free(buf);
   return s;
 }
@@ -3086,7 +3059,7 @@ double dpow(double a, double b)
 /* compiled code ($scmn:hpushptr over $scmrt:port_type), except      */
 /* the immortal standard ports, which live in the static area.       */
 
-/* string obj -> malloc'd NUL-terminated UTF-8 bytes (filenames,
+/* string obj -> malloc'd NUL-terminated bytes of its text (filenames,
    environment names, %system commands) */
 char *str_obj_bytes(obj_t o)
 {
@@ -3456,7 +3429,7 @@ void flush_port(obj_t o)
 }
 
 /* Refill a text input file port's buffer, keeping whatever is still
-   undecoded at the front (a UTF-8 sequence may straddle a read).
+   undecoded at the front (a character's bytes may straddle a read).
    Answers 1 while a byte is available, 0 at end of file. [cco] */
 static int port_fill(portpay_t *p)
 {
@@ -3675,7 +3648,7 @@ int32_t port_peek_char(obj_t o)
    The constituent set is the clib reader's own char-constituent?,
    not Skint's ASCII inisub table, so a non-ASCII identifier reads
    here exactly as it did before.  Under #!fold-case the folding is
-   ASCII-only, where Skint folds the whole of Unicode. [cco] */
+   ASCII-only, where a Unicode Skint folds the whole of Unicode. [cco] */
 
 static int ra_space(int32_t c)
 {
@@ -3781,8 +3754,9 @@ obj_t read_ahead(obj_t port, obj_t fold)
         if (buf[i] >= 65 && buf[i] <= 90) buf[i] = buf[i] + 32;
       }
     }
-    s = ra_bytes(buf, len);
-    res = intern_sym((void *)s);
+    s = (char *)malloc((size_t)len * 4);
+    if (!s) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+    res = intern_bytes(s, chars_to_bytes(buf, len, s));
     free(s);
   }
   free(buf);
@@ -3805,7 +3779,7 @@ void port_write_char(obj_t o, int32_t cp)
   if (p->kind == PORT_BOUT) { port_putbyte(p, cp & 0xFF); return; }
   if (p->kind == PORT_FOUT) {
     /* write-u8 is write-char of that code point, so a binary port writes
-       the byte and a textual one its UTF-8. [cco] */
+       the byte and a textual one its text. [cco] */
     if (p->bin) { fputc((int)(cp & 0xFF), p->fp); return; }
     fp_putcp(p->fp, cp);
     return;

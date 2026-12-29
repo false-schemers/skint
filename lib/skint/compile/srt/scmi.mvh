@@ -1109,13 +1109,13 @@
       (local.set $ac ($scmn:fixnum_obj ($scmn:get_char (local.get $ac))))))
 
   ;; integer->char
-  ;; [cco] the character tables are not made for other codes
+  ;; [cco] $srtc says how far character codes go
   (macro $itoc ()
     (locals ($c i64))
     (effect () -> ())
     (seq
       (local.set $c (local.get $ac))
-      (if (i64.gt_u ($scmi:ixval (local.get $c)) (i64.const 1114111))
+      (if (i64.gt_u ($scmi:ixval (local.get $c)) ($srtc:char_limit))
         (then ($scmi:fail (local.get $c) (i32.const 9))))
       (local.set $ac ($scmn:char_obj ($scmn:get_fixnum (local.get $c))))))
 
@@ -1167,8 +1167,8 @@
                        (i64.ge_u ($scmn:get_char (local.get $ac))
                                  ($scmn:get_char (local.get $y)))))))
 
-  ;; char-upcase / char-downcase / char-foldcase: the Unicode simple case
-  ;; mappings, from $srtc.  These used to test 97..122 and
+  ;; char-upcase / char-downcase / char-foldcase: the simple case mappings
+  ;; of $srtc.  These used to test 97..122 and
   ;; 65..90 inline, and char-foldcase was char-downcase, so every mapping
   ;; outside ASCII was wrong even though a character here is a code point.
   (macro $cupc ()
@@ -2006,9 +2006,7 @@
     ($scmi:sdwn_to (ref.data $scmi:ac_scratch))
     (local.set $ac (i64.load offset 0 (ref.data $scmi:ac_scratch)))))
 
-  ;; char classes (ASCII; codepoints >= 128 count as alphabetic)
-  ;; char-alphabetic? used to answer true for EVERY code point at or above
-  ;; 128, so a snowman and an emoji were letters.  It is a table lookup now.
+  ;; char classes, from $srtc
   (macro $calphap ()
     (effect () -> ())
     (seq

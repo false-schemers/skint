@@ -1244,12 +1244,15 @@
 
 ;; $srtc is what a character is: the layout of a string, the character
 ;; classes, and the encoding of text outside the program.  It is a module
-;; of its own so that it can come in two implementations as $srtm does,
-;; one over the whole of Unicode and one over 8-bit characters; there is
-;; only the first of them so far.  Its macros use $scmn's and $scmi's
-;; macros use them, so its line goes between those two. [cco]
+;; of its own so that it can come in two implementations as $srtm does:
+;; srt/unicode/srtc.c over the whole of Unicode, for a program that has
+;; full-unicode among its features, and srt/srtc.c over 8-bit characters.
+;; Its macros use $scmn's and $scmi's macros use them, so its line goes
+;; between those two. [cco]
 (define (ds-srtc-includes)
-  '((include system $unicode $srtc)))
+  (if (cp-full-unicode?)
+      '((include system $unicode $srtc))
+      '((include system $srtc))))
 
 ;; The runtime entry points $srtm owns rather than $scmrt.  Written down
 ;; as a list, because the IL spells a call by its name alone and the
@@ -1296,6 +1299,15 @@
   (let ([h (number->string n 16)])
     (string-append (make-string (max 0 (- w (string-length h))) #\0) h)))
 
+;; the code of a character of the program, which has to be one that its
+;; runtime can hold [cco]
+(define (ds-char-code c)
+  (let ([cp (char->integer c)])
+    (if (or (<= cp 255) (cp-full-unicode?))
+        cp
+        (ds-die "this character is not an 8-bit one, and the program is compiled without full-unicode"
+                c))))
+
 (define (rds-char cp port)
   (cond [(and (>= cp 33) (<= cp 126) (not (= cp 37)))
          (write-char (integer->char cp) port)]
@@ -1303,8 +1315,9 @@
         [(<= cp 65535) (display "%u" port) (display (hex-pad cp 4) port)]
         [else (display "%U" port) (display (hex-pad cp 8) port)]))
 
-(define (utf8-bytes cp)
-  (cond [(< cp 128) (list cp)]
+;; a character of a symbol's name as text
+(define (char-bytes cp)
+  (cond [(or (< cp 128) (not (cp-full-unicode?))) (list cp)]
         [(< cp 2048) (list (+ 192 (quotient cp 64)) (+ 128 (modulo cp 64)))]
         [(< cp 65536)
          (list (+ 224 (quotient cp 4096))
@@ -1321,7 +1334,7 @@
    [(eq? d #f) (display "f" port)]
    [(eq? d #t) (display "t" port)]
    [(null? d) (display "n" port)]
-   [(char? d) (display "c" port) (rds-char (char->integer d) port)]
+   [(char? d) (display "c" port) (rds-char (ds-char-code d) port)]
    [(and (integer? d) (exact? d)
          (<= *ds-fx-least* d *ds-fx-greatest*))
     (display "i" port) (display d port)]
@@ -1361,11 +1374,11 @@
     (ds-die "this number has no compiled-runtime representation" d)]
    [(string? d)
     (display "s" port) (display (string-length d) port) (display ":" port)
-    (for-each (lambda (ch) (rds-char (char->integer ch) port))
+    (for-each (lambda (ch) (rds-char (ds-char-code ch) port))
               (string->list d))]
    [(symbol? d)
     (let ([bytes (apply append
-                        (map (lambda (ch) (utf8-bytes (char->integer ch)))
+                        (map (lambda (ch) (char-bytes (ds-char-code ch)))
                              (string->list (symbol->string d))))])
       (display "y" port) (display (length bytes) port) (display ":" port)
       (for-each (lambda (b) (rds-char b port)) bytes))]
@@ -1542,7 +1555,7 @@
   (cond [(eq? d #f) (i64c 0)]
         [(eq? d #t) (i64c 1)]
         [(null? d) (i64c 13)]
-        [(char? d) (i64c (+ 9 (* 256 (char->integer d))))]
+        [(char? d) (i64c (+ 9 (* 256 (ds-char-code d))))]
         [(and (integer? d) (exact? d))
          ;; fixnum object: low 32 bits hold (payload<<2)|3 with a
          ;; 30-bit two's-complement payload, high 32 bits zero

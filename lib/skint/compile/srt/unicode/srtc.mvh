@@ -13,6 +13,11 @@
 
 (interface $srtc
 
+  ;; the greatest character code, as i64
+  (macro $char_limit ()
+    (effect () -> (i64))
+    (i64.const 1114111))
+
   ;; string_get(o, i): codepoint of char i, as i32
   (macro $string_get ($o $i)
     (effect () -> (i32))
