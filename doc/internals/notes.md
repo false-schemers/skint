@@ -1880,5 +1880,7 @@ Two procedures that handle strings call themselves, the reader of literals and t
 no array in their frames: half a kilobyte more in each frame is six megabytes more of stack for the
 deepest literal allowed.
 
-A string port has a buffer of code points of its own, `cpbuf_t` in `scmrt.c`.  It used to be a string
-payload, which would have tied the ports to the layout.
+A port holds bytes, as Skint's do, and `portpay_t` in `scmrt.c` has one buffer of them for every kind of
+port.  A string port has its text there encoded as in a file, so it is read by the code that reads
+files, and a string written to it is encoded as a whole.  `get-output-string` decodes what was collected and
+`get-output-bytevector` copies it, whichever of the two kinds the port is.

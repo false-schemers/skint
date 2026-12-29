@@ -134,7 +134,6 @@
 #define strpay_size        srtc_strpay_size
 #define strpay_alloc       srtc_strpay_alloc
 #define make_string_payload_raw srtc_make_string_payload_raw
-#define strpay_get_chars   srtc_strpay_get_chars
 #define strpay_put_chars   srtc_strpay_put_chars
 #define strpay_eq          srtc_strpay_eq
 #define strpay_from_bytes  srtc_strpay_from_bytes
@@ -236,7 +235,6 @@ size_t chars_to_bytes(const int32_t *cp, int32_t n, char *buf);
 size_t strpay_size(const int32_t *pay);
 void *strpay_alloc(int64_t n);
 void *make_string_payload_raw(int64_t n);
-void strpay_get_chars(const int32_t *pay, int32_t b, int32_t *cp, int32_t n);
 void strpay_put_chars(int32_t *pay, int32_t b, const int32_t *cp, int32_t n);
 int32_t strpay_eq(const int32_t *a, const int32_t *b);
 void *strpay_from_bytes(const char *s, size_t n);
@@ -2310,32 +2308,23 @@ static void too_long(void)
 
 /* ------------------------------------------------------------------ */
 /* ports (S3): Native wrappers over a malloc'd portpay_t.  File     */
-/* ports wrap a FILE*; string ports read from / accumulate into a  */
-/* cpbuf_t codepoint buffer.  The standard  ports are immortal     */
-/* static-area wrappers created lazily.                            */
+/* ports wrap a FILE*; string and bytevector ports read from or    */
+/* accumulate into a buffer of bytes.  The standard ports are       */
+/* immortal static-area wrappers created lazily.                    */
 
 #define PORT_CLOSED 0
 #define PORT_FIN    1
 #define PORT_FOUT   2
 #define PORT_SIN    3
 #define PORT_SOUT   4
-/* input over a bytevector, widened into a codepoint buffer the port
-   owns.  A byte is a codepoint below 256, which is the convention the
-   shadow (scheme base) already uses: it defines read-u8 as read-char
-   followed by char->integer, so a bytevector port reads as a character
-   port and needs no byte-specific path of its own.  [cco] */
+/* input over a bytevector.  It is a string port with bin set, which is
+   what makes reading answer its bytes rather than characters. [cco] */
 #define PORT_BIN    5
-/* output collecting bytes.  It behaves exactly as PORT_SOUT in the
-   write path, and exists as its own kind only so that port_flags can
-   report it as binary: binary-port? asks, and a bytevector port that
-   claimed to be textual would be a wrong answer rather than a missing
-   one.  [cco] */
+/* output collecting bytes: write-char, which write-u8 comes down to, puts
+   a byte in it.  A kind of its own for port_flags too: binary-port? asks,
+   and a bytevector port that claimed to be textual would be a wrong answer
+   rather than a missing one.  [cco] */
 #define PORT_BOUT   6
-
-/* The characters of a string port and the bytes of a bytevector one, a
-   code point each.  The buffer is the port's own and has nothing to do
-   with the way strings are laid out. [cco] */
-typedef struct cpbuf_s { int32_t len; int32_t chars[1]; } cpbuf_t;
 
 typedef struct portpay_s {
   int32_t kind;
@@ -2353,22 +2342,25 @@ typedef struct portpay_s {
      had nothing truthful to answer and the stream stayed in TEXT mode: on
      Windows that translates CRLF and stops at byte 26. [cco] */
   int32_t bin;
-  cpbuf_t *str;
-  int32_t pos;
-  int32_t cap;
   int32_t peek;
   int32_t has_peek;
-  /* A text input file port carries its own byte buffer, after Skint's
+  /* The bytes of the port, text or not: what a string or a bytevector
+     port reads or has collected, and what a file port has read ahead.
+     Text is encoded in it as in a file, and characters are made of it
+     when they are asked for; Skint's ports are the same.  An output file
+     port has none, the stream's own being enough.
+     A text input file port carries its own byte buffer, after Skint's
      tifile_t: tigetch (n.c) decodes out of a cbuf_t that fgets refills,
      so a character costs a pointer bump rather than a call into stdio.
      This port used to call fgetc per character, and fgetc takes the
      stream lock on every call -- the programs that read a file one
      character at a time (tail, read1, cat, wc) spent most of their time
      there. [cco] */
-  unsigned char *ibuf;
-  int32_t ifill;                      /* bytes held in ibuf */
-  int32_t inext;                      /* next byte to decode */
-  int32_t ieof;                       /* the stream has signalled eof */
+  unsigned char *buf;
+  int32_t cap;                        /* room in buf, for output */
+  int32_t fill;                       /* bytes held in buf */
+  int32_t next;                       /* next byte to decode */
+  int32_t ieof;                       /* nothing will follow those bytes */
   int32_t ibufok;                     /* 0 undecided, 1 buffered, 2 not */
 } portpay_t;
 
@@ -2382,11 +2374,7 @@ static void port_free(void *vp)
      one of the three the process did not open. [cco] */
   if (p->fp && p->fp != stdin && p->fp != stdout && p->fp != stderr
       && (p->kind == PORT_FIN || p->kind == PORT_FOUT)) fclose(p->fp);
-  /* [cco] okind, not kind: close_port has already written PORT_CLOSED over the live one */
-  if (p->str && (p->okind == PORT_SIN || p->okind == PORT_SOUT
-                 || p->okind == PORT_BIN
-                 || p->okind == PORT_BOUT)) free(p->str);
-  if (p->ibuf) free(p->ibuf);
+  if (p->buf) free(p->buf);
   free(p);
 }
 
@@ -2410,32 +2398,46 @@ static portpay_t *port_arg(obj_t o)
   return (portpay_t *)arg_error(o, "a port");
 }
 
-/* a buffer for n characters, with none in it yet */
-static cpbuf_t *new_cpbuf(int32_t n)
+/* Room for n more bytes in a string or bytevector output port, and where
+   they go; the caller adds what it wrote to fill. [cco] */
+static unsigned char *port_room(portpay_t *p, int64_t n)
 {
-  cpbuf_t *b = (cpbuf_t *)malloc(sizeof(cpbuf_t)
-                                 + (size_t)(n > 0 ? n - 1 : 0) * 4);
-  if (!b) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
-  b->len = 0;
-  return b;
+  int64_t need = (int64_t)p->fill + n;
+  if (need > p->cap) {
+    int64_t ncap = p->cap ? (int64_t)p->cap * 2 : 64;
+    unsigned char *nb;
+    if (need > INT32_MAX) too_long();
+    if (ncap < need) ncap = need;
+    if (ncap > INT32_MAX) ncap = INT32_MAX;
+    nb = (unsigned char *)realloc(p->buf, (size_t)ncap);
+    if (!nb) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+    p->buf = nb;
+    p->cap = (int32_t)ncap;
+  }
+  return p->buf + p->fill;
 }
 
-/* append one codepoint to a string-output port's buffer */
-static void spush_cp(portpay_t *p, int32_t cp)
+static void port_putbyte(portpay_t *p, int32_t b)
 {
-  if (p->str->len >= p->cap) {
-    int32_t ncap = p->cap ? p->cap * 2 : 64;
-    cpbuf_t *ns = (cpbuf_t *)realloc(p->str,
-                       sizeof(cpbuf_t) + (size_t)(ncap - 1) * 4);
-    if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
-    p->str = ns;
-    p->cap = ncap;
+  unsigned char *to = port_room(p, 1);
+  *to = (unsigned char)b;
+  p->fill = p->fill + 1;
+}
+
+/* one character as text; an ASCII one is itself in any encoding */
+static void port_putcp(portpay_t *p, int32_t cp)
+{
+  if (cp >= 0 && cp < 0x80) {
+    port_putbyte(p, cp);
+  } else {
+    int32_t c = cp;
+    unsigned char *to = port_room(p, 4);
+    p->fill = p->fill + (int32_t)chars_to_bytes(&c, 1, (char *)to);
   }
-  p->str->chars[p->str->len++] = cp;
 }
 
 /* print sink: a FILE* (stdout/stderr/file port) or, when sp is
-   set, a string-output port accumulating codepoints */
+   set, a string or bytevector output port accumulating text */
 typedef struct prsink_s {
   FILE *fp;
   portpay_t *sp;
@@ -2451,7 +2453,7 @@ static void fp_putcp(FILE *fp, int32_t cp)
 
 static void pr_cp(prsink_t *sk, int32_t cp)
 {
-  if (sk->sp) spush_cp(sk->sp, cp);
+  if (sk->sp) port_putcp(sk->sp, cp);
   else fp_putcp(sk->fp, cp);
 }
 
@@ -2467,13 +2469,10 @@ static int32_t char_at(const char *s, int32_t *pi)
 static void pr_str(prsink_t *sk, const char *s)
 {
   if (sk->sp) {
-    /* [cco] a string port stores CODE POINTS and a symbol's name here is
-       UTF-8, so pushing bytes turned a non-ASCII name into one code point per
-       byte: (display (string->symbol "\\x3bb;")) to a string port gave 206 and
-       187 in place of 955.  To a FILE port the bytes were already right, which
-       is why only the string-port case showed it. */
-    int32_t i = 0;
-    while (s[i]) spush_cp(sk->sp, char_at(s, &i));
+    size_t n = strlen(s);
+    unsigned char *to = port_room(sk->sp, (int64_t)n);
+    memcpy((void *)to, (void *)s, n);
+    sk->sp->fill = sk->sp->fill + (int32_t)n;
   } else {
     fputs(s, sk->fp);
   }
@@ -2695,8 +2694,19 @@ static void pr_sink_1(prsink_t *sk, obj_t o, int writep)
         int32_t *s = (int32_t *)(uintptr_t)cell[0];
         int32_t i;
         /* the display of a string is the whole of write-string, the hot
-           operation of any program that copies a file out [cco] */
-        if (!writep && sk->sp == NULL) { strpay_fputs(s, sk->fp); return; }
+           operation of any program that copies a file out, and of one that
+           builds text in a string port [cco] */
+        if (!writep) {
+          if (sk->sp) {
+            int64_t n = strpay_bytes(s, 0, s[0]);
+            unsigned char *to = port_room(sk->sp, n);
+            strpay_to_bytes(s, 0, s[0], (char *)to);
+            sk->sp->fill = sk->sp->fill + (int32_t)n;
+          } else {
+            strpay_fputs(s, sk->fp);
+          }
+          return;
+        }
         if (writep) pr_cp(sk, '"');
         for (i = 0; i < s[0]; i++) {
           int32_t c = strpay_ref(s, i);
@@ -3307,6 +3317,19 @@ void *try_open_binary_output_file(obj_t o)
   return (void *)p;
 }
 
+/* an input port whose n bytes, still to be written, are all in its buffer */
+static portpay_t *port_over_bytes(int32_t kind, int64_t n)
+{
+  portpay_t *p = new_portpay(kind);
+  if (n > INT32_MAX) too_long();
+  p->buf = (unsigned char *)malloc((size_t)(n > 0 ? n : 1));
+  if (!p->buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+  p->fill = (int32_t)n;
+  p->ieof = 1;
+  p->ibufok = 1;
+  return p;
+}
+
 /* The port OWNS its characters.  Borrowing the string's payload, which is
    what this did, left the port pointing at memory the collector frees when
    the string dies: a port over a literal survived, because that payload is
@@ -3315,41 +3338,38 @@ void *try_open_binary_output_file(obj_t o)
    the interpreter, whose string port does not see a later string-set! on
    the string either.  The copy is NOT charged with pay_charge on purpose:
    a port payload is never discharged, so a charge here would have no
-   matching release and the collection
-   trigger would drift upwards.  The bytevector port below copies for its
-   own reason and port_free releases both. [cco] */
+   matching release and the collection trigger would drift upwards.
+   port_free releases it. [cco] */
 void *make_input_string_port(obj_t o)
 {
   int32_t *src = str_arg(o);
-  portpay_t *p = new_portpay(PORT_SIN);
-  p->str = new_cpbuf(src[0]);
-  strpay_get_chars(src, 0, &p->str->chars[0], src[0]);
-  p->str->len = src[0];
-  p->pos = 0;
+  portpay_t *p = port_over_bytes(PORT_SIN, strpay_bytes(src, 0, src[0]));
+  strpay_to_bytes(src, 0, src[0], (char *)p->buf);
   return (void *)p;
 }
 
+/* open-input-bytevector: a copy too, and for the same reason */
+void *make_input_bytevector_port(obj_t o)
+{
+  bvpay_t *bv;
+  portpay_t *p;
+  if (!is_bytevector(o)) arg_error(o, "a bytevector");
+  bv = (bvpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  p = port_over_bytes(PORT_BIN, (int64_t)bv->len);
+  p->bin = 1;
+  memcpy((void *)p->buf, (char *)(void *)bv + 4, (size_t)bv->len);
+  return (void *)p;
+}
+
+/* the two that collect start with no buffer: port_room makes one */
 void *make_output_string_port(void)
 {
-  portpay_t *p = new_portpay(PORT_SOUT);
-  p->str = new_cpbuf(0);
-  p->cap = 0;
-  return (void *)p;
+  return (void *)new_portpay(PORT_SOUT);
 }
 
-/* open-input-bytevector: widen the bytes into codepoints, which the
-   reader path already understands.  The copy is this port's own, and
-   port_free releases it; reading the Scheme bytevector in place is not
-   an option, because its payload is bytes and chars[] is int32.  [cco] */
-/* open-output-bytevector: a string-output port that reports itself as
-   binary.  The buffer is codepoints, narrowed to bytes only when
-   get-output-bytevector asks.  [cco] */
 void *make_output_bytevector_port(void)
 {
-  portpay_t *p = new_portpay(PORT_BOUT);
-  p->str = new_cpbuf(0);
-  p->cap = 0;
-  return (void *)p;
+  return (void *)new_portpay(PORT_BOUT);
 }
 
 /* %port?: the flag bits the shadow (scheme base) expects, or -1 for a
@@ -3387,63 +3407,26 @@ int32_t port_flags(obj_t o)
   return 0;
 }
 
-void *make_input_bytevector_port(obj_t o)
-{
-  bvpay_t *bv;
-  int32_t n, i;
-  portpay_t *p;
-  cpbuf_t *w;
-  if (!is_bytevector(o)) arg_error(o, "a bytevector");
-  bv = (bvpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
-  n = bv->len;
-  p = new_portpay(PORT_BIN);
-  w = new_cpbuf(n);
-  w->len = n;
-  for (i = 0; i < n; i++) w->chars[i] = (int32_t)bv->bytes[i];
-  p->str = w;
-  p->pos = 0;
-  return (void *)p;
-}
-
-/* get-output-bytevector: narrow the codepoints back to bytes.  A
-   codepoint above 255 means a character was written to a port whose
-   contents are bytes, and there is no byte to narrow it to, so it is
-   reported rather than truncated into a plausible wrong answer.  [cco] */
+/* What a port has collected.  Either procedure takes either kind of port,
+   as in Skint: the bytes of a string port are its text encoded, and those
+   of a bytevector port are read as text if a string is asked for. [cco] */
 void *get_output_bytevector_payload(obj_t o)
 {
   portpay_t *p = port_arg(o);
-  int32_t n, i;
-  bvpay_t *r;
+  char *r;
   if (p->okind != PORT_BOUT && p->okind != PORT_SOUT)
     arg_error(o, "a string or bytevector output port");
-  n = p->str->len;
-  r = (bvpay_t *)malloc(sizeof(bvpay_t) + (n > 0 ? (size_t)(n - 1) : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
-  r->len = n;
-  pay_charge(BVPAY_BYTES(n));
-  for (i = 0; i < n; i++) {
-    int32_t cp = p->str->chars[i];
-    if (cp < 0 || cp > 255) {
-      fprintf(stderr, "scmrt: not a byte in a bytevector port: %ld\n",
-              (long)cp);
-      exit(1);
-    }
-    r->bytes[i] = (uint8_t)cp;
-  }
+  r = (char *)make_bytevector_payload_raw((int64_t)p->fill);
+  if (p->fill > 0) memcpy(r + 4, (void *)p->buf, (size_t)p->fill);
   return (void *)r;
 }
 
 void *get_output_string_payload(obj_t o)
 {
   portpay_t *p = port_arg(o);
-  int32_t n;
-  int32_t *r;
   if (p->okind != PORT_SOUT && p->okind != PORT_BOUT)
     arg_error(o, "a string or bytevector output port");
-  n = p->str->len;
-  r = (int32_t *)make_string_payload_raw((int64_t)n);
-  strpay_put_chars(r, 0, &p->str->chars[0], n);
-  return (void *)r;
+  return strpay_from_bytes((char *)p->buf, (size_t)p->fill);
 }
 
 void close_port(obj_t o)
@@ -3456,11 +3439,12 @@ void close_port(obj_t o)
     else if (p->kind == PORT_FOUT) fflush(p->fp);
     p->fp = NULL;
   }
-  if (p->ibuf) {
-    free(p->ibuf);
-    p->ibuf = NULL;
-    p->ifill = 0;
-    p->inext = 0;
+  /* what an output port has collected can be asked for after it is closed */
+  if (p->buf && p->okind != PORT_SOUT && p->okind != PORT_BOUT) {
+    free(p->buf);
+    p->buf = NULL;
+    p->fill = 0;
+    p->next = 0;
   }
   p->kind = PORT_CLOSED;
 }
@@ -3476,22 +3460,22 @@ void flush_port(obj_t o)
    Answers 1 while a byte is available, 0 at end of file. [cco] */
 static int port_fill(portpay_t *p)
 {
-  int32_t keep = p->ifill - p->inext;
-  if (!p->ibuf) {
-    p->ibuf = (unsigned char *)malloc(PORT_IBUF_SIZE);
-    if (!p->ibuf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+  int32_t keep = p->fill - p->next;
+  if (!p->buf) {
+    p->buf = (unsigned char *)malloc(PORT_IBUF_SIZE);
+    if (!p->buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
-  if (keep > 0 && p->inext > 0)
-    memmove(p->ibuf, p->ibuf + p->inext, (size_t)keep);
-  p->inext = 0;
-  p->ifill = keep;
+  if (keep > 0 && p->next > 0)
+    memmove(p->buf, p->buf + p->next, (size_t)keep);
+  p->next = 0;
+  p->fill = keep;
   if (!p->ieof && p->fp != NULL) {
-    size_t n = fread((char *)(p->ibuf + keep), 1,
+    size_t n = fread((char *)(p->buf + keep), 1,
                      (size_t)(PORT_IBUF_SIZE - keep), p->fp);
     if (n == 0) p->ieof = 1;
-    p->ifill = keep + (int32_t)n;
+    p->fill = keep + (int32_t)n;
   }
-  return p->ifill > 0;
+  return p->fill > 0;
 }
 
 /* Whether a file port may read ahead: only a regular file may.  ftell
@@ -3527,13 +3511,14 @@ static int32_t port_getc(portpay_t *p)
     p->has_peek = 0;
     return p->peek;
   }
-  if (p->kind == PORT_SIN || p->kind == PORT_BIN) {
-    if (p->pos >= p->str->len) return -1;
-    return p->str->chars[p->pos++];
-  }
-  if (p->kind == PORT_FIN) {
+  /* the common case by far: a byte at hand that is a character by itself.
+     Only an input port that is open has ibufok set and bytes. [cco] */
+  if (p->ibufok == 1 && p->next < p->fill
+      && (p->buf[p->next] < 0x80 || p->bin))
+    return (int32_t)p->buf[p->next++];
+  if (p->kind == PORT_FIN || p->kind == PORT_SIN || p->kind == PORT_BIN) {
     int32_t c, k;
-    /* A BINARY file port answers raw bytes.  read-u8 in the shadow
+    /* A BINARY port answers raw bytes.  read-u8 in the shadow
        (scheme base) is read-char plus char->integer, so without this a
        byte over 0x7F came back decoded: the file held the UTF-8 of the
        byte rather than the byte, and reading 0xCE 0xBB gave one char
@@ -3545,8 +3530,8 @@ static int32_t port_getc(portpay_t *p)
         int c0 = fgetc(p->fp);
         return c0 == EOF ? -1 : (int32_t)c0;
       }
-      if (p->inext >= p->ifill && !port_fill(p)) return -1;
-      return (int32_t)p->ibuf[p->inext++];
+      if (p->next >= p->fill && !port_fill(p)) return -1;
+      return (int32_t)p->buf[p->next++];
     }
     if (p->ibufok == 0) {
       /* A terminal or a pipe must not be read ahead: fread waits for
@@ -3574,14 +3559,14 @@ static int32_t port_getc(portpay_t *p)
       }
       return char_next(seq, n, &k);
     }
-    if (p->inext >= p->ifill && !port_fill(p)) return -1;
-    c = p->ibuf[p->inext];
-    if (c < 0x80) { p->inext++; return c; }
+    if (p->next >= p->fill && !port_fill(p)) return -1;
+    c = p->buf[p->next];
+    if (c < 0x80) { p->next++; return c; }
     /* the continuation bytes may straddle a refill: port_fill keeps the
        undecoded tail, this lead byte among it, at the front */
-    if (p->ifill - p->inext < char_span((uint32_t)c)) port_fill(p);
-    c = char_next(p->ibuf + p->inext, p->ifill - p->inext, &k);
-    p->inext += k;
+    if (p->fill - p->next < char_span((uint32_t)c)) port_fill(p);
+    c = char_next(p->buf + p->next, p->fill - p->next, &k);
+    p->next += k;
     return c;
   }
   fprintf(stderr, "scmrt: read from a non-input port\n");
@@ -3589,9 +3574,17 @@ static int32_t port_getc(portpay_t *p)
   return -1;
 }
 
+/* port_getc's common case is answered here, without the call: a program
+   that reads by the character spends its time in this one. [cco] */
 int32_t port_read_char(obj_t o)
 {
-  return port_getc(port_arg(o));
+  portpay_t *p = port_arg(o);
+  int32_t i = p->next;
+  if (p->ibufok == 1 && i < p->fill && !p->has_peek) {
+    int32_t c = (int32_t)p->buf[i];
+    if (c < 0x80) { p->next = i + 1; return c; }
+  }
+  return port_getc(p);
 }
 
 /* read-line: the rest of the line as a fresh string payload, the
@@ -3604,23 +3597,25 @@ void *port_read_line(obj_t o)
   portpay_t *p = port_arg(o);
   int32_t cap = 64, len = 0, c;
   int32_t *buf, *s;
-  /* A buffered file port can usually answer out of the bytes it already
+  /* A buffered port can usually answer out of the bytes it already
      holds, which is what Skint's CTLOP_RDLN does with its line buffer
-     (n.c): find the newline, and make a string of the bytes before it.
-     What that replaces, per line, is a buffer that doubles, a copy out of
-     it, and a call per character.  A pending peek, and a line that runs
-     past what the buffer holds, both take the general loop below. [cco] */
-  if (p->kind == PORT_FIN && p->ibufok == 1 && !p->has_peek) {
-    int32_t i, nl = -1;
-    if (p->inext >= p->ifill && !port_fill(p)) return NULL;
-    for (i = p->inext; i < p->ifill; i++)
-      if (p->ibuf[i] == 10 || p->ibuf[i] == 13) { nl = i; break; }
+     (n.c): find the end of the line, and make a string of the bytes before
+     it.  What that replaces, per line, is a buffer that doubles, a copy out
+     of it, and a call per character.  A pending peek, and a line that runs
+     past what the buffer holds while there is more to read, both take the
+     general loop below. [cco] */
+  if (p->ibufok == 1 && !p->bin && !p->has_peek
+      && (p->kind == PORT_FIN || p->kind == PORT_SIN)) {
+    int32_t e;
+    if (p->next >= p->fill && !port_fill(p)) return NULL;
+    e = p->next;
+    while (e < p->fill && p->buf[e] != 10 && p->buf[e] != 13) e++;
     /* a CR in the last byte may have its LF still in the file */
-    if (nl >= 0 && (p->ibuf[nl] == 10 || nl + 1 < p->ifill)) {
-      s = (int32_t *)strpay_from_bytes((char *)(p->ibuf + p->inext),
-                                       (size_t)(nl - p->inext));
-      p->inext = nl + 1;
-      if (p->ibuf[nl] == 13 && p->ibuf[nl + 1] == 10) p->inext = nl + 2;
+    if (p->ieof || (e < p->fill && p->buf[e] == 10) || e + 1 < p->fill) {
+      s = (int32_t *)strpay_from_bytes((char *)(p->buf + p->next),
+                                       (size_t)(e - p->next));
+      if (e + 1 < p->fill && p->buf[e] == 13 && p->buf[e + 1] == 10) e++;
+      p->next = e < p->fill ? e + 1 : e;
       return (void *)s;
     }
   }
@@ -3797,10 +3792,17 @@ obj_t read_ahead(obj_t port, obj_t fold)
 void port_write_char(obj_t o, int32_t cp)
 {
   portpay_t *p = port_arg(o);
-  if (p->kind == PORT_SOUT || p->kind == PORT_BOUT) {
-    spush_cp(p, cp);
+  if (p->kind == PORT_SOUT) {
+    int32_t n = p->fill;
+    if (cp >= 0 && cp < 0x80 && n < p->cap) {
+      p->fill = n + 1;
+      p->buf[n] = (unsigned char)cp;
+      return;
+    }
+    port_putcp(p, cp);
     return;
   }
+  if (p->kind == PORT_BOUT) { port_putbyte(p, cp & 0xFF); return; }
   if (p->kind == PORT_FOUT) {
     /* write-u8 is write-char of that code point, so a binary port writes
        the byte and a textual one its UTF-8. [cco] */
