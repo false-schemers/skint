@@ -5166,12 +5166,14 @@ numt_t gnumdiv(nump_t *zp, numt_t xt, const nump_t *xp, numt_t yt, const nump_t 
 }
 
 /* z = 1 / x.  The constant one was a file-scope nump_t with a brace
- * initializer, which WCPL does not accept on a union. */
+ * initializer, which WCPL does not accept on a union.  It has two slots
+ * because rectdiv copies both slots of a real part, used or not. [cco] */
 static numt_t gnumrecip(nump_t *zp, numt_t xt, const nump_t *xp)
 {
-  nump_t one;
-  numt_t ot = setfix(&one, 1);
-  return gnumdiv(zp, ot, &one, xt, xp);
+  nump_t one[2];
+  numt_t ot = setfix(&one[0], 1);
+  setfix(&one[1], 1);
+  return gnumdiv(zp, ot, one, xt, xp);
 }
 
 /* z = (exact)x; may return NUMT_NONE if conversion fails */

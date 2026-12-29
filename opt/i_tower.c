@@ -46,10 +46,8 @@ define_instruction(intp) {
 define_instruction(exip) {
   if (likely(is_fixnum(ac) || is_bignum(ac))) {
     ac = bool_obj(1);
-  } else if (likely(is_flonum(ac))) {
-    ac = bool_obj(0);
-  } else if (is_fatnum(ac)) {
-    ac = bool_obj(fnisex(get_fatnum(ac)));
+  } else if (likely(is_flonum(ac) || is_fatnum(ac))) {
+    ac = bool_obj(0); /* an exact integer is never a fatnum [cco] */
   } else failactype("number");
   gonexti(); 
 }
