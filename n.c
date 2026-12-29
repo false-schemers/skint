@@ -414,11 +414,13 @@ int sdatacmp_ci(const int *d1, const int *d2) {
   return 0;
 }
 
+/* FNV-1a, then the high bits folded in: the table is probed linearly, [cco] */
+/* so names that differ in a few digits must not hash close together   [cco] */
 unsigned long sdatahash(const int *d) {
   const char *s = sdatachars(d);
   unsigned long i = 0, l = (unsigned long)sdatalen(d), h = l;
-  while (i < l) h = (h << 4) ^ (h >> 28) ^ (unsigned char)s[i++];
-  return h ^ (h  >> 10) ^ (h >> 20);
+  while (i < l) h = (h ^ (unsigned char)s[i++]) * 16777619UL;
+  return h ^ (h >> 15);
 }
 
 static char inisub_map[256] = { /* ini: [a-zA-Z!$%&*:/<=>?@^_~] sub: ini + [0123456789.@+-] */

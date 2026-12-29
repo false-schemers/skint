@@ -3136,7 +3136,7 @@
    [help           "-h" "--help" #f               "Display this help"]
 ))
 
-(define *skint-version* "0.8.6")
+(define *skint-version* "0.8.7")
 
 (define (implementation-version) *skint-version*)
 (define (implementation-name) "SKINT")

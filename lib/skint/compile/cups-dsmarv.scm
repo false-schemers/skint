@@ -4312,6 +4312,11 @@
                         '(marv (i64.extend_i32_u
                                 (i32.sub ($scmn:block_len (local.get $t3))
                                          (i32.const 1)))))
+                  ;; the loop is about to write that many words, and the transfer's
+                  ;; own guard would come too late, as in ds-atl-unit [cco]
+                  (list 'marv
+                        (ds-stack-guard-self '(i64.add (local.get $fp) (local.get $t1))
+                                             '$ds$cwvk))
                   (list 'set "$t2" '(imm 0))
                   (list 'block '$ds_cw_done
                         (list

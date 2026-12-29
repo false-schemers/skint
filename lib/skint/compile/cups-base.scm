@@ -1152,6 +1152,53 @@
 
 (define (fix-letrecs exp)
 
+  ;; Variables whose value can change once they have one: a local that is
+  ;; assigned or address-taken anywhere, and a global that is assigned more
+  ;; than once or from inside a procedure. [cco]
+  (define mutable-ids
+    (let ([seen '()] [res '()])
+      (define (note! id in-lambda?)
+        (cond [(memq id res) #f]
+              [(or in-lambda? (not (global-id? id)) (memq id seen))
+               (set! res (cons id res))]
+              [else (set! seen (cons id seen))]))
+      (define (walk* exps l?) (for-each (lambda (e) (walk e l?)) exps))
+      (define (walk exp l?)
+        (variant-case exp
+          [varassign-exp (id exp) (note! id l?) (walk exp l?)]
+          [varaddress-exp (id) (note! id #t)]
+          [if-exp (test-exp then-exp else-exp)
+           (walk test-exp l?) (walk then-exp l?) (walk else-exp l?)]
+          [letrec-exp (ids rands body) (walk* rands l?) (walk body l?)]
+          [letrec*-exp (ids rands body) (walk* rands l?) (walk body l?)]
+          [let-exp (ids rands body) (walk* rands l?) (walk body l?)]
+          [primapp-exp (effect prim rands) (walk* rands l?)]
+          [app-exp (rator rands) (walk rator l?) (walk* rands l?)]
+          [lambda-exp (ids body) (walk body #t)]
+          [ilambda-exp (ids id body) (walk body #t)]
+          [lambda*-exp (arities lambdas) (walk* lambdas #t)]
+          [once-exp (id exp) (walk exp l?)]
+          [letcc-exp (id body) (walk body l?)]
+          [withcc-exp (cont-exp exp) (walk cont-exp l?) (walk exp l?)]
+          [else #f]))
+      (walk exp #f)
+      res))
+
+  ;; A simple init whose result depends on when it is evaluated: it reads
+  ;; one of those, or may raise. [cco]
+  (define (fl-order-dependent? exp)
+    (or (ormap (lambda (id&vu) (memq (car id&vu) mutable-ids)) (exp-vinfo exp))
+        (fl-may-raise? exp)))
+  (define (fl-may-raise? exp)
+    (variant-case exp
+      [if-exp (test-exp then-exp else-exp)
+       (or (fl-may-raise? test-exp) (fl-may-raise? then-exp) (fl-may-raise? else-exp))]
+      [primapp-exp (effect prim rands)
+       (or (integrable-may-raise? prim) (ormap fl-may-raise? rands))]
+      [let-exp (ids rands body) (or (ormap fl-may-raise? rands) (fl-may-raise? body))]
+      [withcc-exp (cont-exp exp) #t]
+      [else #f]))
+
   (define (fl-simple? exp) ; having no way to access its continuation
     (variant-case exp
       [quote-exp (obj) #t]
@@ -1171,6 +1218,8 @@
       [else #f]))
 
   (define-variant bnd (kind id exp))
+  (define (o-bnd id exp) (bnd 'o id exp))     ; simple, but only in its turn
+  (define (o-bnd? b) (eq? 'o (bnd->kind b)))
   (define (u-bnd id exp) (bnd 'u id exp))     ; unreferenced
   (define (u-bnd? b) (eq? 'u (bnd->kind b)))
   (define (s-bnd id exp) (bnd 's id exp))     ; simple
@@ -1218,6 +1267,28 @@
         [else (c-bnd id exp)])) ; remaining are complex 
     (map classify ids rands))
   
+  ;; The inits of a letrec* are evaluated in order, while a simple binding
+  ;; is made before all the others.  So once an init that can have an
+  ;; effect has been passed -- it may call something that assigns a
+  ;; variable, or be the check that makes the next init safe -- a simple
+  ;; one that depends on when it is evaluated waits for its turn.  Its own
+  ;; let is enough (o) unless a lambda of the group or an earlier init
+  ;; refers to it; then it is complex like any other. [cco]
+  (define (order-bindings bnd*)
+    (define (used-by? id bs)
+      (ormap (lambda (b) (var-referenced-in-exp? id (bnd->exp b))) bs))
+    (let loop ([bs bnd*] [prev '()] [dirty? #f] [res '()])
+      (if (null? bs)
+          (reverse res)
+          (let* ([b (car bs)] [exp (bnd->exp b)]
+                 [b (if (and dirty? (s-bnd? b) (fl-order-dependent? exp))
+                        (if (or (used-by? (bnd->id b) prev)
+                                (ormap (lambda (x) (and (l-bnd? x) (used-by? (bnd->id b) (list x)))) bnd*))
+                            (c-bnd (bnd->id b) exp)
+                            (o-bnd (bnd->id b) exp))
+                        b)])
+            (loop (cdr bs) (cons b prev) (or dirty? (not (fl-simple? exp))) (cons b res))))))
+
   (define (fix exp)
     (variant-case exp
       [quote-exp (obj) exp]
@@ -1254,7 +1325,7 @@
                        (fix body)))
                  (map (compose fix bnd->exp) ub*))))))] 
       [letrec*-exp (ids rands body)
-       (let ([bnd* (classify-bindings ids rands body)])
+       (let ([bnd* (order-bindings (classify-bindings ids rands body))])
          (let ([sb* (keep s-bnd? bnd*)] [cb* (keep c-bnd? bnd*)]
                [lb* (keep l-bnd? bnd*)])
            (let-exp
@@ -1267,15 +1338,17 @@
              (refix 
                (map bnd->id lb*) 
                (map (compose fix bnd->exp) lb*)
-               (let recur ([cub* (keep (lambda (b) (or (c-bnd? b) (u-bnd? b))) bnd*)])
+               (let recur ([cub* (keep (lambda (b) (or (c-bnd? b) (o-bnd? b) (u-bnd? b))) bnd*)])
                  (if (null? cub*)
                      (fix body)
                      (let ([b (car cub*)])
+                       (if (o-bnd? b)
+                        (let-exp (list (bnd->id b)) (list (fix (bnd->exp b))) (recur (cdr cub*)))
                        (begin-exp
                          (if (c-bnd? b)
                              (varassign-exp (bnd->id b) (fix (bnd->exp b)))
                              (fix (bnd->exp b))) 
-                         (recur (cdr cub*))))))))))]
+                         (recur (cdr cub*)))))))))))]
       [primapp-exp (effect prim rands)
        (primapp-exp effect prim (map fix rands))]
       [app-exp (rator rands)

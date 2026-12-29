@@ -273,8 +273,9 @@ int sdatacmp_ci(const int *d1, const int *d2)
 unsigned long sdatahash(const int *d) {
   const char *s = sdatachars(d); /* just hash bytes */
   unsigned long i = 0, l = (unsigned long)d[1], h = l;
-  while (i < l) h = (h << 4) ^ (h >> 28) ^ s[i++];
-  return h ^ (h  >> 10) ^ (h >> 20);
+  /* FNV-1a, see the 8-bit version in n.c [cco] */
+  while (i < l) h = (h ^ (unsigned char)s[i++]) * 16777619UL;
+  return h ^ (h >> 15);
 }
 
 /* decode the char that ends at *sp, moving *sp back to its start [cco] */
