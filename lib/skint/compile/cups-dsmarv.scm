@@ -661,7 +661,10 @@
            [nargs (cadddr form)] [spv (list-ref form 4)]
            [fpv (list-ref form 5)])
        (list '%seq
-             (ds-stack-guard (ds-marv-payload spv))
+             (ds-stack-guard (ds-marv-payload spv) (ds-marv-payload fpv)
+                             (ds-marv-payload env-expr) '(local.get $ac)
+                             (ds-nargs nargs)
+                             (list 'ref.func (ds-label target)))
              (append (list (ds-verb) (ds-label target)
                            (ds-marv-payload spv) (ds-marv-payload fpv)
                            (ds-marv-payload env-expr))
@@ -673,7 +676,9 @@
            [nargs (cadddr form)] [spv (list-ref form 4)]
            [fpv (list-ref form 5)])
        (list '%seq
-             (ds-stack-guard (ds-marv-payload spv))
+             (ds-stack-guard (ds-marv-payload spv) (ds-marv-payload fpv)
+                             (ds-marv-payload env-expr) '(local.get $ac)
+                             (ds-nargs nargs) code-expr)
              (append (list (ds-verb-i)
                            '(param i64 i64 i64 i64 ptr ptr i32)
                            '(result ptr)
@@ -713,33 +718,38 @@
 ;; stack pointer it is about to pass against a limit a red zone short
 ;; of the end, and transfers to $ds_overflow instead when it is past.
 ;;
-;; $sp is a word index into $r, and the segment's length is known at
-;; compile time, so the limit is an immediate: the check is one
-;; compare against a constant and a branch that is not taken.  The
-;; taken branch is a transfer with the identical ABI, so it needs no
-;; register shuffling -- it is a jump to a known entry.
+;; $sp is a word index into $r.  The limit it is compared to is the
+;; runtime's, $scmrt:stack_limit, which starts low and goes up in steps
+;; as the stack is used, so it is also a mark that the stack has not
+;; been past since the last collection.  The collector needs that mark:
+;; it clears the stack from the live part up to there, and without
+;; that a slot not written yet could show it a value the collection
+;; before had moved.  See doc/internals/notes.md [49]. [cco]
 ;;
 ;; The check runs AFTER the frame's arguments have been written, so
 ;; the zone has to be wider than any single frame.  A frame is the
-;; four header words plus the arguments, and the only unbounded one
-;; is apply's, which $ds$atl checks for itself before it spreads the
-;; list.  1024 words leaves room for the rest by a wide margin. [cco]
+;; four header words plus the arguments, so a call may have no more
+;; than ds-max-args of them.  Apply may pass more, and $ds$atl makes
+;; the check for itself before it spreads the list; a procedure whose
+;; frame would not fit the zone for other reasons makes one on entry,
+;; see ds-set-fill-bound!. [cco]
 (define ds-redzone-words 1024)
+(define ds-max-args 1000)
+
+(define (ds-stack-words) (* (cp-stack-pages) ds-words-per-page))
 
 ;; the largest $sp a pushing transfer may pass
-(define (ds-sp-limit)
-  (- (* (cp-stack-pages) ds-words-per-page) ds-redzone-words))
+(define (ds-sp-limit) (- (ds-stack-words) ds-redzone-words))
 
-;; The guard, as a MARV form.  spv is the new stack pointer, the same
-;; expression the transfer passes; rep is the value to report, which is
-;; the live $sp at an ordinary call -- within a frame of spv, and free,
-;; because it is already in its register.
+;; The guard, as a MARV form.  It has everything the transfer after it
+;; passes on -- spv is the new stack pointer and code the target, as a
+;; code pointer -- because $ds_overflow makes that transfer itself
+;; when it finds that the stack is not at its end yet. [cco]
 ;;
-;; return_call, not the chain's usual trampoline_jump.  The handler
-;; exits, so there is no chain left to reset, and a trampoline_jump
-;; expands on a host without musttail into eleven stores and a return
-;; through the trampoline buffer -- eleven lines per call site, on the
-;; untaken branch, never run.
+;; return_call, not the chain's usual trampoline_jump, which expands on
+;; a host without musttail into eleven stores and a return through the
+;; trampoline buffer -- eleven lines per call site, on a branch that is
+;; hardly ever taken; $ds_overflow makes the jump that resets the chain.
 ;;
 ;; $ds_overflow carries the chain's own seven-register signature, and
 ;; that is load-bearing: a tail call stays a jump only where the
@@ -757,22 +767,19 @@
 ;; site -- 13113 instructions and 7 frames, against 12925 and 5 for the
 ;; wrapper, which lets the inliner fold that away.  With no guard at
 ;; all it is 12064 and 1.  Neither variant was distinguishable in time.
-;;
-;; rep is the stack pointer to report.  At an ordinary call it is the
-;; live $sp, already in the first argument register, so the untaken
-;; branch needs no move at all; it is within one frame of spv.  What
-;; the hot path keeps is a compare and a branch, which is what clang
-;; emits: cmpq against the immediate, then jg forward, not taken. [cco]
-(define (ds-stack-guard-report spv rep)
-  (list 'if (list 'i64.gt_s spv (list 'i64.const (ds-sp-limit)))
+;; What the hot path has is a compare and a branch. [cco]
+(define (ds-stack-guard spv fpv env ac nargs code)
+  (list 'if (list 'i64.gt_s spv '(global.get $scmrt:stack_limit))
         (list 'then
-              (append (list 'return_call '$ds_overflow rep)
-                      (list '(local.get $fp) '(local.get $env)
-                            '(local.get $ac) '(local.get $r)
-                            '(local.get $hp) '(local.get $nargs))))))
+              (list 'ptr.store 'offset 0 '(ref.data $dsnext) code)
+              (list 'return_call '$ds_overflow spv fpv env ac
+                    '(local.get $r) '(local.get $hp) nargs))))
 
-(define (ds-stack-guard spv)
-  (ds-stack-guard-report spv '(local.get $sp)))
+;; the same for a hand-written unit that is about to write the stack
+;; up to spv itself: it is started again once that is known to be safe
+(define (ds-stack-guard-self spv self)
+  (ds-stack-guard spv '(local.get $fp) '(local.get $env) '(local.get $ac)
+                  '(local.get $nargs) (list 'ref.func self)))
 
 ;; An operand is a value an instruction reads.  (get r) is a local: a
 ;; symbol names it without the $, which is how an IL form is written by
@@ -1046,6 +1053,13 @@
 ;;; a frame other than the innermost one is a capture.
 ;;; ---------------------------------------------------------------
 
+;; a call may not pass more arguments than fit the red zone, whether it
+;; ends up as a transfer or as code in line [cco]
+(define (ds-check-arg-count! who rands)
+  (let ([n (length rands)])
+    (when (> n ds-max-args)
+      (ds-die "too many arguments in a call" who n 'limit ds-max-args))))
+
 (define (ds-scan-exp e scope)
   (variant-case e
     [quote-exp (obj) #f]
@@ -1064,6 +1078,7 @@
      (ds-scan-exp then-exp scope)
      (ds-scan-exp else-exp scope)]
     [primapp-exp (effect prim rands)
+     (ds-check-arg-count! (prim->sym prim) rands)
      (for-each (lambda (x) (ds-scan-exp x scope)) rands)]
     [app-exp (rator rands)
      ;; let-exp: lambda in operator position binds in same frame
@@ -1075,6 +1090,10 @@
               (for-each (lambda (x) (ds-scan-exp x scope)) rands))]
            [(ilambda-exp? rator) (ds-die "operator ilambda unsupported")]
            [else
+            (ds-check-arg-count! (if (var-exp? rator)
+                                     (id->uname (var-exp->id rator))
+                                     "of a computed procedure")
+                                 rands)
             (ds-scan-exp rator scope)
             (for-each (lambda (x) (ds-scan-exp x scope)) rands)])]
     [lambda-exp (ids body) (ds-scan-lambda e ids #f body #f scope)]
@@ -1371,12 +1390,34 @@
 
 (define *ds-lit-found* '())
 
+;; The program builds its literals when it starts, with a C procedure
+;; that recurs on nesting, and on the rest of an improper list, so both
+;; are limited here, to what a stack of one megabyte has room for when
+;; the runtime is compiled without optimization.  A proper list, a
+;; vector or a string may be long. [cco]
+(define ds-max-nesting 1000)
+
+(define (ds-check-nesting d)
+  (let walk ([d d] [n 0])
+    (when (> n ds-max-nesting)
+      (ds-die "literal is nested too deeply, or is too long an improper list"
+              'limit ds-max-nesting))
+    (cond [(and (pair? d) (list? d))
+           (for-each (lambda (x) (walk x (+ n 1))) d)]
+          [(pair? d) (walk (car d) (+ n 1)) (walk (cdr d) (+ n 1))]
+          [(vector? d)
+           (let loop ([i 0])
+             (when (< i (vector-length d))
+               (walk (vector-ref d i) (+ n 1))
+               (loop (+ i 1))))])))
+
 (define (ds-collect-literals! exp)
   (let ([found *ds-lit-found*])
     (let walk ([e exp])
       (variant-case e
         [quote-exp (obj)
          (unless (datum-immediate? obj)
+           (ds-check-nesting obj)
            (unless (let loop ([xs found])
                      (cond [(null? xs) #f]
                            [(equal? (car xs) obj) #t]
@@ -1420,14 +1461,14 @@
    [(or (boolean? d) (null? d) (char? d) (number? d) (symbol? d)) 0]
    [(string? d) 2]
    [(bytevector? d) 2]
-   [(pair? d)
-    (if (list? d)
-        (+ (* 3 (length d))
-           (apply + (map ds-static-words d)))
-        (+ 3 (ds-static-words (car d)) (ds-static-words (cdr d))))]
+   [(and (pair? d) (list? d))
+    (let loop ([d d] [n 0])
+      (if (null? d) n (loop (cdr d) (+ n 3 (ds-static-words (car d))))))]
+   [(pair? d) (+ 3 (ds-static-words (car d)) (ds-static-words (cdr d)))]
    [(vector? d)
-    (+ 1 (vector-length d)
-       (apply + (map ds-static-words (vector->list d))))]
+    (let loop ([i 0] [n (+ 1 (vector-length d))])
+      (if (= i (vector-length d)) n
+          (loop (+ i 1) (+ n (ds-static-words (vector-ref d i))))))]
    [else 0]))
 
 ;; What to ask init for: every literal, plus the runtime's own immortal
@@ -2007,8 +2048,17 @@
   (let ([s *ds-slot*])
     (set! *ds-slot* (+ s 1))
     (when (> *ds-slot* (proc-maxslot *ds-cur-proc*))
-      (proc-maxslot-set! *ds-cur-proc* *ds-slot*))
+      (proc-maxslot-set! *ds-cur-proc* *ds-slot*)
+      (ds-note-extent!))
     s))
+
+;; How many words above $fp the current procedure writes: proc-maxslot
+;; without the headers and the arguments of its calls does not say. [cco]
+(define *ds-extent* 0)
+(define *ds-max-extent* 0)          ; the most any procedure does
+
+(define (ds-note-extent!)
+  (when (> *ds-slot* *ds-extent*) (set! *ds-extent* *ds-slot*)))
 
 (define (ds-scope-lookup scope id)
   ;; -> (binding owner-frame): the frame that OWNS the binding.  When
@@ -2680,6 +2730,7 @@
           (set! hbase (if target *ds-slot* (+ cs 1)))
           ;; reserve header+arg area against nested allocations
           (set! *ds-slot* (+ hbase 4 n))
+          (ds-note-extent!)
           (let loop ([rs rands] [j 0])
             (unless (null? rs)
               (ds-gen-value (car rs) scope)
@@ -3677,12 +3728,30 @@
 ;; the fill by matching a placeholder constant in a line, and -- in the
 ;; branch that replaces the loop with straight-line stores -- by
 ;; scanning for the line holding the loop's closing parens. [cco]
-(define (ds-set-fill-bound! instrs bound)
-  (map (lambda (i)
-         (if (eq? (car i) 'frame-fill)
-             (list 'frame-fill (cadr i) (caddr i) bound)
-             i))
-       instrs))
+;; A procedure whose frame may be wider than the red zone also gets a
+;; check here, before it writes any of it; the bound is not reached
+;; otherwise, as the caller's own guard has seen to it. [cco]
+(define (ds-set-fill-bound! instrs bound extent)
+  (let ([is (map (lambda (i)
+                   (if (eq? (car i) 'frame-fill)
+                       (list 'frame-fill (cadr i) (caddr i) bound)
+                       i))
+                 instrs)]
+        [top (+ extent 8)])
+    (if (<= top ds-redzone-words)
+        is
+        (cons (list 'marv
+                    (list 'if (list 'i64.gt_s
+                                    (list 'i64.add '(local.get $fp) (i64c top))
+                                    (i64c (ds-stack-words)))
+                          (list 'then
+                                (list 'drop
+                                      (list 'call '$scmrt:stack_overflow
+                                            (list 'i64.add '(local.get $fp)
+                                                  (i64c top))
+                                            (i64c (ds-stack-words))))
+                                '(return (ptr.null)))))
+              is))))
 
 (define (ds-compile-proc p)
   (let* ([fr (proc-frame p)]
@@ -3697,6 +3766,7 @@
                '(i64.add (local.get $fp)
                          (i64.extend_i32_u (local.get $nargs)))))
     (set! *ds-slot* 0)
+    (set! *ds-extent* 0)
     ;; param slot indices (params come first in frame order added,
     ;; but assign explicitly by name order)
     (for-each (lambda (id j)
@@ -3713,6 +3783,7 @@
           (bnd-idx-set! b npar))
         (set! *ds-slot* (+ npar 1))))
     (proc-maxslot-set! p *ds-slot*)
+    (ds-note-extent!)
     (ds-begin-unit entry npar)
     ;; Frame-birth fill: every slot in [fp+npar, fp+maxslot) must
     ;; hold a valid value before any collection can scan it -- a
@@ -3830,10 +3901,12 @@
           (map (lambda (u)
                  (if (equal? (car u) entry)
                      (list (car u)
-                           (ds-set-fill-bound! (cadr u) (proc-maxslot p))
+                           (ds-set-fill-bound! (cadr u) (proc-maxslot p)
+                                               *ds-extent*)
                            (caddr u) (cadddr u))
                      u))
                *ds-units*))
+    (set! *ds-max-extent* (max *ds-max-extent* *ds-extent*))
     (set! *ds-sp-dynamic* #f)))
 
 ;;; ---------------------------------------------------------------
@@ -3962,6 +4035,7 @@
                            (list 'ptr.load 'offset 16
                                  '(ptr.add64 (ptr.null) (local.get $env)))))
          (list 'set "$t2" '(cell-ref (get t1) 1))
+         (list 'marv (ds-stack-guard-self '(local.get $t2) '$ds_throw))
          ;; restore $r[0..sp) from snapshot cells [2..2+sp): bulk copy
          (list 'marv
                (list 'memory.copy '(local.get $r)
@@ -4048,8 +4122,8 @@
          ;; list longer than the red zone would be written past the
          ;; end before any transfer was reached. [cco]
          (list 'marv
-               (let ([spv '(i64.add (local.get $fp) (local.get $t2))])
-                 (ds-stack-guard-report spv spv)))
+               (ds-stack-guard-self '(i64.add (local.get $fp) (local.get $t2))
+                                    '$ds$atl))
          (list 'marv
                (list 'if '(i64.ne (local.get $t1) (i64.const 13))
                      (list 'then
@@ -4111,7 +4185,10 @@
    ;; call deliberately passes nought there instead.  Spelled as data
    ;; rather than given an extra operand, because nothing else wants
    ;; one. [cco]
-   (list 'marv (ds-stack-guard (ds-sp-after (+ hbase 4 nargs))))
+   (list 'marv (ds-stack-guard (ds-sp-after (+ hbase 4 nargs))
+                               (ds-sp-after (+ hbase 4)) (ds-get tf)
+                               '(i64.const 0) (ds-nargs nargs)
+                               '(local.get $p)))
    (list 'marv
          (append (list (ds-verb-i)
                        '(param i64 i64 i64 i64 ptr ptr i32)
@@ -4863,6 +4940,7 @@
 (define (ds-compile-program forms modname)
   (set! *ds-procs* '())
   (set! *ds-lit-found* '())
+  (set! *ds-max-extent* 0)
   (set! *ds-node-procs* '())
   (set! *ds-globals* '())
   (set! *ds-global-procs* '())
@@ -5060,7 +5138,12 @@
          (list 'local.set '$hp
                (list 'call '$scmrt:init '(i32.const 131072)
                      '(i32.const 1024)
-                     (list 'i32.const (ds-static-words-needed)))))
+                     (list 'i32.const (ds-static-words-needed))))
+         ;; the red zone has room for the frames of the hand-written units
+         (list 'call '$scmrt:init_stack
+               (list 'i64.const (ds-stack-words))
+               (list 'i32.const ds-redzone-words)
+               (list 'i32.const (+ (max *ds-max-extent* ds-redzone-words) 64))))
    ;; argv capture only when the %argv-ref prim was emitted: programs
    ;; that never look at the command line link against runtimes
    ;; without argv support too
@@ -5167,7 +5250,9 @@
       (list (list 'data '$roots 'var 'align 8
                   (list 'size (ds-roots-bytes)))
             (list 'data '$gstore 'var 'align 8
-                  (list 'size (* 8 (max 1 (length *ds-globals*))))))
+                  (list 'size (* 8 (max 1 (length *ds-globals*)))))
+            ;; where a transfer that the stack guard stopped was going
+            '(data $dsnext var align 8 (size 8)))
       ;; the blob is a MARV string literal, so it travels as its payload
       ;; and the writer escapes it; the startup table is bytes, so it
       ;; travels as a bytevector
@@ -5184,20 +5269,21 @@
            kept)
       (list (append (list 'func '$ds_halt) (ds-abi-signature)
                     (list '(return (ptr.null)))))
-      ;; The red zone's landing place: ds-stack-guard-report says why it
+      ;; The red zone's landing place: ds-stack-guard says why it
       ;; is a func here, with the chain's signature, rather than the
-      ;; runtime entry point.  The stack's size is folded in once here
-      ;; instead of at every guard.  It reports and exits, so the
-      ;; (return (ptr.null)) is only there to make the func well
-      ;; formed. [cco]
+      ;; runtime entry point.  The runtime reports and exits if $sp is
+      ;; past the end; otherwise it raises the limit, and the transfer
+      ;; is made as if nothing had happened. [cco]
       (list (append (list 'func '$ds_overflow) (ds-abi-signature)
-                    (list (list 'drop
-                                (list 'call '$scmrt:stack_overflow
-                                      '(local.get $sp)
-                                      (list 'i64.const
-                                            (* (cp-stack-pages)
-                                               ds-words-per-page))))
-                          '(return (ptr.null)))))
+                    (list '(call $scmrt:stack_more (local.get $sp))
+                          (append (list (ds-verb-i)
+                                        '(param i64 i64 i64 i64 ptr ptr i32)
+                                        '(result ptr))
+                                  '((local.get $sp) (local.get $fp)
+                                    (local.get $env) (local.get $ac)
+                                    (local.get $r) (local.get $hp)
+                                    (local.get $nargs)
+                                    (ptr.load offset 0 (ref.data $dsnext)))))))
       ;; The other cold end, of the checks on arguments: $scmi:fail
       ;; jumps here with the wrong value in $ac's place and the code of
       ;; what it should have been in that of $nargs.  A func with this
@@ -5289,6 +5375,8 @@
   (set! *ds-lit-inits* '())
   (set! *ds-lit-blob* "")
   (set! *ds-lit-found* '())
+  (set! *ds-extent* 0)
+  (set! *ds-max-extent* 0)
   (set! *ds-units* '())
   (set! *ds-unit-seq* 0)
   (set! *ds-cur-name* #f)

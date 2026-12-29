@@ -137,7 +137,9 @@ typedef struct {              /* type descriptor */
 
 #define hpushptr(p, pt, l)    (hreserve(2, l), *--hp = (obj)(p), *--hp = (obj)(pt), (obj)(hp+1))   
 #define block_bsz(s)          ((s) + 1) /* 1 extra word to store block size and mtag */
-#define hreserve(n, l)        ((hp < cxg_heap + (n)) ? hp = cxm_hgc(r, r+(l), hp, n) : hp)
+/* [cco] a difference, for cxg_heap + n can wrap around where pointers have 32 bits */
+#define hneedsgc(hp, n)       ((hp) - cxg_heap < (ptrdiff_t)(n))
+#define hreserve(n, l)        (hneedsgc(hp, n) ? hp = cxm_hgc(r, r+(l), hp, n) : hp)
 #define block_len(p)          size_from_obj(((obj*)(p))[-1])
 #define block_ref(p, i)       (((obj*)(p))[i])
 
@@ -472,7 +474,7 @@ extern cxtype_t *BYTEVECTOR_NTAG;
 #define bytevector_bytes(o) (bvdatabytes(bytevector_data(o)))
 #define bytevector_type(o) (bvdatatype(bytevector_data(o)))
 #define hbytevector_obj(l, s) hpushptr(s, BYTEVECTOR_NTAG, l)
-static int is_byte(obj o) { return (fixnum_obj(0) <= o && o <= fixnum_obj(255)); } 
+static int is_byte(obj o) { return is_fixnum(o) && fixnum_obj(0) <= o && o <= fixnum_obj(255); } 
 #define byte_obj(x) fixnum_obj((unsigned char)(x))
 #ifdef NDEBUG
   #define get_byte(o) ((unsigned char)get_fixnum(o))
@@ -757,6 +759,8 @@ extern int oportputsimple(obj x, obj p, int disp);
 extern int oportputcircular(obj x, obj p, int disp);
 extern int oportputshared(obj x, obj p, int disp);
 
+/* [cco] strtod for decimal digits only; leaves *ep at str for anything else */
+extern double strtodec(const char *str, char **ep);
 /* 'generic' writer for flonums; returns 0 or -1 on invalid radix */
 extern int wrdn(double n, int radix, int mode, int prc, int (*pf)(int, void*), void *pd);
 /* floating-point formatter wit support for radices 10, 2, 4, 8, 16 */

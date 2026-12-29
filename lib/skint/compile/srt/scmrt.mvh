@@ -22,6 +22,7 @@
   (global $heap_limit (mut ptr))             ; base of active semispace
   (global $heap_plus1 (mut i64))             ; heap base + 1 word, as i64
   (global $hmask (mut i64))                  ; heap-pointer test mask
+  (global $stack_limit (mut i64))            ; $sp may not pass it unannounced
 
   ;; startup: allocates the heap region (two semispaces of pow2 words
   ;; plus an immortal static area for literals/global boxes) and
@@ -36,6 +37,13 @@
   (func $init (param $init_heap_words i32) (param $reg_words i32)
         (param $static_words i32)
         (result ptr))
+
+  ;; startup: the length of $r in words, how many of them at its end no
+  ;; $sp may reach, and how far above an $sp a frame can be written.
+  ;; $stack_more is called before $sp goes above $stack_limit; it raises
+  ;; the limit, or reports a stack overflow and exits. [cco]
+  (func $init_stack (param $words i64) (param $zone i32) (param $frame i32))
+  (func $stack_more (param $sp i64))
 
   ;; GC: copies live objects (roots: $r[0..$live-1], slots registered
   ;; via $register_root, and the static area) into the other
@@ -78,9 +86,7 @@
         (result ptr))
   (func $type_error (param $bad_obj i64) (param $expected_code i32)
         (result ptr))
-  ;; the root stack ran into its red zone: report and exit.  Called by
-  ;; the generated $ds_overflow, which is where a guard's tail call
-  ;; lands and which knows the segment's size in words.
+  ;; the root stack ran into its red zone: report and exit.
   (func $stack_overflow (param $sp i64) (param $size i64) (result ptr))
   ;; generic "argument is not a/an X" reporter: X is a static C
   ;; string passed by pointer (ref.data of a MARV data segment)

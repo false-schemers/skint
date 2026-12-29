@@ -1318,6 +1318,16 @@ That is a real narrowing, accepted because the limit must hold in every build an
 the data in that range is generated or adversarial.  The named remedy is a heap-based
 comparer in Scheme over %equal, which is what these primitives are for.
 
+There were two gaps.  equal? keeps a table of the shared objects it has met, and an object below
+the cut is not in it.  Looking one up answered that the pair had been seen before and was equal, so
+two different structures compared as #t.  An object missing from the table now gives -1.
+
+The loader of code and data relied on the check of the VM stack, on which it keeps its work.  With
+the 8 MB reserve that check comes first for most shapes, at 20000 to 50000 levels, but not for all: an
+improper list of 50000 overflowed the C stack of an optimised Windows build, and lists nested 20000 deep
+that of an unoptimised one, which can read 16000.  `RDS_MAX_DEPTH` is 12000, and the instructions fail
+beyond it.
+
 ### [33] file-exists? asks whether a file is there, not whether it opens
 
 `file-exists?` was `fopen(path, "r")`, with the handle closed again and the result taken as
@@ -1798,7 +1808,7 @@ saves and restores registers for the frame on every pass through the function, w
 is made or not.  A tail call is a jump only if both functions have the same signature.  So the
 reporter, `$ds_argerr`, is a function of the generated module with the signature of its units, and
 receives the wrong object in the place of `$ac` and the code of the message in the place of
-`$nargs`.  `ds-stack-guard-report` in the generator has the measurements behind this.
+`$nargs`.  `ds-stack-guard` in the generator has the measurements behind this.
 
 An index needs one comparison for its type and its range.  A fixnum v is stored as 4v + 3, with
 zeros in the high half.  Subtracting 3 and rotating right by 2 gives v for a fixnum that is not
@@ -1819,3 +1829,32 @@ The programs of the R7RS benchmarks became about one percent smaller with these 
 calls they replaced had taken more room.  Their times did not grow, except for a loop
 that copies a file by characters, where the tests of the port and the character add about a
 nanosecond for each.
+
+### [49] What the collector finds above the live part of the stack
+
+`lib/skint/compile/srt/scmrt.c`, `stack_mark`, `stack_more` and `collect`; `cups-dsmarv.scm`,
+`ds-stack-guard`, `ds-note-extent!` and `$ds_overflow`.
+
+Compiled code raises `$sp` over the slots of a call before it has written all of them, and a
+collection can happen in between.  The collector then takes a slot that has not been written for a
+live one.  A frame is cleared when it is made, but these slots are above it, and hold what an earlier
+and deeper call left there.  That can be a pointer to an object that has moved since, and following it
+damages whatever is there now.  It takes a deep call, two collections and then a call with
+several arguments, so ordinary programs seldom showed it.
+
+So `collect` clears the stack above the live part.  Clearing all of it would touch 64 MB each time.
+Stopping at the first long run of zeros is not safe: calls of decreasing depth can leave such a run
+with old pointers above it.  The collector has to know how high the stack has been.
+
+The guard at each transfer supplies that at no cost.  It compared `$sp` with a constant near the end of
+the stack, and now compares it with `stack_limit`, which starts low.  When `$sp` passes the limit, the
+guard transfers to `$ds_overflow`, which calls `stack_more`.  That either reports the overflow or raises
+the limit by a step, and `$ds_overflow` then makes the transfer that was wanted.  Nothing above the
+limit has been written, except by the frame that starts just below it.  `collect` clears from the live
+part to the limit plus one frame, and lowers the limit again.  The benchmarks run in the same
+time as before.
+
+One frame past the limit has to fit in the red zone of 1024 words.  Two things keep it so.  A call has
+at most 1000 arguments, `ds-max-args`.  And the generator records how far above its base each procedure
+writes; one that goes further than the red zone allows checks the stack on entry.  `apply` makes a
+check of its own.

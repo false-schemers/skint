@@ -90,10 +90,11 @@ scmrt: stack overflow: 64513 words of a 65536-word stack;
 ```
 
 Every transfer that pushes a frame compares the stack pointer it is about to
-pass against a limit one red zone of 1024 words short of the end, so the
-report comes before anything is written past the segment. `apply` checks its
-own frame before spreading the argument list, because that is the one frame
-whose size the argument count decides rather than the code generator.
+pass against a limit, and the runtime raises the limit in steps until it is one
+red zone short of the end. So the report comes before anything is written past
+the segment. The red zone is 1024 words, and a procedure whose frame is larger
+checks it on entry. `apply` checks its own frame before spreading the argument
+list, because its size depends on the list.
 
 `(cp-features)` → *list of symbols*
 
@@ -279,6 +280,16 @@ counts: the cdr direction is a loop, a labelled tail included, so a list of any
 length prints however many of its pairs carry labels, as does a vector of any
 width. The two scans that find the shared structure stop at the same depth, so
 the labels and the walk agree about what was reached.
+
+#### How large a call or a literal can be
+
+A call written in the program can have 1000 arguments, and one with more is
+refused when the module is built. The limit applies to a call of a primitive
+such as `list` too. `apply` can pass more, as many as the stack has room for.
+
+A literal can be nested 1000 levels deep, and a deeper one is refused when the
+module is built. A list or a vector of any length is one level, but each pair of
+an improper list is a level of its own.
 
 #### Argument counts
 

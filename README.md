@@ -139,6 +139,9 @@ Some features of the R7RS Small standard are not yet implemented or implemented 
      put `###` in place of the subtree they did not reach, so what was already written stays readable.
      `%equal`, `%member` and `%assoc` in `(skint hidden)` run the same walks and answer `-1` for the
      same condition instead of raising, which is what a heap-based replacement in Scheme is built on
+  *  code and data are loaded to a depth of 12000 levels, and an error is raised on anything nested
+     deeper. In code, a subexpression that is not in tail position adds levels, so a `cond` with more
+     clauses than that is refused there and accepted in tail position
   *  `write` labels the nodes of a cycle that its scan runs into and the chain that reached them,
      which covers a cycle through the cdr direction and one through a car. A cycle that closes
      through a branch off the chain leaves the rest of the chain unlabelled, so with `v` = `(t)`,

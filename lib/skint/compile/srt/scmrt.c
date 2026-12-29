@@ -203,6 +203,9 @@
 #define display_obj      scmrt_display_obj
 #define write_obj        scmrt_write_obj
 #define heap_limit       scmrt_heap_limit
+#define stack_limit      scmrt_stack_limit
+#define init_stack       scmrt_init_stack
+#define stack_more       scmrt_stack_more
 #define heap_plus1       scmrt_heap_plus1
 #define hmask            scmrt_hmask
 #endif
@@ -279,6 +282,32 @@ typedef struct hvpay_s  { int32_t tcode; int32_t len; uint8_t data[1]; }
 void    *heap_limit;                   /* base of the active semispace */
 int64_t  heap_plus1;                   /* region base + 1 word, as i64 */
 int64_t  hmask;                        /* in-heap test mask */
+int64_t  stack_limit;                  /* how far the stack is known to be used */
+
+/* [cco] The root stack is the caller's, and what is above its live part is
+   left there by calls that have returned.  A collection does not update
+   those words, so it clears them: a frame made later may count a slot as
+   live before it has written it.  stack_limit is how compiled code tells
+   how far that is.  No $sp goes above it without a call of stack_more, and
+   no frame is written further than rt_stack_frame words above such an $sp.
+   See doc/internals/notes.md [49]. */
+#define STACK_STEP 4096
+static int64_t rt_stack_words;         /* the whole segment */
+static int64_t rt_stack_end;           /* less the red zone */
+static int64_t rt_stack_frame;
+
+static void stack_mark(int64_t sp)
+{
+  stack_limit = rt_stack_end - sp > STACK_STEP ? sp + STACK_STEP : rt_stack_end;
+}
+
+void init_stack(int64_t words, int32_t zone, int32_t frame)
+{
+  rt_stack_words = words;
+  rt_stack_end   = words - zone;
+  rt_stack_frame = frame;
+  stack_mark(0);
+}
 
 /* heap state */
 static unsigned char *rt_region;       /* region base (8-byte aligned) */
@@ -1139,6 +1168,12 @@ void *collect(void *r, int32_t live, void *hp, int32_t needs)
   size_t semi_words, live_words, want, new_semi_words;
   size_t new_semi_bytes, new_region_bytes, used_static;
   ensure_init();
+  if (regs && rt_stack_words) { /* what is above the live part is not valid any more */
+    int64_t top = stack_limit + rt_stack_frame;
+    if (top > rt_stack_words) top = rt_stack_words;
+    if (top > live) memset(regs + live, 0, (size_t)(top - live) * sizeof(obj_t));
+    stack_mark(live);
+  }
 
   /* first pass: collect into the other semispace as usual */
   new_hp = (unsigned char *)collect_pass(
@@ -1705,8 +1740,7 @@ void *type_error(obj_t bad_obj, int32_t expected_code)
 /* The root stack has run into its red zone.  Nothing can grow a static
    segment, so this reports and exits rather than raising: a Scheme
    handler would need stack of its own to run in.  SIZE is the whole
-   segment in words; the generated $ds_overflow folds it in, so no
-   guard site carries a copy of the constant. */
+   segment in words. */
 void *stack_overflow(int64_t sp, int64_t size)
 {
   fflush(stdout);
@@ -1716,6 +1750,13 @@ void *stack_overflow(int64_t sp, int64_t size)
           (long long)sp, (long long)size);
   exit(1);
   return NULL;
+}
+
+/* [cco] $sp is about to go past stack_limit: raise it, if there is stack left */
+void stack_more(int64_t sp)
+{
+  if (sp > rt_stack_end) (void)stack_overflow(sp, rt_stack_words);
+  stack_mark(sp);
 }
 
 /* ------------------------------------------------------------------ */

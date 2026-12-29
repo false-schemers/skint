@@ -170,7 +170,9 @@ obj *cxm_hgc(obj *regs, obj *regp, obj *hp, size_t needs)
     needs += (h2 + hs - hp)*2; /* make heap half empty */
   else hp = h2 + hs;
   if (hs < needs) {
-    size_t s = HEAP_SIZE; while (s < needs) s *= 2;
+    size_t s = HEAP_SIZE; const size_t maxs = (size_t)-1/sizeof(obj)/4;
+    while (s < needs && s <= maxs) s *= 2;
+    if (s < needs) { errno = ENOMEM; perror("alloc[h]"); exit(2); } /* [cco] more than can be addressed */
     m2 = 1 | ~((cxoint_t)s*sizeof(obj)-1);
     /* Each space is allocated one word longer than it is used. The in-heap
        test accepts h+s, which is where an empty block at the very top of the

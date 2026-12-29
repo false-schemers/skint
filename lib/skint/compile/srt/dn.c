@@ -412,6 +412,18 @@ int strncmp_ci(const char *s1, const char *s2, size_t n)
   return d;
 }
 
+/* n.c's strtodec: strtod for decimal digits only.  strtod also takes
+   blanks, hex and the names of infinities and NaNs, a NaN's payload
+   included, and none of them is the syntax of a Scheme number. [cco] */
+static double strtodec(const char *str, char **ep)
+{
+  const char *s = str;
+  if (*s == '+' || *s == '-') ++s;
+  if (*s != '.' && (*s < '0' || *s > '9')) { *ep = (char *)str; return 0.0; }
+  if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) { *ep = (char *)str; return 0.0; }
+  return strtod(str, ep);
+}
+
 /* THE READ DISPATCH, which is n.c's strtodn: a power-of-two radix goes to
    po2b_atod and radix ten to the C library.  errno says EDOM when nothing
    was read, and an overflow or underflow is not an error -- the value is
@@ -423,7 +435,7 @@ double strtodn(const char *str, int radix, char **ep)
   if (radix == 2) x = po2b_atod(str, &e, 1);
   else if (radix == 4) x = po2b_atod(str, &e, 2);
   else if (radix == 8) x = po2b_atod(str, &e, 3);
-  else if (radix == 10) x = strtod(str, &e);
+  else if (radix == 10) x = strtodec(str, &e);
   else if (radix == 16) x = po2b_atod(str, &e, 4);
   else { x = HUGE_VAL-HUGE_VAL; e = (char *)str; }
   if (str == e) errno = EDOM;

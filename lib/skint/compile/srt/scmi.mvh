@@ -295,7 +295,7 @@
   ;; It has the signature of the units, with the value in the place of
   ;; $ac and $n in the place of $nargs, so the transfer is a jump and
   ;; the checked unit does not need a frame for it; the generator says
-  ;; why that matters at ds-stack-guard-report.  These macros can
+  ;; why that matters at ds-stack-guard.  These macros can
   ;; therefore be used in units only.
   (macro $fail ($o $n)
     (effect () -> ())

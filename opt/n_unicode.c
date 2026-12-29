@@ -363,7 +363,7 @@ int *stringrcat(int sc, obj pso[])
 /* count code points between two utf-8 pointers */
 int udistance(const char *u8s, const char *u8e) {
   int n = 0;
-  while (u8s < u8e) { int bc = utfb0tobc(*u8s); assert(bc); u8s += bc;  ++n; }
+  while (u8s < u8e) { int bc = utfb0tobc(*(const unsigned char *)u8s); assert(bc); u8s += bc;  ++n; }
   return n;
 }
 

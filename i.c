@@ -31,6 +31,12 @@ static void enctab_ref(int i, obj *pword, const char **penc, int *petyp);
 static obj *rds_intgtab(obj *r, obj *sp, obj *hp);
 static obj *rds_stox(obj *r, obj *sp, obj *hp);
 static obj *rds_stoc(obj *r, obj *sp, obj *hp);
+/* [cco] how deep code and data may be nested when they are loaded: doc/internals/notes.md [32] */
+#ifndef RDS_MAX_DEPTH           /* lower it for a target with less stack than 8 MB */
+#define RDS_MAX_DEPTH 12000
+#endif
+/* how many elements and blocks are open, and whether the reading stopped at the limit */
+static int rds_depth = 0, rds_deep = 0;
 static obj *init_modules(obj *r, obj *sp, obj *hp);
 obj *close0(obj *r, obj *sp, obj *hp);
 
@@ -181,13 +187,13 @@ static void _sck(obj *s) {
  } while (0)
 /* reserving heap memory inside instructions */
 #define hp_reserve(n) do { \
- if (unlikely(hp < cxg_heap + (n))) { \
+ if (unlikely(hneedsgc(hp, n))) { \
    unload_ac(); unload_ip();   \
    hp = cxm_hgc(r, sp, hp, n); \
    reload_ac(); reload_ip();   \
  } } while (0)
 #define hp_reserve_inline(n) \
- ((hp < cxg_heap + (n)) \
+ (hneedsgc(hp, n) \
  ? (unload_ac(), unload_ip(), hp = cxm_hgc(r, sp, hp, (n)), reload_ac(), reload_ip(), hp) \
  : hp)
 #define hp_pushptr(p, pt) \
@@ -1952,7 +1958,7 @@ define_instruction(vapp2) {
   n1 = vector_len(x), n2 = vector_len(y);
   if (n2 > FIXNUM_MAX - n1) fail("combined vector is too long");
   n = n1 + n2;
-  hp_reserve(vector_bsz(n));
+  hp_reserve(vector_bsz(n)); x = sref(0); y = sref(1); /* [cco] it may have moved them */
   /* NB: vector_ref fails to return pointer to empty vector's start */
   hp -= n2; if (n2) objcpy(hp, &vector_ref(y, 0), n2);
   hp -= n1; if (n1) objcpy(hp, &vector_ref(x, 0), n1);
@@ -2102,10 +2108,10 @@ define_instruction(jtos) {
 define_instruction(stoj) {
   char *e = ""; const char *s; double d; cks(ac);
   s = string_chars(ac); errno = 0;
-  if (*s != '+' && *s != '-') d = strtod(s, &e);
+  if (*s != '+' && *s != '-') d = strtodec(s, &e);
   else if (strcmp_ci(s+1, "inf.0") == 0) d = (*s == '-' ? -HUGE_VAL : HUGE_VAL); 
   else if (strcmp_ci(s+1, "nan.0") == 0) d = HUGE_VAL - HUGE_VAL; 
-  else d = strtod(s, &e);
+  else d = strtodec(s, &e);
   if (errno || e == s || *e || string_has_nul(ac)) ac = bool_obj(0);
   else ac = hp_flonum_obj(d);
   gonexti();
@@ -3438,7 +3444,7 @@ define_instruction(intos) {
   double x; int radix, mode = 0, prc = -1;
   obj n = ac, y = spop(), m = spop(), p = spop(); 
   ckj(n); ckk(y); x = get_flonum(n); 
-  radix = get_fixnum(y); mode = get_char(m); 
+  radix = get_fixnum(y);
   if (m != bool_obj(0)) { ckc(m); mode = get_char(m); }
   if (p != bool_obj(0)) { ckk(p); prc = get_fixnum(p); }
   s = dntostr(buffer, DN_MAX_BUFSIZE, x, radix, mode, prc);
@@ -3521,8 +3527,9 @@ define_instruction(lcat) {
 define_instruction(lcpy) {
   obj t, l, *p, *d; int c;
   for (l = ac, c = 0; is_pair(l); l = pair_cdr(l)) ++c;
+  spush(l); /* [cco] the reserve may move it */
   hp_reserve(pair_bsz()*c);
-  p = sp; *p = t = l; /* tail of last pair */
+  p = --sp; t = *p; /* tail of last pair */
   for (l = ac; is_pair(l); l = pair_cdr(l)) {
     *--hp = t; d = hp; *--hp = pair_car(l);
     *p = hend_pair(); p = d;
@@ -4474,6 +4481,7 @@ define_instruction(rdsx) {
   hp = rds_stox(r, sp, hp);
   reload_ac(); /* ra->ac (sexp or eof) */
   reload_ip(); /* rx->ip */
+  if (ac == eof_obj() && rds_deep) fail("datum is nested too deeply to load");
   if (ac == eof_obj()) fail("failed to read serialized s-expression");
   gonexti(); 
 }
@@ -4485,6 +4493,7 @@ define_instruction(rdsc) {
   hp = rds_stoc(r, sp, hp);
   reload_ac(); /* ra->ac (codevec or eof) */
   reload_ip(); /* rx->ip */
+  if (ac == eof_obj() && rds_deep) fail("code is nested too deeply to load");
   if (ac == eof_obj()) fail("failed to read serialized code");
   gonexti(); 
 }
@@ -5147,10 +5156,10 @@ static double rds_real(obj port)
   } 
   *p = 0;
   errno = 0; s = buf; e = "";
-  if (*s != '+' && *s != '-') d = strtod(s, &e);
+  if (*s != '+' && *s != '-') d = strtodec(s, &e);
   else if (strcmp_ci(s+1, "inf.0") == 0) d = (*s == '-' ? -HUGE_VAL : HUGE_VAL); 
   else if (strcmp_ci(s+1, "nan.0") == 0) d = HUGE_VAL - HUGE_VAL; 
-  else d = strtod(s, &e);
+  else d = strtodec(s, &e);
   /* NB: strtod sets ERANGE whenever the result is subnormal, and returns the
    * correct value anyway, so ERANGE alone is not an error -- every subnormal
    * literal would trip it. Overflow sets it too, and that one IS corruption:
@@ -5173,9 +5182,10 @@ static obj *rds_sexp(obj *r, obj *sp, obj *hp);
 static obj *rds_elt(obj *r, obj *sp, obj *hp)
 {
   obj port = ra;
-  spush(port);
+  if (rds_depth >= RDS_MAX_DEPTH) { rds_deep = 1; ra = eof_obj(); return hp; }
+  spush(port); ++rds_depth;
   hp = rds_sexp(r, sp, hp);
-  port = spop();
+  port = spop(); --rds_depth;
   if (!is_eof(ra) && iportgetc(port) != ';') ra = eof_obj();
   return hp;
 }
@@ -5358,6 +5368,7 @@ static obj *rds_stox(obj *r, obj *sp, obj *hp)
 {
   int *d = dupsdata(string_data(ra));
   ra = hiport_string_obj(sp-r, sialloc(sdatachars(d), sdatacspan(d), d));
+  rds_deep = 0;
   hp = rds_sexp(r, sp, hp);  /* ra=port => ra=sexp/eof */
   return hp;
 }
@@ -5535,9 +5546,11 @@ static obj *rds_seq(obj *r, obj *sp, obj *hp);
 static obj *rds_block(obj *r, obj *sp, obj *hp)
 {
   obj port = ra; int c = iportgetc(port);
-  if (c != '{') ra = eof_obj(); else {
-    spush(port);
-    ra = sref(0); hp = rds_seq(r, sp, hp); 
+  if (c != '{') ra = eof_obj();
+  else if (rds_depth >= RDS_MAX_DEPTH) { rds_deep = 1; ra = eof_obj(); }
+  else {
+    spush(port); ++rds_depth;
+    ra = sref(0); hp = rds_seq(r, sp, hp); --rds_depth;
     port = sref(0);
     if (!is_eof(ra) && iportgetc(port) != '}') ra = eof_obj();
     sdrop(1); 
@@ -5723,6 +5736,7 @@ static obj *rds_stoc(obj *r, obj *sp, obj *hp)
   int *d = dupsdata(string_data(ra));
   /* fprintf(stderr, "** rds_stoc(%s)\n", sdatachars(d)); */
   ra = hiport_string_obj(sp-r, sialloc(sdatachars(d), sdatacspan(d), d));
+  rds_deep = 0;
   hp = rds_seq(r, sp, hp);  /* ra=port => ra=revcodelist/eof */
   if (!is_eof(ra)) hp = revlist2vec(r, sp, hp); /* ra => ra */
   return hp;
