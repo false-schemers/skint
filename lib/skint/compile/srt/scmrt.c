@@ -3791,7 +3791,10 @@ void close_port(obj_t o)
 {
   portpay_t *p = port_arg(o);
   if ((p->kind == PORT_FIN || p->kind == PORT_FOUT) && p->fp != NULL) {
-    fclose(p->fp);
+    /* [cco] a standard stream is not closed, as in port_free: error reports
+       go to stderr whatever the program has closed */
+    if (p->fp != stdin && p->fp != stdout && p->fp != stderr) fclose(p->fp);
+    else if (p->kind == PORT_FOUT) fflush(p->fp);
     p->fp = NULL;
   }
   if (p->ibuf) {

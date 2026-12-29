@@ -4081,6 +4081,11 @@ define_instruction(spfc) {
   gonexti();
 }
 
+/* [cco] what stands above the caret for c: white space is kept, so that tabs line up */
+static int caretblank(int c) {
+  return (c == ' ' || (c >= '\t' && c <= '\r')) ? c : ' ';
+}
+
 define_instruction(ploc) {
   cxtype_iport_t *vt; obj tmp;
   obj fb = sref(0), nb = sref(1);
@@ -4100,9 +4105,9 @@ define_instruction(ploc) {
       box_ref(lb) = tmp;
     } 
     if (pb) { 
-      char *s; int *d, n = (int)(pf->next - pf->cb.buf); ckz(pb);
-      d = newsdatan(pf->cb.buf, n);
-      for (s = sdatachars(d); n > 0; --n, ++s) if (!isspace(*s)) *s = ' ';
+      int *d0, *d, n = (int)(pf->next - pf->cb.buf); ckz(pb);
+      /* [cco] by characters: n counts bytes, and a bad byte takes three in d0 */
+      d0 = newsdatan(pf->cb.buf, n); d = mapsdata(d0, caretblank); free(d0);
       tmp = hp_string_obj(d); /* possible gc */
       pb = sref(3); /* reload after possible gc */
       box_ref(pb) = tmp;
@@ -4220,8 +4225,8 @@ define_instruction(rdln) {
 define_instruction(rdah) {
   cxtype_iport_t *vt; int fold = (ac != bool_obj(0));
   obj o = bool_obj(0); fatnum4_t f4; int *p; void *d;
-  ac = spop(); d = iportdata(ac);
-  ckr(ac); vt = iportvt(ac); assert(vt);
+  ac = spop(); ckr(ac);
+  d = iportdata(ac); vt = iportvt(ac); assert(vt);
   switch (rdah(fold, vt->getch, vt->ungetch, d, &o, &f4, &p)) {
     case 'o': ac = o; break;
     case 'e': ac = fixnum_obj(f4.p[0].fix); break;
@@ -5320,6 +5325,7 @@ static obj *rds_sexp(obj *r, obj *sp, obj *hp)
         case 39: esz = 1; break; /* bit, read as bytes */
         default: ra = eof_obj(); return hp; 
       }
+      if (n > (INT_MAX-64)/esz) { ra = eof_obj(); return hp; }
       d = allocbytevector((int)(n*esz)); bvdatatype(d) = (int)t;
       for (i = 0, p = bvdatabytes(d); i < n; i += 1, p += esz) {
         switch (t) {

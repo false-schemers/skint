@@ -161,19 +161,20 @@ int *newsdata(const char *cstr)
 /* make a string block from a utf-8 string of n bytes */
 int *newsdatan(const char *cstr, int nb)
 {
-  int n = 0, bc = 0, *pb, errc = 0; 
+  int n = 0, bc = 0, *pb, diff = 0; 
   const char *s, *e;
   assert(cstr); assert(nb >= 0); 
   s = cstr, e = s + nb;
   while (s < e) {
     const char *s0 = s;
-    int c = udecode_bounded(&s, e); ++n;
-    if (c == 0xFFFD) ++errc;
-    bc += (c == 0xFFFD) ? 3 : (int)(s - s0); 
+    int c = udecode_bounded(&s, e), len = charlen(c); ++n;
+    /* [cco] a bad byte grows to an encoded U+FFFD, an overlong sequence shrinks */
+    if (len != (int)(s - s0)) ++diff;
+    bc += len; 
   }
   pb = cxm_cknull(malloc(sizeof(int)*2 + bc + 1), "malloc(string)");
   pb[0] = n; pb[1] = bc;
-  if (errc) { /* copy with replacements */
+  if (diff) { /* copy with replacements */
     char *d = sdatachars(pb);
     s = cstr;
     while (s < e) d += uencode(d, udecode_bounded(&s, e));
