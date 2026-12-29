@@ -198,9 +198,12 @@ int32_t char_is_alpha(int32_t c) { return isalpha((int)(c & 0xFF)) != 0; }
 int32_t char_is_numeric(int32_t c) { return isdigit((int)(c & 0xFF)) != 0; }
 int32_t char_is_upper(int32_t c) { return isupper((int)(c & 0xFF)) != 0; }
 int32_t char_is_lower(int32_t c) { return islower((int)(c & 0xFF)) != 0; }
-
-/* written out, as wcpl's isspace leaves out the \v and the \f */
+#ifndef __WCPL__
+int32_t char_is_space(int32_t c) { return isspace((int)(c & 0xFF)) != 0; }
+#else
+/* wcpl's isspace leaves out the \v and the \f */
 int32_t char_is_space(int32_t c) { return c == ' ' || (c >= 9 && c <= 13); }
+#endif
 
 int32_t char_digit_value(int32_t c)
 {

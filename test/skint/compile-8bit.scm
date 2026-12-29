@@ -58,12 +58,9 @@
   (let ([m (compiled *8bit*)])
     (test #t (has? m "s1:%e9"))
     (test #t (has? m "s2:%a0%85")))
-  ;; a byte order mark, which only a Skint with Unicode takes for one
-  (cond-expand
-    [full-unicode
-     (write-source *file* 239 187 191 *start* "(display \"" 195 169 "\")")
-     (test #t (has? (compiled *8bit*) "s2:%c3%a9"))]
-    [else (values)]))
+  ;; a byte order mark is three bytes like any others
+  (write-source *file* 239 187 191 *start* "(display \"abc\")")
+  (test #t (has? (compiled *8bit*) "compile-8bit.tmp:1:0: invalid token")))
 
 (test-group "an included file"
   (write-source "compile-8bit-inc.tmp" "(DISPLAY \"" 195 137 "\")")
@@ -74,8 +71,10 @@
 (test-group "what an 8-bit program cannot have"
   (write-source *file* *start* "(display #\\" 195 169 ")")
   (let ([m (compiled *8bit*)])
-    (test #t (has? m "compile-8bit.tmp:2:"))
-    (test #t (has? m "invalid token")))
+    (test #t (has? m "compile-8bit.tmp:2:12: invalid token")))
+  ;; columns are counted in bytes
+  (write-source *file* *start* "(display \"" 195 169 195 169 "\" #\\" 195 169 ")")
+  (test #t (has? (compiled *8bit*) "compile-8bit.tmp:2:19: invalid token"))
   (write-source *file* *start* "(display \"\\x100;\")")
   (test #f (has? (compiled *8bit*) "s1:"))
   ;; but it may have it where it is not taken

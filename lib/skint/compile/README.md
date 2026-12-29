@@ -132,11 +132,11 @@ text passes through the program as the bytes it consists of, only ASCII letters
 have a case, and file names go to Windows in its ANSI code page. The program is
 smaller by the character tables and faster where it works with strings. Its
 source files are read as bytes too, so a character above ASCII in a UTF-8 source
-is as many characters of a string literal as it has bytes. It is an error for a
-program without `full-unicode` to contain a character above 255, such as
-`"\x3bb;"`, or to follow `#\` with a character above ASCII; `#\xe9` is the way
-to write one. A program given as a port or as a list of forms has the characters
-it was read with.
+is as many characters of a string literal as it has bytes, and a byte order mark
+is not skipped. It is an error for a program without `full-unicode` to contain a
+character above 255, such as `"\x3bb;"`, or to follow `#\` with a character above
+ASCII; `#\xe9` is the way to write one. A program given as a port or as a list of
+forms has the characters it was read with.
 
 ### What it emits
 

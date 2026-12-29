@@ -414,8 +414,9 @@
   (and (memq 'full-unicode (cp-features)) #t))
 
 ;; the text of a source file with its stand-ins, or #f if it needs none.
-;; A byte order mark is left out, and so is the CR of a CR LF where the
-;; host's own text files do that.
+;; The CR of a CR LF is left out where the host's own text files do that.
+;; Nothing is assumed about the encoding, so a UTF-8 byte order mark is
+;; three characters like any others, and the reader refuses them.
 (define (cp-source-text filepath)
   (define ip (open-binary-input-file filepath))
   (define op (open-output-string))
@@ -425,10 +426,6 @@
     (cond [(< b 128) (write-char (integer->char b) op)]
           [else (set! high? #t)
                 (write-char (integer->char (+ *cp-stand-in* b)) op)]))
-  (define start (read-bytevector 3 ip))
-  (unless (or (eof-object? start) (equal? start (bytevector #xEF #xBB #xBF)))
-    (close-input-port ip)
-    (set! ip (open-binary-input-file filepath)))
   (let loop ([b (read-u8 ip)])
     (unless (eof-object? b)
       (unless (and crlf? (eqv? b 13) (eqv? (peek-u8 ip) 10)) (put b))
@@ -471,7 +468,11 @@
           [else x])))
 
 ;; Skint says where in a file a read error is; ip reads from text and not
-;; from the file, so this says it, in the same form
+;; from the file, so this says it, in the same form.  The column is counted
+;; in bytes.  The line is quoted through utf8->string because the message
+;; is a string of the host, which writes it back as the bytes it was; a
+;; byte that is no part of a UTF-8 character has no such string, and shows
+;; as the host's replacement character.
 (define (cp-source-error x ip text filepath)
   (define at
     (let loop ([left 0])
@@ -489,13 +490,13 @@
               (char=? (string-ref text i) #\newline))
           i
           (loop (+ i 1)))))
-  (define (source b e) ; as it is in the file
+  (define line
     (utf8->string
       (apply bytevector
         (map (lambda (c)
                (let ([n (char->integer c)])
                  (if (< n 128) n (- n *cp-stand-in*))))
-             (string->list (substring text b e))))))
+             (string->list (substring text line-start line-end))))))
   (define line-number
     (let loop ([i 0] [n 1])
       (cond [(= i line-start) n]
@@ -503,11 +504,11 @@
             [else (loop (+ i 1) n)])))
   (define before
     (string-map (lambda (c) (if (char=? c #\tab) c #\space))
-      (source line-start at)))
+      (substring text line-start at)))
   (apply read-error ip
     (string-append filepath ":" (number->string line-number) ":"
       (number->string (string-length before)) ": "
-      (error-object-message x) "\n" (source line-start line-end) "\n"
+      (error-object-message x) "\n" line "\n"
       before "^")
     (error-object-irritants x)))
 
