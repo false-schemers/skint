@@ -286,7 +286,7 @@
   (fx*) (fx/) (fxquotient) (fxremainder) (fx<?) (fx>?) (fx<=?)
   (fx>=?) (fx=?) (fx!=?) (fxmin) (fxmax) (fxneg) (fxabs)
   (fixnum->flonum %) (fixnum?) (fxmodquo) (fxmodulo)
-  (fxeucquo) (fxeucrem) (fxgcd) (fxexpt %) (fxsqrt) (fxnot)
+  (fxeucquo) (fxeucrem) (fxfmar) (fxgcd) (fxexpt %) (fxsqrt) (fxnot)
   (fxand) (fxior) (fxxor) (fxsll) (fxsrl) (fxsra) (flzero?) (%ckp ?) (%ckv ?) (%cks ?) (%ckc ?) (%cki ?) (%ckj ?) (%ckn ?) (flsign-bit) (flfrexp * ?) (flldexp %)
   (flpositive?) (flnegative?) (fleven?) (flodd?) (flinteger?)
   (flnan?) (flfinite?) (flinfinite?) (fl+ %) (fl- %) (fl* %)
@@ -390,7 +390,7 @@
   '(/                              ; a zero divisor
     floor-quotient floor-remainder truncate-quotient truncate-remainder
     quotient remainder modulo       ; separate integrables from the above
-    fx/ fxquotient fxremainder fxmodulo fxmodquo fxeucquo fxeucrem
+    fx/ fxquotient fxremainder fxmodulo fxmodquo fxeucquo fxeucrem fxfmar
     expt fxexpt                    ; (expt 0 -1)
     fxsqrt                         ; a negative argument
     exact inexact->exact           ; an infinity or a NaN
@@ -415,7 +415,28 @@
     bytevector-length            ; out of the payload
     ;; the two UTF-8 conversions check their argument and their range,
     ;; the way Skint's s8tos and ssto8 do [cco]
-    subutf8->string substring->utf8))
+    subutf8->string substring->utf8
+    ;; the fx and fl operations check their arguments [cco]
+    fx+ fx- fx* fxgcd fxabs fxneg fxmin fxmax
+    fx<? fx>? fx<=? fx>=? fx=? fx!=?
+    fxzero? fxpositive? fxnegative? fxeven? fxodd?
+    fxand fxior fxxor fxnot fxsll fxsrl fxsra
+    fixnum->flonum flonum->fixnum
+    fl+ fl- fl* fl/ flneg flabs flmin flmax flldexp
+    fl<? fl>? fl<=? fl>=? fl=? fl!=?
+    flzero? flpositive? flnegative? fleven? flodd?
+    flinteger? flnan? flfinite? flinfinite?
+    flquotient flremainder flmodquo flmodulo
+    flfloor flceiling fltruncate flround flsqrt flatan fllog
+    ;; and so do these [cco]
+    abs neg gcd floor ceiling truncate round inexact exact->inexact
+    even? odd? nan? finite? infinite?
+    char-upcase char-downcase char-foldcase digit-value
+    char-whitespace? char-lower-case? char-upper-case? char-alphabetic?
+    char-numeric? char=? char<? char>? char<=? char>=?
+    char->integer integer->char
+    make-list make-vector make-string make-bytevector string bytevector
+    symbol->string number->string))
 
 ;; a primapp's prim is an integrable index here, but not every caller has
 ;; checked that; integrable-global throws on an index it does not know, so
@@ -933,18 +954,30 @@
 ; information on variable use (free/global variables) and ctypes
 
 ; description of single instance of variable use
-(define-variant var-use (assignment-to? application-of?))
+; captured? is #t for a use inside a lambda expression that does not bind it
+(define-variant var-use (assignment-to? application-of? captured?))
+
+(define (capture-vinfo ids vinfo) ; vinfo of a lambda expression from that of its body
+  (let loop ([vi vinfo] [res '()])
+    (cond [(null? vi) (reverse res)]
+          [(memq (caar vi) ids) (loop (cdr vi) res)]
+          [(var-use->captured? (cdar vi)) (loop (cdr vi) (cons (car vi) res))]
+          [else (let ([vu (cdar vi)])
+                  (loop (cdr vi)
+                    (cons (cons (caar vi)
+                                (var-use (var-use->assignment-to? vu) (var-use->application-of? vu) #t))
+                          res)))])))
 
 (define exp-vinfo 
   (memoizate-exp-attribute
     (lambda (exp) ; => ((id . var-use) ...)
       (variant-case exp
         [var-exp (id) 
-         (list (cons id (var-use #f #f)))]
+         (list (cons id (var-use #f #f #f)))]
         [varassign-exp (id exp)
-         (cons (cons id (var-use #t #f)) (exp-vinfo exp))]
+         (cons (cons id (var-use #t #f #f)) (exp-vinfo exp))]
         [varaddress-exp (id)
-         (list (cons id (var-use #t #f)))]
+         (list (cons id (var-use #t #f #f)))]
         [if-exp (test-exp then-exp else-exp) 
          (append (exp-vinfo test-exp) (exp-vinfo then-exp) (exp-vinfo else-exp))]
         [primapp-exp (effect prim rands)
@@ -953,21 +986,19 @@
              (let ([exp (car rands)])
                (variant-case exp
                  [var-exp (id) 
-                  (let ([id&vu (cons id (var-use #f #f))])
+                  (let ([id&vu (cons id (var-use #f #f #f))])
                     (loop (cdr rands) (+ n 1) (cons id&vu vi)))]
                  [else (loop (cdr rands) (+ n 1) (append (exp-vinfo exp) vi))]))))]
         [app-exp (rator rands)
          (reduce-right (lambda (exp vi) (append (exp-vinfo exp) vi))
            (variant-case rator
-             [var-exp (id) (list (cons id (var-use #f #t)))]
+             [var-exp (id) (list (cons id (var-use #f #t #f)))]
              [else (exp-vinfo rator)])
            rands)]
         [lambda-exp (ids body)
-         (keep (lambda (id&vu) (not (memq (car id&vu) ids)))
-           (exp-vinfo body))]
+         (capture-vinfo ids (exp-vinfo body))]
         [ilambda-exp (ids id body)
-         (keep (lambda (id&vu) (not (memq (car id&vu) (cons id ids))))
-           (exp-vinfo body))]
+         (capture-vinfo (cons id ids) (exp-vinfo body))]
         [lambda*-exp (arities lambdas)
          (apply append (map exp-vinfo lambdas))]
         [once-exp (id exp) (exp-vinfo exp)] 
@@ -1006,6 +1037,9 @@
 
 (define (var-only-applied-in-exp? id exp)
   (andmap var-use->application-of? (var-uses-in-exp id exp))) 
+
+(define (var-captured-in-exp? id exp)
+  (ormap var-use->captured? (var-uses-in-exp id exp)))
 
 (define exp->free-vars ; exp -> {id ...}
   (memoizate-exp-attribute
@@ -1118,6 +1152,53 @@
 
 (define (fix-letrecs exp)
 
+  ;; Variables whose value can change once they have one: a local that is
+  ;; assigned or address-taken anywhere, and a global that is assigned more
+  ;; than once or from inside a procedure. [cco]
+  (define mutable-ids
+    (let ([seen '()] [res '()])
+      (define (note! id in-lambda?)
+        (cond [(memq id res) #f]
+              [(or in-lambda? (not (global-id? id)) (memq id seen))
+               (set! res (cons id res))]
+              [else (set! seen (cons id seen))]))
+      (define (walk* exps l?) (for-each (lambda (e) (walk e l?)) exps))
+      (define (walk exp l?)
+        (variant-case exp
+          [varassign-exp (id exp) (note! id l?) (walk exp l?)]
+          [varaddress-exp (id) (note! id #t)]
+          [if-exp (test-exp then-exp else-exp)
+           (walk test-exp l?) (walk then-exp l?) (walk else-exp l?)]
+          [letrec-exp (ids rands body) (walk* rands l?) (walk body l?)]
+          [letrec*-exp (ids rands body) (walk* rands l?) (walk body l?)]
+          [let-exp (ids rands body) (walk* rands l?) (walk body l?)]
+          [primapp-exp (effect prim rands) (walk* rands l?)]
+          [app-exp (rator rands) (walk rator l?) (walk* rands l?)]
+          [lambda-exp (ids body) (walk body #t)]
+          [ilambda-exp (ids id body) (walk body #t)]
+          [lambda*-exp (arities lambdas) (walk* lambdas #t)]
+          [once-exp (id exp) (walk exp l?)]
+          [letcc-exp (id body) (walk body l?)]
+          [withcc-exp (cont-exp exp) (walk cont-exp l?) (walk exp l?)]
+          [else #f]))
+      (walk exp #f)
+      res))
+
+  ;; A simple init whose result depends on when it is evaluated: it reads
+  ;; one of those, or may raise. [cco]
+  (define (fl-order-dependent? exp)
+    (or (ormap (lambda (id&vu) (memq (car id&vu) mutable-ids)) (exp-vinfo exp))
+        (fl-may-raise? exp)))
+  (define (fl-may-raise? exp)
+    (variant-case exp
+      [if-exp (test-exp then-exp else-exp)
+       (or (fl-may-raise? test-exp) (fl-may-raise? then-exp) (fl-may-raise? else-exp))]
+      [primapp-exp (effect prim rands)
+       (or (integrable-may-raise? prim) (ormap fl-may-raise? rands))]
+      [let-exp (ids rands body) (or (ormap fl-may-raise? rands) (fl-may-raise? body))]
+      [withcc-exp (cont-exp exp) #t]
+      [else #f]))
+
   (define (fl-simple? exp) ; having no way to access its continuation
     (variant-case exp
       [quote-exp (obj) #t]
@@ -1137,6 +1218,8 @@
       [else #f]))
 
   (define-variant bnd (kind id exp))
+  (define (o-bnd id exp) (bnd 'o id exp))     ; simple, but only in its turn
+  (define (o-bnd? b) (eq? 'o (bnd->kind b)))
   (define (u-bnd id exp) (bnd 'u id exp))     ; unreferenced
   (define (u-bnd? b) (eq? 'u (bnd->kind b)))
   (define (s-bnd id exp) (bnd 's id exp))     ; simple
@@ -1184,6 +1267,28 @@
         [else (c-bnd id exp)])) ; remaining are complex 
     (map classify ids rands))
   
+  ;; The inits of a letrec* are evaluated in order, while a simple binding
+  ;; is made before all the others.  So once an init that can have an
+  ;; effect has been passed -- it may call something that assigns a
+  ;; variable, or be the check that makes the next init safe -- a simple
+  ;; one that depends on when it is evaluated waits for its turn.  Its own
+  ;; let is enough (o) unless a lambda of the group or an earlier init
+  ;; refers to it; then it is complex like any other. [cco]
+  (define (order-bindings bnd*)
+    (define (used-by? id bs)
+      (ormap (lambda (b) (var-referenced-in-exp? id (bnd->exp b))) bs))
+    (let loop ([bs bnd*] [prev '()] [dirty? #f] [res '()])
+      (if (null? bs)
+          (reverse res)
+          (let* ([b (car bs)] [exp (bnd->exp b)]
+                 [b (if (and dirty? (s-bnd? b) (fl-order-dependent? exp))
+                        (if (or (used-by? (bnd->id b) prev)
+                                (ormap (lambda (x) (and (l-bnd? x) (used-by? (bnd->id b) (list x)))) bnd*))
+                            (c-bnd (bnd->id b) exp)
+                            (o-bnd (bnd->id b) exp))
+                        b)])
+            (loop (cdr bs) (cons b prev) (or dirty? (not (fl-simple? exp))) (cons b res))))))
+
   (define (fix exp)
     (variant-case exp
       [quote-exp (obj) exp]
@@ -1220,7 +1325,7 @@
                        (fix body)))
                  (map (compose fix bnd->exp) ub*))))))] 
       [letrec*-exp (ids rands body)
-       (let ([bnd* (classify-bindings ids rands body)])
+       (let ([bnd* (order-bindings (classify-bindings ids rands body))])
          (let ([sb* (keep s-bnd? bnd*)] [cb* (keep c-bnd? bnd*)]
                [lb* (keep l-bnd? bnd*)])
            (let-exp
@@ -1233,15 +1338,17 @@
              (refix 
                (map bnd->id lb*) 
                (map (compose fix bnd->exp) lb*)
-               (let recur ([cub* (keep (lambda (b) (or (c-bnd? b) (u-bnd? b))) bnd*)])
+               (let recur ([cub* (keep (lambda (b) (or (c-bnd? b) (o-bnd? b) (u-bnd? b))) bnd*)])
                  (if (null? cub*)
                      (fix body)
                      (let ([b (car cub*)])
+                       (if (o-bnd? b)
+                        (let-exp (list (bnd->id b)) (list (fix (bnd->exp b))) (recur (cdr cub*)))
                        (begin-exp
                          (if (c-bnd? b)
                              (varassign-exp (bnd->id b) (fix (bnd->exp b)))
                              (fix (bnd->exp b))) 
-                         (recur (cdr cub*))))))))))]
+                         (recur (cdr cub*)))))))))))]
       [primapp-exp (effect prim rands)
        (primapp-exp effect prim (map fix rands))]
       [app-exp (rator rands)

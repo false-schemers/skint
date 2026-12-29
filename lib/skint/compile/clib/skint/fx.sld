@@ -13,13 +13,13 @@
 ;;; cover macros (which forward any operands) have Skint's variadic
 ;;; surface; the 0-argument identities are spelled by 0-argument
 ;;; cover clauses.  Residuals are fixed-arity (2, or 1 for unary
-;;; operations): a residual called with more arguments through apply
-;;; is not Skint's procedure, an accepted limitation.
+;;; operations).  An operation of any number of arguments has none:
+;;; its bare identifier expands to the builtin itself, for which the
+;;; compiler makes a procedure that takes as many. [cco]
 ;;;
-;;; Operations with no binary DS prim are plain library procedures:
-;;; fxfmar (exact wide intermediate on the generic operators), fx/
+;;; Operations with no DS prim are plain library procedures: fx/
 ;;; (left fold of fxquotient), fxeucquo/fxeucrem (from the truncating
-;;; pair), fxgcd (Euclid on fxmodulo), fxexpt (0 on overflow, per
+;;; pair), fxgcd (left fold), fxexpt (0 on overflow, per
 ;;; Skint), and the box-writing operations %fxsqrt / fxaddc / fxsubc /
 ;;; fxmulc, whose call positions reach the compiler's box-prim
 ;;; handling (the box operand is usually (set& var)).
@@ -31,7 +31,7 @@
 (define-library (skint fx)
   (import (only (skint) define lambda define-syntax syntax-rules if let
                   let* and or when unless cond begin set! quote _ ...)
-          (only (skint) + * remainder pair? null? car cdr not)
+          (only (skint) pair? null? car cdr not)
           (only (skint hidden) immediate-hash)
           ;; flonum? is re-exported from (skint fl) so that a program
           ;; importing both libraries sees the one binding Skint has
@@ -42,9 +42,8 @@
                           fxneg fxabs fxquotient fxremainder fxmodquo
                           fxmodulo fxmin fxmax fxnot fxand fxior fxxor
                           fxeqv fxsll fxsra fxsrl fxlength fxbit-count
-                          fixnum->flonum flonum->fixnum flfloor fl=?
-                          expt fxaddc fxsubc fxmulc %fxsqrt
-                          fl<? fl>?)
+                          fixnum->flonum fxexpt fxgcd fxfmar fxaddc
+                          fxsubc fxmulc %fxsqrt)
             (fixnum? %builtin-fixnum?)
             (fx+ %builtin-fx+)
             (fx- %builtin-fx-)
@@ -79,12 +78,9 @@
             (fxlength %builtin-fxlength)
             (fxbit-count %builtin-fxbit-count)
             (fixnum->flonum %builtin-fixnum->flonum)
-            (flonum->fixnum %builtin-flonum->fixnum)
-            (flfloor %builtin-flfloor)
-            (fl=? %builtin-fl=?)
-            (fl<? %builtin-fl<?)
-            (fl>? %builtin-fl>?)
-            (expt %builtin-expt)
+            (fxexpt %builtin-fxexpt)
+            (fxgcd %builtin-fxgcd)
+            (fxfmar %builtin-fxfmar)
             (fxaddc %builtin-fxaddc)
             (fxsubc %builtin-fxsubc)
             (fxmulc %builtin-fxmulc)
@@ -121,7 +117,7 @@
     (rename %cover-fxaddc fxaddc)
     (rename %cover-fxsubc fxsubc)
     (rename %cover-fxmulc fxmulc)
-    fxfmar
+    (rename %cover-fxfmar fxfmar)
     (rename %cover-fxnot fxnot)
     (rename %cover-fxand fxand)
     (rename %cover-fxior fxior)
@@ -144,38 +140,28 @@
     (define-syntax %cover-fx=?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fx=? . args)]
-        [_ %residual-fx=?]))
-    (define %residual-fx=? (lambda (a0 a1) (%builtin-fx=? a0 a1)))
+        [_ %builtin-fx=?]))
     (define-syntax %cover-fx<?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fx<? . args)]
-        [_ %residual-fx<?]))
-    (define %residual-fx<? (lambda (a0 a1) (%builtin-fx<? a0 a1)))
+        [_ %builtin-fx<?]))
     (define-syntax %cover-fx>?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fx>? . args)]
-        [_ %residual-fx>?]))
-    (define %residual-fx>? (lambda (a0 a1) (%builtin-fx>? a0 a1)))
+        [_ %builtin-fx>?]))
     (define-syntax %cover-fx<=?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fx<=? . args)]
-        [_ %residual-fx<=?]))
-    (define %residual-fx<=? (lambda (a0 a1) (%builtin-fx<=? a0 a1)))
+        [_ %builtin-fx<=?]))
     (define-syntax %cover-fx>=?
       (syntax-rules ()
         [(_) #t]
-        [(_ a) #t]
         [(_ . args) (%builtin-fx>=? . args)]
-        [_ %residual-fx>=?]))
-    (define %residual-fx>=? (lambda (a0 a1) (%builtin-fx>=? a0 a1)))
+        [_ %builtin-fx>=?]))
     (define-syntax %cover-fx!=?
       (syntax-rules ()
         [(_ . args) (%builtin-fx!=? . args)]
@@ -212,20 +198,17 @@
       (syntax-rules ()
         [(_) 0]
         [(_ . args) (%builtin-fx+ . args)]
-        [_ %residual-fx+]))
-    (define %residual-fx+ (lambda (a0 a1) (%builtin-fx+ a0 a1)))
+        [_ %builtin-fx+]))
     (define-syntax %cover-fx-
       (syntax-rules ()
         [(_ a) (%builtin-fxneg a)]
         [(_ . args) (%builtin-fx- . args)]
-        [_ %residual-fx-]))
-    (define %residual-fx- (lambda (a0 a1) (%builtin-fx- a0 a1)))
+        [_ %builtin-fx-]))
     (define-syntax %cover-fx*
       (syntax-rules ()
         [(_) 1]
         [(_ . args) (%builtin-fx* . args)]
-        [_ %residual-fx*]))
-    (define %residual-fx* (lambda (a0 a1) (%builtin-fx* a0 a1)))
+        [_ %builtin-fx*]))
 
     (define (fx/ a . rest)
       (if (null? rest)
@@ -284,36 +267,23 @@
     (define-syntax %cover-fxmin
       (syntax-rules ()
         [(_ . args) (%builtin-fxmin . args)]
-        [_ %residual-fxmin]))
-    (define %residual-fxmin (lambda (a0 a1) (%builtin-fxmin a0 a1)))
+        [_ %builtin-fxmin]))
     (define-syntax %cover-fxmax
       (syntax-rules ()
         [(_ . args) (%builtin-fxmax . args)]
-        [_ %residual-fxmax]))
-    (define %residual-fxmax (lambda (a0 a1) (%builtin-fxmax a0 a1)))
+        [_ %builtin-fxmax]))
 
     (define (fxgcd . args)
       (let loop ([acc 0] [l args])
         (if (null? l)
             acc
-            (loop (let gcd2 ([a acc] [b (car l)])
-                    (if (%builtin-fxzero? b)
-                        a
-                        (gcd2 b (%builtin-fxmodulo a b))))
-                  (cdr l)))))
+            (loop (%builtin-fxgcd acc (car l)) (cdr l))))) ; [cco] the walk is in scmi.c
 
     (define (fxexpt b e)
       ;; Skint: the exact result, or 0 when it overflows the fixnum
       ;; range; computed through a double, exact well past 2^30
-      (let ([r (if (and (%builtin-fxzero? b) (%builtin-fxzero? e))
-                   0.0
-                   (%builtin-expt (%builtin-fixnum->flonum b)
-                              (%builtin-fixnum->flonum e)))])
-        (if (and (%builtin-fl=? r (%builtin-flfloor r))
-                 (not (%builtin-fl<? r -536870912.0))
-                 (not (%builtin-fl>? r 536870911.0)))
-            (%builtin-flonum->fixnum r)
-            0)))
+      ;; [cco] the computation is in scmi.c
+      (%builtin-fxexpt b e))
     (define (%fxsqrt x . box)
       (if (pair? box)
           (%builtin-%fxsqrt x (car box))
@@ -338,7 +308,12 @@
     (define %residual-fxmulc
       (lambda (a0 a1 a2) (%builtin-fxmulc a0 a1 a2)))
 
-    (define (fxfmar i j k r) (remainder (+ (* i j) k) r))
+    (define-syntax %cover-fxfmar
+      (syntax-rules ()
+        [(_ . args) (%builtin-fxfmar . args)]
+        [_ %residual-fxfmar]))
+    (define %residual-fxfmar
+      (lambda (a0 a1 a2 a3) (%builtin-fxfmar a0 a1 a2 a3)))
 
     (define-syntax %cover-fxnot
       (syntax-rules ()
@@ -349,26 +324,22 @@
       (syntax-rules ()
         [(_) -1]
         [(_ . args) (%builtin-fxand . args)]
-        [_ %residual-fxand]))
-    (define %residual-fxand (lambda (a0 a1) (%builtin-fxand a0 a1)))
+        [_ %builtin-fxand]))
     (define-syntax %cover-fxior
       (syntax-rules ()
         [(_) 0]
         [(_ . args) (%builtin-fxior . args)]
-        [_ %residual-fxior]))
-    (define %residual-fxior (lambda (a0 a1) (%builtin-fxior a0 a1)))
+        [_ %builtin-fxior]))
     (define-syntax %cover-fxxor
       (syntax-rules ()
         [(_) 0]
         [(_ . args) (%builtin-fxxor . args)]
-        [_ %residual-fxxor]))
-    (define %residual-fxxor (lambda (a0 a1) (%builtin-fxxor a0 a1)))
+        [_ %builtin-fxxor]))
     (define-syntax %cover-fxeqv
       (syntax-rules ()
         [(_) -1]
         [(_ . args) (%builtin-fxeqv . args)]
-        [_ %residual-fxeqv]))
-    (define %residual-fxeqv (lambda (a0 a1) (%builtin-fxeqv a0 a1)))
+        [_ %builtin-fxeqv]))
     (define-syntax %cover-fxsll
       (syntax-rules ()
         [(_ . args) (%builtin-fxsll . args)]

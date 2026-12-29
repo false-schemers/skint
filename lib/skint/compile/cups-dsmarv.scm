@@ -444,10 +444,15 @@
      ;; (reserve words bytes): collect unless the heap can cover the
      ;; request.  Both operands are i32: a reserve for a vector of
      ;; runtime length is computed, a constant one passes (imm-i32 n).
+     ;; (reserve words (wide b)) has the bytes as an i64, for a list as
+     ;; long as another object, where they need not fit an i32.
      (list 'if
            (list 'ptr.lt_u '(local.get $hp)
-                 (list 'ptr.add '(global.get $scmrt:heap_limit)
-                       (ds-opnd (caddr form))))
+                 (if (eq? (car (caddr form)) 'wide)
+                     (list 'ptr.add64 '(global.get $scmrt:heap_limit)
+                           (cadr (caddr form)))
+                     (list 'ptr.add '(global.get $scmrt:heap_limit)
+                           (ds-opnd (caddr form)))))
            (list 'then
                  (list 'local.set '$hp
                        (list 'call '$scmrt:collect
@@ -655,7 +660,10 @@
            [nargs (cadddr form)] [spv (list-ref form 4)]
            [fpv (list-ref form 5)])
        (list '%seq
-             (ds-stack-guard (ds-marv-payload spv))
+             (ds-stack-guard (ds-marv-payload spv) (ds-marv-payload fpv)
+                             (ds-marv-payload env-expr) '(local.get $ac)
+                             (ds-nargs nargs)
+                             (list 'ref.func (ds-label target)))
              (append (list (ds-verb) (ds-label target)
                            (ds-marv-payload spv) (ds-marv-payload fpv)
                            (ds-marv-payload env-expr))
@@ -667,7 +675,9 @@
            [nargs (cadddr form)] [spv (list-ref form 4)]
            [fpv (list-ref form 5)])
        (list '%seq
-             (ds-stack-guard (ds-marv-payload spv))
+             (ds-stack-guard (ds-marv-payload spv) (ds-marv-payload fpv)
+                             (ds-marv-payload env-expr) '(local.get $ac)
+                             (ds-nargs nargs) code-expr)
              (append (list (ds-verb-i)
                            '(param i64 i64 i64 i64 ptr ptr i32)
                            '(result ptr)
@@ -707,33 +717,38 @@
 ;; stack pointer it is about to pass against a limit a red zone short
 ;; of the end, and transfers to $ds_overflow instead when it is past.
 ;;
-;; $sp is a word index into $r, and the segment's length is known at
-;; compile time, so the limit is an immediate: the check is one
-;; compare against a constant and a branch that is not taken.  The
-;; taken branch is a transfer with the identical ABI, so it needs no
-;; register shuffling -- it is a jump to a known entry.
+;; $sp is a word index into $r.  The limit it is compared to is the
+;; runtime's, $scmrt:stack_limit, which starts low and goes up in steps
+;; as the stack is used, so it is also a mark that the stack has not
+;; been past since the last collection.  The collector needs that mark:
+;; it clears the stack from the live part up to there, and without
+;; that a slot not written yet could show it a value the collection
+;; before had moved.  See doc/internals/notes.md [49]. [cco]
 ;;
 ;; The check runs AFTER the frame's arguments have been written, so
 ;; the zone has to be wider than any single frame.  A frame is the
-;; four header words plus the arguments, and the only unbounded one
-;; is apply's, which $ds$atl checks for itself before it spreads the
-;; list.  1024 words leaves room for the rest by a wide margin. [cco]
+;; four header words plus the arguments, so a call may have no more
+;; than ds-max-args of them.  Apply may pass more, and $ds$atl makes
+;; the check for itself before it spreads the list; a procedure whose
+;; frame would not fit the zone for other reasons makes one on entry,
+;; see ds-set-fill-bound!. [cco]
 (define ds-redzone-words 1024)
+(define ds-max-args 1000)
+
+(define (ds-stack-words) (* (cp-stack-pages) ds-words-per-page))
 
 ;; the largest $sp a pushing transfer may pass
-(define (ds-sp-limit)
-  (- (* (cp-stack-pages) ds-words-per-page) ds-redzone-words))
+(define (ds-sp-limit) (- (ds-stack-words) ds-redzone-words))
 
-;; The guard, as a MARV form.  spv is the new stack pointer, the same
-;; expression the transfer passes; rep is the value to report, which is
-;; the live $sp at an ordinary call -- within a frame of spv, and free,
-;; because it is already in its register.
+;; The guard, as a MARV form.  It has everything the transfer after it
+;; passes on -- spv is the new stack pointer and code the target, as a
+;; code pointer -- because $ds_overflow makes that transfer itself
+;; when it finds that the stack is not at its end yet. [cco]
 ;;
-;; return_call, not the chain's usual trampoline_jump.  The handler
-;; exits, so there is no chain left to reset, and a trampoline_jump
-;; expands on a host without musttail into eleven stores and a return
-;; through the trampoline buffer -- eleven lines per call site, on the
-;; untaken branch, never run.
+;; return_call, not the chain's usual trampoline_jump, which expands on
+;; a host without musttail into eleven stores and a return through the
+;; trampoline buffer -- eleven lines per call site, on a branch that is
+;; hardly ever taken; $ds_overflow makes the jump that resets the chain.
 ;;
 ;; $ds_overflow carries the chain's own seven-register signature, and
 ;; that is load-bearing: a tail call stays a jump only where the
@@ -751,22 +766,19 @@
 ;; site -- 13113 instructions and 7 frames, against 12925 and 5 for the
 ;; wrapper, which lets the inliner fold that away.  With no guard at
 ;; all it is 12064 and 1.  Neither variant was distinguishable in time.
-;;
-;; rep is the stack pointer to report.  At an ordinary call it is the
-;; live $sp, already in the first argument register, so the untaken
-;; branch needs no move at all; it is within one frame of spv.  What
-;; the hot path keeps is a compare and a branch, which is what clang
-;; emits: cmpq against the immediate, then jg forward, not taken. [cco]
-(define (ds-stack-guard-report spv rep)
-  (list 'if (list 'i64.gt_s spv (list 'i64.const (ds-sp-limit)))
+;; What the hot path has is a compare and a branch. [cco]
+(define (ds-stack-guard spv fpv env ac nargs code)
+  (list 'if (list 'i64.gt_s spv '(global.get $scmrt:stack_limit))
         (list 'then
-              (append (list 'return_call '$ds_overflow rep)
-                      (list '(local.get $fp) '(local.get $env)
-                            '(local.get $ac) '(local.get $r)
-                            '(local.get $hp) '(local.get $nargs))))))
+              (list 'ptr.store 'offset 0 '(ref.data $dsnext) code)
+              (list 'return_call '$ds_overflow spv fpv env ac
+                    '(local.get $r) '(local.get $hp) nargs))))
 
-(define (ds-stack-guard spv)
-  (ds-stack-guard-report spv '(local.get $sp)))
+;; the same for a hand-written unit that is about to write the stack
+;; up to spv itself: it is started again once that is known to be safe
+(define (ds-stack-guard-self spv self)
+  (ds-stack-guard spv '(local.get $fp) '(local.get $env) '(local.get $ac)
+                  '(local.get $nargs) (list 'ref.func self)))
 
 ;; An operand is a value an instruction reads.  (get r) is a local: a
 ;; symbol names it without the $, which is how an IL form is written by
@@ -856,6 +868,7 @@
          [exp (beta-substitute exp #f #f)]
          [exp (name-init-chain-lets exp)]
          [exp (lift-quoted-constants exp)])
+    (ds-infer-types! exp)
     exp))
 
 ;;; ---------------------------------------------------------------
@@ -1037,6 +1050,13 @@
 ;;; a frame other than the innermost one is a capture.
 ;;; ---------------------------------------------------------------
 
+;; a call may not pass more arguments than fit the red zone, whether it
+;; ends up as a transfer or as code in line [cco]
+(define (ds-check-arg-count! who rands)
+  (let ([n (length rands)])
+    (when (> n ds-max-args)
+      (ds-die "too many arguments in a call" who n 'limit ds-max-args))))
+
 (define (ds-scan-exp e scope)
   (variant-case e
     [quote-exp (obj) #f]
@@ -1055,6 +1075,7 @@
      (ds-scan-exp then-exp scope)
      (ds-scan-exp else-exp scope)]
     [primapp-exp (effect prim rands)
+     (ds-check-arg-count! (prim->sym prim) rands)
      (for-each (lambda (x) (ds-scan-exp x scope)) rands)]
     [app-exp (rator rands)
      ;; let-exp: lambda in operator position binds in same frame
@@ -1066,6 +1087,10 @@
               (for-each (lambda (x) (ds-scan-exp x scope)) rands))]
            [(ilambda-exp? rator) (ds-die "operator ilambda unsupported")]
            [else
+            (ds-check-arg-count! (if (var-exp? rator)
+                                     (id->uname (var-exp->id rator))
+                                     "of a computed procedure")
+                                 rands)
             (ds-scan-exp rator scope)
             (for-each (lambda (x) (ds-scan-exp x scope)) rands)])]
     [lambda-exp (ids body) (ds-scan-lambda e ids #f body #f scope)]
@@ -1266,12 +1291,34 @@
 
 (define *ds-lit-found* '())
 
+;; The program builds its literals when it starts, with a C procedure
+;; that recurs on nesting, and on the rest of an improper list, so both
+;; are limited here, to what a stack of one megabyte has room for when
+;; the runtime is compiled without optimization.  A proper list, a
+;; vector or a string may be long. [cco]
+(define ds-max-nesting 1000)
+
+(define (ds-check-nesting d)
+  (let walk ([d d] [n 0])
+    (when (> n ds-max-nesting)
+      (ds-die "literal is nested too deeply, or is too long an improper list"
+              'limit ds-max-nesting))
+    (cond [(and (pair? d) (list? d))
+           (for-each (lambda (x) (walk x (+ n 1))) d)]
+          [(pair? d) (walk (car d) (+ n 1)) (walk (cdr d) (+ n 1))]
+          [(vector? d)
+           (let loop ([i 0])
+             (when (< i (vector-length d))
+               (walk (vector-ref d i) (+ n 1))
+               (loop (+ i 1))))])))
+
 (define (ds-collect-literals! exp)
   (let ([found *ds-lit-found*])
     (let walk ([e exp])
       (variant-case e
         [quote-exp (obj)
          (unless (datum-immediate? obj)
+           (ds-check-nesting obj)
            (unless (let loop ([xs found])
                      (cond [(null? xs) #f]
                            [(equal? (car xs) obj) #t]
@@ -1315,14 +1362,14 @@
    [(or (boolean? d) (null? d) (char? d) (number? d) (symbol? d)) 0]
    [(string? d) 2]
    [(bytevector? d) 2]
-   [(pair? d)
-    (if (list? d)
-        (+ (* 3 (length d))
-           (apply + (map ds-static-words d)))
-        (+ 3 (ds-static-words (car d)) (ds-static-words (cdr d))))]
+   [(and (pair? d) (list? d))
+    (let loop ([d d] [n 0])
+      (if (null? d) n (loop (cdr d) (+ n 3 (ds-static-words (car d))))))]
+   [(pair? d) (+ 3 (ds-static-words (car d)) (ds-static-words (cdr d)))]
    [(vector? d)
-    (+ 1 (vector-length d)
-       (apply + (map ds-static-words (vector->list d))))]
+    (let loop ([i 0] [n (+ 1 (vector-length d))])
+      (if (= i (vector-length d)) n
+          (loop (+ i 1) (+ n (ds-static-words (vector-ref d i))))))]
    [else 0]))
 
 ;; What to ask init for: every literal, plus the runtime's own immortal
@@ -1435,10 +1482,10 @@
     (fx+ . iadd) (fx- . isub) (fx* . imul) (fx=? . ieq)
     (fx<? . ilt) (fx<=? . ile) (fx>? . igt) (fx>=? . ige)
     (fx!=? . ine) (fxquotient . iquo) (fxremainder . irem)
-    (fxmodquo . fquo) (fxmin . imin) (fxmax . imax)
+    (fxmodquo . imqu) (fxmin . imin) (fxmax . imax)
     (fl=? . jeq) (fl<? . jlt) (fl>? . jgt) (fl<=? . jle)
     (fl>=? . jge) (fl!=? . jne) (flexpt . expt) (flldexp . jldexp)
-    (flquotient . jquo) (flmodquo . fquo) (flmodulo . fmod)
+    (flquotient . jquo) (flmodquo . jmqu) (flremainder . jrem) (flmodulo . jmlo)
     (fxgcd . fxgcd) (flgcd . flgcd) (fxexpt . fxexpt)
     (fxeqv . ieqv)
     (< . lt) (<= . le) (> . gt) (>= . ge) (= . eq)
@@ -1517,6 +1564,178 @@
     (negative? . gnegp)
     (fixnum->flonum . itoj) (flonum->fixnum . jtoi)
     (unbox . unbox)))
+
+;; THE CHECKS OF THE FX AND FL OPERATIONS are made here and not in their
+;; macros, because only here is it known what the operand is: a check is
+;; left out where ds-exp-type has the answer.  What an operation takes is
+;; in its signature (cups-signatures.scm).  The bitwise operations are the
+;; fx ones by other names. [cco]
+(define (ds-check-type name k) ; => fx, fl, or #f
+  (if (memq name '(bitwise-and bitwise-ior bitwise-xor bitwise-not
+                   arithmetic-shift integer-length bit-count))
+      'fx
+      (let* ([s (symbol->string name)]
+             [args (and (> (string-length s) 2)
+                        (member (substring s 0 2) '("fx" "fl" "fi"))
+                        (sig-args (integrable-signature name)))])
+        (and (pair? args)
+             (let ([t (list-ref args (min k (- (length args) 1)))])
+               (and (memq t '(fx fl)) t))))))
+
+(define (ds-check-opnd! t opnd)
+  (ds-e (list 'rt1 (if (eq? t 'fx) "cki" "ckj") opnd)))
+
+;; opnds: where the values of rands are, once all have been evaluated
+(define (ds-check-opnds! name opnds rands)
+  (let ([todo (let loop ([os opnds] [rs rands] [k 0])
+                (if (null? os) '()
+                    (let ([t (ds-check-type name k)] [more (loop (cdr os) (cdr rs) (+ k 1))])
+                      (if (and t (not (eq? t (ds-exp-type (car rs)))))
+                          (let ([c (cons t (car os))])
+                            (if (member c more) more (cons c more)))
+                          more))))])
+    (let loop ([cs todo])
+      (cond [(null? cs)]
+            [(and (pair? (cdr cs)) (eq? (caar cs) 'fx) (eq? (caadr cs) 'fx))
+             (ds-e (list 'marv (list '$scmi:ckii (ds-val (cdar cs)) (ds-val (cdadr cs)))))
+             (loop (cddr cs))]
+            [else (ds-check-opnd! (caar cs) (cdar cs)) (loop (cdr cs))]))))
+
+;; WHAT IS KNOWN ABOUT THE TYPES.  A variable gets a type if everything
+;; that is ever put in it has that type: the right-hand side of a let or
+;; of a global constant, or the arguments of all calls of a procedure
+;; that is only called and never used as a value.  Such a procedure has
+;; also a type for its result.  These depend on each other through the
+;; loops, so all of them start as `none' (nothing seen yet), and the
+;; types are worked out again until they stay the same. [cco]
+(define *ds-types* '#())     ; by id->ts, for the value
+(define *ds-ret-types* '#()) ; the same for the result
+
+(define (ds-type-of vec id)
+  (let ([n (abs (id->ts id))])
+    (and (< n (vector-length vec)) (vector-ref vec n))))
+
+(define (ds-type-meet a b)
+  (cond [(eq? a 'none) b] [(eq? b 'none) a] [(eq? a b) a] [else #f]))
+
+(define (ds-exp-type e) ; => fx, fl, none, or #f
+  (variant-case e
+    [quote-exp (obj)
+     (cond [(not (number? obj)) #f]
+           [(not (datum-immediate? obj)) #f]
+           [(exact? obj) 'fx]
+           [else 'fl])]
+    [var-exp (id) (ds-type-of *ds-types* id)]
+    [if-exp (test-exp then-exp else-exp)
+     (ds-type-meet (ds-exp-type then-exp) (ds-exp-type else-exp))]
+    [primapp-exp (effect prim rands)
+     (let ([t (prim-ret-ctype prim)])
+       (cond [(memq t '(fx fl)) t]
+             [(and (memq (prim->sym prim) '(+ - * /)) (pair? rands)
+                   (andmap (lambda (r) (memq (ds-exp-type r) '(fl none))) rands))
+              'fl]
+             [(memq (prim->sym prim) '(vector-length string-length bytevector-length))
+              'fx]
+             [else #f]))]
+    [app-exp (rator rands)
+     (cond [(lambda-exp? rator) (ds-exp-type (lambda-exp->body rator))]
+           [(var-exp? rator) (ds-type-of *ds-ret-types* (var-exp->id rator))]
+           [else #f])]
+    [fix-exp (ids lams body) (ds-exp-type body)]
+    [once-exp (id exp) (ds-exp-type exp)]
+    [else #f]))
+
+(define (ds-infer-types! exp)
+  (let* ([n (+ last-id-timestamp 1)]
+         [types (make-vector n #f)]
+         [rets (make-vector n #f)]
+         [sources (make-vector n '())] ; expressions a variable is bound to
+         [lams (make-vector n #f)]     ; the lambda it is bound to
+         [calls (make-vector n '())]   ; argument lists it is called with
+         [value? (make-vector n #f)]   ; used other than in a call
+         [mutable? (make-vector n #f)] ; assigned, or its address is taken
+         [seen? (make-vector n #f)]
+         [bound '()])
+    (define (ix id) (abs (id->ts id)))
+    (define (add-source! id e)
+      (vector-set! sources (ix id) (cons e (vector-ref sources (ix id)))))
+    (define (bind! id e)
+      (cond [(vector-ref seen? (ix id)) (vector-set! mutable? (ix id) #t)]
+            [else (vector-set! seen? (ix id) #t)
+                  (set! bound (cons id bound))
+                  (if (lambda-exp? e)
+                      (vector-set! lams (ix id) e)
+                      (add-source! id e))])
+      (walk e))
+    (define (walk e)
+      (variant-case e
+        [var-exp (id) (vector-set! value? (ix id) #t)]
+        [varassign-exp (id exp)
+         (cond [(and (global-id? id) (global-id-constant? id)) (bind! id exp)]
+               [else (vector-set! mutable? (ix id) #t) (walk exp)])]
+        [varaddress-exp (id) (vector-set! mutable? (ix id) #t)]
+        [if-exp (test-exp then-exp else-exp)
+         (walk test-exp) (walk then-exp) (walk else-exp)]
+        [primapp-exp (effect prim rands) (for-each walk rands)]
+        [app-exp (rator rands)
+         (cond [(and (lambda-exp? rator)
+                     (= (length (lambda-exp->ids rator)) (length rands)))
+                (for-each bind! (lambda-exp->ids rator) rands)
+                (walk (lambda-exp->body rator))]
+               [(var-exp? rator)
+                (let ([i (ix (var-exp->id rator))])
+                  (vector-set! calls i (cons rands (vector-ref calls i))))
+                (for-each walk rands)]
+               [else (walk rator) (for-each walk rands)])]
+        [lambda-exp (ids body) (walk body)]
+        [ilambda-exp (ids id body) (walk body)]
+        [lambda*-exp (arities lambdas) (for-each walk lambdas)]
+        [fix-exp (ids lams body) (for-each bind! ids lams) (walk body)]
+        [letcc-exp (id body) (walk body)]
+        [withcc-exp (cont-exp exp) (walk cont-exp) (walk exp)]
+        [once-exp (id exp) (walk exp)]
+        [else #f]))
+    (walk exp)
+    (let ([vars '()] [procs '()])
+      (define (track! id)
+        (unless (vector-ref mutable? (ix id))
+          (vector-set! types (ix id) 'none)
+          (set! vars (cons (ix id) vars))))
+      (for-each
+       (lambda (id)
+         (let* ([i (ix id)] [l (vector-ref lams i)])
+           (cond [(not l) (track! id)]
+                 [(or (vector-ref value? i) (vector-ref mutable? i)) #f]
+                 [(andmap (lambda (rands) (= (length rands) (length (lambda-exp->ids l))))
+                          (vector-ref calls i))
+                  (vector-set! rets i 'none)
+                  (set! procs (cons i procs))
+                  (for-each (lambda (rands) (for-each add-source! (lambda-exp->ids l) rands))
+                            (vector-ref calls i))
+                  (for-each track! (lambda-exp->ids l))])))
+       bound)
+      (set! *ds-types* types)
+      (set! *ds-ret-types* rets)
+      (let again ()
+        (let ([changed? #f])
+          (define (update! vec i t)
+            (unless (eq? t (vector-ref vec i))
+              (vector-set! vec i t)
+              (set! changed? #t)))
+          (for-each
+           (lambda (i)
+             (when (vector-ref types i)
+               (let loop ([es (vector-ref sources i)] [t 'none])
+                 (if (and t (pair? es))
+                     (loop (cdr es) (ds-type-meet t (ds-exp-type (car es))))
+                     (update! types i t)))))
+           vars)
+          (for-each
+           (lambda (i)
+             (when (vector-ref rets i)
+               (update! rets i (ds-exp-type (lambda-exp->body (vector-ref lams i))))))
+           procs)
+          (when changed? (again)))))))
 
 (define (ds-cxr-ops name)
   (let ([s (symbol->string name)])
@@ -1635,8 +1854,17 @@
   (let ([s *ds-slot*])
     (set! *ds-slot* (+ s 1))
     (when (> *ds-slot* (proc-maxslot *ds-cur-proc*))
-      (proc-maxslot-set! *ds-cur-proc* *ds-slot*))
+      (proc-maxslot-set! *ds-cur-proc* *ds-slot*)
+      (ds-note-extent!))
     s))
+
+;; How many words above $fp the current procedure writes: proc-maxslot
+;; without the headers and the arguments of its calls does not say. [cco]
+(define *ds-extent* 0)
+(define *ds-max-extent* 0)          ; the most any procedure does
+
+(define (ds-note-extent!)
+  (when (> *ds-slot* *ds-extent*) (set! *ds-extent* *ds-slot*)))
 
 (define (ds-scope-lookup scope id)
   ;; -> (binding owner-frame): the frame that OWNS the binding.  When
@@ -1755,8 +1983,11 @@
 ;; element.  The element count is an i32 form the runtime computes,
 ;; which is why this cannot be the constant ds-reserve. [cco]
 (define (ds-reserve-by-length n-i32-form)
-  (ds-reserve-expr (list 'i32.mul n-i32-form '(i32.const 3))
-                   (list 'i32.mul n-i32-form '(i32.const 24))))
+  (ds-refresh-sp!)
+  (ds-e (list 'reserve (list 'marv (list 'i32.mul n-i32-form '(i32.const 3)))
+              (list 'wide (list 'i64.mul (list 'i64.extend_i32_u n-i32-form)
+                                '(i64.const 24)))))
+  (ds-e '(env-refresh)))
 
 (define (ds-reserve-expr words-i32-expr bytes-i32-expr)
   (ds-refresh-sp!)
@@ -2157,7 +2388,8 @@
              (ds-begin-unit Lc base)]))))
 
 (define (ds-gen-withcc cont val scope tail?)
-  (let ([cs (ds-eval-to-slot cont scope)] [vs *ds-slot*])
+  ;; let*, as the first init moves *ds-slot* past the slot it takes [cco]
+  (let* ([cs (ds-eval-to-slot cont scope)] [vs *ds-slot*])
     (ds-gen-value val scope)
     (ds-e (list 'store vs (list 'get 'ac)))
     ;; invoke the continuation closure like a call: $env = the
@@ -2304,6 +2536,7 @@
           (set! hbase (if target *ds-slot* (+ cs 1)))
           ;; reserve header+arg area against nested allocations
           (set! *ds-slot* (+ hbase 4 n))
+          (ds-note-extent!)
           (let loop ([rs rands] [j 0])
             (unless (null? rs)
               (ds-gen-value (car rs) scope)
@@ -2442,13 +2675,12 @@
                                       [(truncate) "jtrunc"] [else "jround"])))))]
      [(eq? name 'vector-length)
       (ds-gen-value (car rands) scope)
-      (ds-e (list 'set "$ac"
-                  (list 'marv (ds-fixnum-of
-                                '($scmn:vector_len (local.get $ac))))))]
+      (ds-e (list 'rt 'vlen))]
      [(eq? name 'make-list)
       (let ([sn (ds-alloc-slot!)] [sf (ds-alloc-slot!)]
             [sr (ds-alloc-slot!)] [tc (ds-fresh-temp)])
         (ds-gen-value (car rands) scope)
+        (ds-e (list 'rt1 "cklen" '(get ac)))
         (ds-e (list 'store sn (list 'get 'ac)))
         (if (> (length rands) 1)
             (begin (ds-gen-value (cadr rands) scope)
@@ -2557,6 +2789,7 @@
                       (let ([s (ds-alloc-slot!)])
                         (ds-e (list 'store s (list 'get 'ac))) s)
                       #f)])
+          (ds-e (list 'rt1 "cklen" (list 'slot (car ss))))
           (ds-e (list 'set tn
                       (list 'rep 'get_fixnum (slot-load (car ss)))))
           (let ([cells (list 'i32.wrap_i64
@@ -2801,6 +3034,7 @@
      ;;         (ds-e (list (quote rt) (quote nvnew))))]
      [(eq? name 'bytevector->list)
       (let ([ss (ds-prim-args rands scope)])
+        (ds-e (list 'rt1 "ckbv" (list 'slot (car ss))))
         (ds-reserve-by-length
          (list 'call '$scmrt:bytevector_length (slot-load (car ss))))
         (ds-e (list 'load (car ss)))
@@ -2827,6 +3061,7 @@
         (ds-e (list 'rt 'n2s)))]
      [(eq? name (quote %string->list1))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-e (list 'rt1 "ckstr" (list 'slot (car ss))))
         (ds-reserve-by-length
          (list '$scmn:string_len (slot-load (car ss))))
         (ds-e (list 'load (car ss)))
@@ -2964,6 +3199,7 @@
                               '(get ac)))))]
      [(memq name '(atan flatan))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-check-opnds! name (map (lambda (s) (list 'slot s)) ss) rands)
         (ds-e (list 'load (car ss)))
         (if (= (length ss) 2)
             (begin (ds-e (list 'push (list 'slot (cadr ss))))
@@ -2971,14 +3207,15 @@
             (ds-e (list 'rt 'gatan))))]
      [(memq name '(log fllog))
       (let ([ss (ds-prim-args rands scope)])
+        (ds-check-opnds! name (map (lambda (s) (list 'slot s)) ss) rands)
         (ds-e (list 'load (car ss)))
-        (ds-e (list 'rt 'glog))
+        (ds-e (list 'rt lg))
         (when (= (length ss) 2)
           (let ([sl (ds-alloc-slot!)] [s2 (ds-alloc-slot!)])
             (ds-reserve 2)
             (ds-e (list 'store sl (list 'get 'ac)))
             (ds-e (list 'load (cadr ss)))
-            (ds-e (list 'rt 'glog))
+            (ds-e (list 'rt lg))
             (ds-e (list 'store s2 (list 'get 'ac)))
             (ds-e (list 'load sl))
             (ds-e (list 'push (list 'slot s2)))
@@ -3015,6 +3252,7 @@
                                           (get ac) (i32.const 10)))))]
             [(and (eq? name 'write-char) (= (length rands) 2))
              (let ([ss (ds-prim-args rands scope)])
+               (ds-e (list 'rt1 "ckchar" (list 'slot (car ss))))
                (ds-e (list 'rtcall 'port_write_char
                            (slot-load (cadr ss))
                            (list 'i32 (list 'rep 'get_char
@@ -3046,6 +3284,7 @@
       ;; (usually produced by a varaddress / (set& x) operand);
       ;; the C helper fills its cell, the primary result is in $ac
       (let ([ss (ds-prim-args rands scope)])
+        (ds-check-opnds! name (map (lambda (s) (list 'slot s)) ss) rands)
         (case name
           [(%fxsqrt)
            (cond [(= (length ss) 1)
@@ -3069,9 +3308,17 @@
            (ds-e (list 'rt (case name
                            [(fxaddc) "fxaddc"] [(fxsubc) "fxsubc"]
                            [else "fxmulc"])))]))]
+     [(eq? name 'fxfmar) ; [cco]
+      (let ([ss (ds-prim-opnds rands scope)])
+        (unless (= (length ss) 4) (ds-die "fxfmar arity" name))
+        (ds-check-opnds! name ss rands)
+        (ds-load-opnd (car ss))
+        (for-each (lambda (s) (ds-e (list 'push s))) (cdr ss))
+        (ds-e (list 'rt "fxfmar")))]
      [(assq name *ds-prim-bin*)
       => (lambda (pr)
            (let ([ss (ds-prim-opnds rands scope)])
+             (ds-check-opnds! name ss rands)
              (when (and *ds-generic-arith-allocates*
                         (memq name '(+ - * / quotient floor-quotient expt)))
                (ds-reserve 2))
@@ -3132,11 +3379,11 @@
                       ;; an arity error for the rest (-, /, min)
                       (when (null? ss)
                         (case name
-                          [(+ fx+ fxior fxxor)
+                          [(+ fx+ fxior fxxor bitwise-ior bitwise-xor)
                            (ds-e (list 'const 'ac 3))]
                           [(* fx*)
                            (ds-e (list 'const 'ac 7))]
-                          [(fxand fxeqv)
+                          [(fxand fxeqv bitwise-and)
                            (ds-e (list 'const 'ac *ds-word-mask*))]
                           [(fl+)
                            (ds-e (list 'set "$ac" '(rep flonum_obj (f64.const 0.0))))]
@@ -3168,12 +3415,14 @@
                                abs truncate string->symbol))
                   (let ([sl (ds-alloc-slot!)])
                     (ds-gen-value (car rands) scope)
+                    (ds-check-opnds! name '((get ac)) rands)
                     (ds-e (list 'store sl (list 'get 'ac)))
                     (ds-reserve 2)
                     (ds-e (list 'load sl))
                     (ds-e (list 'rt (cdr pr))))]
                  [else
                   (ds-gen-value (car rands) scope)
+                  (ds-check-opnds! name '((get ac)) rands)
                   (ds-e (list 'rt (cdr pr)))]))]
      [(eq? name '-)
       (ds-gen-value (car rands) scope)
@@ -3205,12 +3454,30 @@
 ;; the fill by matching a placeholder constant in a line, and -- in the
 ;; branch that replaces the loop with straight-line stores -- by
 ;; scanning for the line holding the loop's closing parens. [cco]
-(define (ds-set-fill-bound! instrs bound)
-  (map (lambda (i)
-         (if (eq? (car i) 'frame-fill)
-             (list 'frame-fill (cadr i) (caddr i) bound)
-             i))
-       instrs))
+;; A procedure whose frame may be wider than the red zone also gets a
+;; check here, before it writes any of it; the bound is not reached
+;; otherwise, as the caller's own guard has seen to it. [cco]
+(define (ds-set-fill-bound! instrs bound extent)
+  (let ([is (map (lambda (i)
+                   (if (eq? (car i) 'frame-fill)
+                       (list 'frame-fill (cadr i) (caddr i) bound)
+                       i))
+                 instrs)]
+        [top (+ extent 8)])
+    (if (<= top ds-redzone-words)
+        is
+        (cons (list 'marv
+                    (list 'if (list 'i64.gt_s
+                                    (list 'i64.add '(local.get $fp) (i64c top))
+                                    (i64c (ds-stack-words)))
+                          (list 'then
+                                (list 'drop
+                                      (list 'call '$scmrt:stack_overflow
+                                            (list 'i64.add '(local.get $fp)
+                                                  (i64c top))
+                                            (i64c (ds-stack-words))))
+                                '(return (ptr.null)))))
+              is))))
 
 (define (ds-compile-proc p)
   (let* ([fr (proc-frame p)]
@@ -3225,6 +3492,7 @@
                '(i64.add (local.get $fp)
                          (i64.extend_i32_u (local.get $nargs)))))
     (set! *ds-slot* 0)
+    (set! *ds-extent* 0)
     ;; param slot indices (params come first in frame order added,
     ;; but assign explicitly by name order)
     (for-each (lambda (id j)
@@ -3241,6 +3509,7 @@
           (bnd-idx-set! b npar))
         (set! *ds-slot* (+ npar 1))))
     (proc-maxslot-set! p *ds-slot*)
+    (ds-note-extent!)
     (ds-begin-unit entry npar)
     ;; Frame-birth fill: every slot in [fp+npar, fp+maxslot) must
     ;; hold a valid value before any collection can scan it -- a
@@ -3358,10 +3627,12 @@
           (map (lambda (u)
                  (if (equal? (car u) entry)
                      (list (car u)
-                           (ds-set-fill-bound! (cadr u) (proc-maxslot p))
+                           (ds-set-fill-bound! (cadr u) (proc-maxslot p)
+                                               *ds-extent*)
                            (caddr u) (cadddr u))
                      u))
                *ds-units*))
+    (set! *ds-max-extent* (max *ds-max-extent* *ds-extent*))
     (set! *ds-sp-dynamic* #f)))
 
 ;;; ---------------------------------------------------------------
@@ -3381,17 +3652,23 @@
 ;; interchangeable when their code is, however their IL spelled it.
 ;; Nothing is turned into text either way -- assoc compares the lowered
 ;; trees with equal?. [cco]
+;; Both lookups are indexed, by ds-tree-hash; the groups are still kept in a
+;; list too, as their order is what the output depends on. [cco]
 (define (ds-canon-map units)
-  (let ([name->key (map (lambda (u) (cons (car u) (car u))) units)])
-    (define (key-of name) (cond [(assoc name name->key) => cdr] [else name]))
+  (let ([name->key (map (lambda (u) (cons (car u) (car u))) units)]
+        [size (+ 1 (* 2 (length units)))])
     (let iterate ([n 0])
-      (let* ([groups '()])
+      (let* ([groups '()] [index (make-vector size '())]
+             [key-of (ds-name-lookup name->key)])
         (for-each
          (lambda (u)
            (let* ([k (ds-il-marv (ds-rename-instrs (cadr u) key-of))]
-                  [hit (assoc k groups)])
+                  [i (remainder (ds-tree-hash k 0) size)]
+                  [hit (assoc k (vector-ref index i))])
              (if hit (set-cdr! hit (cons (car u) (cdr hit)))
-                 (set! groups (cons (cons k (list (car u))) groups)))))
+                 (let ([g (cons k (list (car u)))])
+                   (vector-set! index i (cons g (vector-ref index i)))
+                   (set! groups (cons g groups))))))
          units)
         (let ([newmap
                (apply append
@@ -3402,6 +3679,35 @@
                            groups))])
           (cond [(or (>= n 6) (equal? newmap name->key)) newmap]
                 [else (set! name->key newmap) (iterate (+ n 1))]))))))
+
+;; a structural hash: trees that are equal? have the same one.  h stays under
+;; 2^24, so that the product is a fixnum. [cco]
+(define (ds-tree-hash x h)
+  (define (mix h k) (remainder (+ (* h 31) k) 16777213))
+  (cond [(pair? x)
+         (let loop ([x x] [h (mix h 1)])
+           (if (pair? x)
+               (loop (cdr x) (ds-tree-hash (car x) h))
+               (ds-tree-hash x h)))]
+        [(string? x)
+         (let ([n (string-length x)])
+           (let loop ([i 0] [h (mix h 2)])
+             (if (= i n) h
+                 (loop (+ i 1) (mix h (char->integer (string-ref x i)))))))]
+        [(and (number? x) (not (fixnum? x))) (mix h 3)] ; left to equal?
+        [else (mix h (immediate-hash x 16777213))]))
+
+;; a procedure from a name to its value in the alist, or to itself
+(define (ds-name-lookup alist)
+  (let* ([size (+ 1 (* 2 (length alist)))] [index (make-vector size '())])
+    (define (slot name) (remainder (ds-tree-hash name 0) size))
+    (for-each
+     (lambda (p)
+       (let ([i (slot (car p))])
+         (vector-set! index i (cons p (vector-ref index i)))))
+     (reverse alist)) ; the first one is found, as by assoc
+    (lambda (name)
+      (cond [(assoc name (vector-ref index (slot name))) => cdr] [else name]))))
 
 (define (ds-min-name names)
   (let loop ([xs (cdr names)] [best (car names)])
@@ -3455,6 +3761,7 @@
                            (list 'ptr.load 'offset 16
                                  '(ptr.add64 (ptr.null) (local.get $env)))))
          (list 'set "$t2" '(cell-ref (get t1) 1))
+         (list 'marv (ds-stack-guard-self '(local.get $t2) '$ds_throw))
          ;; restore $r[0..sp) from snapshot cells [2..2+sp): bulk copy
          (list 'marv
                (list 'memory.copy '(local.get $r)
@@ -3523,20 +3830,31 @@
                (list
                 (list 'loop '$ds_atl_clp
                       (list
-                       '(br-if $ds_atl_cdone (marv
-                                     (i64.eq (local.get $t1)
-                                             (i64.const 13))))
+                       '(br-if $ds_atl_cdone
+                               (marv (i32.eqz
+                                      ($scmn:is_pair (local.get $t1)))))
                        '(set "$t1" (rep pair_cdr (local.get $t1)))
                        '(step "$t2" 1)
-                       '(br $ds_atl_clp)))))
+                       ;; more arguments than the stack holds, or a
+                       ;; circular list: the guard reports either
+                       (list 'br-if '$ds_atl_clp
+                             (list 'marv
+                                   (list 'i64.le_s '(local.get $t2)
+                                         (list 'i64.const
+                                               (ds-sp-limit)))))))))
          ;; The count is known now and the spread loop is about to
          ;; write that many words, so this is the one frame the
          ;; transfer's own guard would be too late for: an argument
          ;; list longer than the red zone would be written past the
          ;; end before any transfer was reached. [cco]
          (list 'marv
-               (let ([spv '(i64.add (local.get $fp) (local.get $t2))])
-                 (ds-stack-guard-report spv spv)))
+               (ds-stack-guard-self '(i64.add (local.get $fp) (local.get $t2))
+                                    '$ds$atl))
+         (list 'marv
+               (list 'if '(i64.ne (local.get $t1) (i64.const 13))
+                     (list 'then
+                           (list '$scmi:fail (slot-load 1)
+                                 '(i32.const 13)))))
          (ds-fp-load "$t1" 1)                   ; cursor again
          (list 'set "$t3" '(imm 0))             ; index
          ;; walk it again, storing each element into the arg area
@@ -3593,7 +3911,10 @@
    ;; call deliberately passes nought there instead.  Spelled as data
    ;; rather than given an extra operand, because nothing else wants
    ;; one. [cco]
-   (list 'marv (ds-stack-guard (ds-sp-after (+ hbase 4 nargs))))
+   (list 'marv (ds-stack-guard (ds-sp-after (+ hbase 4 nargs))
+                               (ds-sp-after (+ hbase 4)) (ds-get tf)
+                               '(i64.const 0) (ds-nargs nargs)
+                               '(local.get $p)))
    (list 'marv
          (append (list (ds-verb-i)
                        '(param i64 i64 i64 i64 ptr ptr i32)
@@ -3717,6 +4038,11 @@
                         '(marv (i64.extend_i32_u
                                 (i32.sub ($scmn:block_len (local.get $t3))
                                          (i32.const 1)))))
+                  ;; the loop is about to write that many words, and the transfer's
+                  ;; own guard would come too late, as in ds-atl-unit [cco]
+                  (list 'marv
+                        (ds-stack-guard-self '(i64.add (local.get $fp) (local.get $t1))
+                                             '$ds$cwvk))
                   (list 'set "$t2" '(imm 0))
                   (list 'block '$ds_cw_done
                         (list
@@ -3764,6 +4090,10 @@
                  [(fx*) "fxstar"] [(fxand) "fxand"]
                  [(fxior) "fxior"] [(fxxor) "fxxor"]
                  [(fxeqv) "fxeqv"] [(fxmin) "fxmin"]
+                 [(fx=?) "fxeq"] [(fx<?) "fxlt"] [(fx>?) "fxgt"]
+                 [(fx<=?) "fxle"] [(fx>=?) "fxge"]
+                 [(fl=?) "fleq"] [(fl<?) "fllt"] [(fl>?) "flgt"]
+                 [(fl<=?) "flle"] [(fl>=?) "flge"]
                  [(bitwise-and) "bitand"]
                  [(bitwise-ior) "bitior"]
                  [(bitwise-xor) "bitxor"]
@@ -3778,15 +4108,18 @@
   (let* ([macro (cdr (assq name *ds-prim-bin*))]
          [need1 (if (memq name '(+ * fl+ fl* fx+ fx* fxand fxior string-append
                                  fxxor fxeqv bitwise-and bitwise-ior
-                                 bitwise-xor))
+                                 bitwise-xor flmin flmax))
                     #f #t)]
          [ident (case name
-                  [(+ fx+ fxior bitwise-ior bitwise-xor) (i64c 3)]
+                  [(+ fx+ fxior fxxor bitwise-ior bitwise-xor) (i64c 3)]
                   [(*) (i64c 7)]
                   [(fx*) (i64c 7)]
                   [(fxand fxeqv bitwise-and) (i64c *ds-word-mask*)]
                   [(fl+) '($scmn:flonum_obj (f64.const 0.0))]
                   [(fl*) '($scmn:flonum_obj (f64.const 1.0))]
+                  ;; an infinity, as the complement of its bits [cco]
+                  [(flmin) (i64c (- -1 #x7FF0000000000000))]
+                  [(flmax) (i64c #x000FFFFFFFFFFFFF)]
                   [else #f])]
          [one-arg (case name
                     [(/ fl/) 'recip]
@@ -3794,21 +4127,14 @@
                     [else #f])]
          [negmacro (case name [(-) 'gneg] [(fx-) 'ineg]
                          [else 'jneg])]
+         [check (lambda (o) ; [cco] nothing is known of an argument here
+                  (let ([t (ds-check-type name 0)])
+                    (if t (list (list 'rt1 (if (eq? t 'fx) "cki" "ckj") o)) '())))]
          [lp (ds-binfold-entry name)])
     (list lp
           (if (eq? name 'string-append)
-              ;; string-append is the one binfold whose accumulator
-              ;; would be a HEAP OBJECT.  A pairwise fold keeps it in
-              ;; $t1, a MARV local, across the loop's reserve -- and a
-              ;; local is not a GC root, so a collection there leaves
-              ;; $t1 pointing into the old semispace and the next
-              ;; append reads freed memory.  Every other binfold
-              ;; accumulates a NUMBER, an immediate in this runtime,
-              ;; which is why the hazard never showed before.  (With a
-              ;; full numeric tower + and * would allocate too, and
-              ;; would need the same treatment.)
-              ;;
-              ;; The argument area is already the consecutive run of
+              ;; string-append does not fold.  The argument area is
+              ;; already the consecutive run of
               ;; slots $scmi:sappn walks, so ONE call does the whole
               ;; append: no loop, no accumulator, nothing live in a
               ;; local across the reserve, and a freshly allocated
@@ -3827,33 +4153,92 @@
                            '(cmp i32.eq (local.get $nargs) (i32.const 0))
                            (list (list 'arity-error 1) '(halt))))
                '())
+           (if need1 (check '(slot 0)) '())
+           ;; THE ACCUMULATOR IS ARGUMENT SLOT 0, not a local.  A
+           ;; collection in the reserve of the loop moves what a MARV
+           ;; local points to without telling it: the collector scans
+           ;; the frame, so the running result waits in the frame.
+           ;; Slot 0 has been read by the time the
+           ;; first result is written over it.  At the head of the
+           ;; loop $ac holds the same value as the slot, and that is
+           ;; what the unit answers when the arguments run out. [cco]
            (list
-            ;; the accumulator starts from the identity, or from arg0
-            (if ident
-                (list 'set "$t1" (list 'marv ident))
-                (ds-fp-load "$t1" 0))
-            (list 'set "$t0" (list 'imm (if ident 0 1))))
-           ;; one-argument reciprocal / negation (identity-less names
-           ;; only, i.e. the accumulator holds the sole argument)
-           (if (and one-arg (not ident))
-               (list
-                (list 'guard
-                      '(cmp i32.eq (local.get $nargs) (i32.const 1))
-                      (append
-                       (case one-arg
-                         [(recip)
-                          (append (list (list 'set "$ac" '(imm 7)))
-                                  (if (eq? name 'fl/)
-                                      (list '(rt itoj)) '())
-                                  (list '(push (get t1))
-                                        (list 'rt macro)))]
-                         [else
-                          (list (list 'set "$ac" '(get t1))
-                                (list 'rt negmacro))])
-                       (list (list 'set "$t1" '(get ac))))))
-               '())
-           ;; fold the argument area into $t1, index in $t0
+            (list 'block '$ds_bf_done
+                  (append
+                   (if ident
+                       ;; the identity alone answers a call with no
+                       ;; arguments; otherwise it is folded with the
+                       ;; first one, whose type is checked that way
+                       (append
+                       (list
+                        (list 'set "$ac" (list 'marv ident))
+                        '(br-if $ds_bf_done
+                                (cmp i32.eq (local.get $nargs)
+                                     (i32.const 0))))
+                       (check '(slot 0))
+                       (list
+                        (ds-reserve-instr 2)
+                        (list 'set "$ac" (list 'marv ident))
+                        '(push (slot 0))
+                        (list 'rt macro)
+                        '(store 0 (get ac))))
+                       '())
+                   ;; one-argument reciprocal / negation
+                   (if (and one-arg (not ident))
+                       (list
+                        (list 'guard
+                              '(cmp i32.eq (local.get $nargs) (i32.const 1))
+                              (append
+                               (case one-arg
+                                 [(recip)
+                                  (append (list (list 'set "$ac" '(imm 7)))
+                                          (if (eq? name 'fl/)
+                                              (list '(rt itoj)) '())
+                                          (list '(push (slot 0))
+                                                (list 'rt macro)))]
+                                 [else
+                                  (list '(load 0) (list 'rt negmacro))])
+                               (list '(store 0 (get ac))))))
+                       '())
+                   (if ident '() (list '(load 0)))
+                   (list
+                    (list 'set "$t0" '(imm 1))
+                    (list 'loop '$ds_bf_lp
+                          (append
+                          (list
+                           '(br-if $ds_bf_done (marv
+                                         (i64.ge_u (local.get $t0)
+                                                   (i64.extend_i32_u
+                                                    (local.get $nargs))))))
+                          (check (list 'marv (slot-load '(local.get $t0))))
+                          (list
+                           (ds-reserve-instr 2)
+                           '(load 0)
+                           (list 'push (list 'marv
+                                             (slot-load '(local.get $t0))))
+                           (list 'rt macro)
+                           '(store 0 (get ac))
+                           '(step "$t0" 1)
+                           '(br $ds_bf_lp))))))))
+           (ds-raw-tail-return)))
+          8 0)))
+
+;; the same for the fx and fl comparisons: true for no arguments and
+;; for one, and otherwise as long as each pair of neighbours has it.
+;; The first pair that has not ends the walk, so an argument after it
+;; is not checked, as in Skint. [cco]
+(define *ds-cmpfold-names*
+  '(fx=? fx<? fx>? fx<=? fx>=? fl=? fl<? fl>? fl<=? fl>=?))
+
+(define (ds-cmpfold-unit name)
+  (let ([x (list 'marv (slot-load '(i64.sub (local.get $t0) (i64.const 1))))]
+        [y (list 'marv (slot-load '(local.get $t0)))]
+        [ck (if (eq? (ds-check-type name 0) 'fx) "cki" "ckj")])
+    (list (ds-binfold-entry name)
+          (append
            (list
+            '(set "$ac" (marv ($scmn:bool_obj (i32.const 1))))
+            '(set "$t0" (imm 1))
             (list 'block '$ds_bf_done
                   (list
                    (list 'loop '$ds_bf_lp
@@ -3862,17 +4247,16 @@
                                         (i64.ge_u (local.get $t0)
                                                   (i64.extend_i32_u
                                                    (local.get $nargs)))))
-                          (ds-reserve-instr 2)
-                          (list 'set "$ac" '(get t1))
-                          (list 'push (list 'marv
-                                            (slot-load '(local.get $t0))))
-                          (list 'rt macro)
-                          (list 'set "$t1" '(get ac))
+                          (list 'rt1 ck x)
+                          (list 'rt1 ck y)
+                          (list 'set "$ac" x)
+                          (list 'push y)
+                          (list 'rt (cdr (assq name *ds-prim-bin*)))
+                          '(br-if $ds_bf_done (marv (i64.eq (local.get $ac)
+                                                            (i64.const 0))))
                           '(step "$t0" 1)
-                          '(br $ds_bf_lp)))))
-            (list 'set "$ac" '(get t1)))
-           (if ident '() (list (list 'set "$ac" '(get t1))))
-           (ds-raw-tail-return)))
+                          '(br $ds_bf_lp))))))
+           (ds-raw-tail-return))
           8 0)))
 
 (define (ds-sym->prim name)
@@ -3920,6 +4304,7 @@
 (define (ds-wrapper-arity name)
   (cond [(memq name '(substring vector-set! string-set!
                       subutf8->string substring->utf8)) 3]
+        [(eq? name 'fxfmar) 4]
         [(memq name '(memq memv meme assq assv asse
                       list-cat)) 2]
         [(memq name '(symbol->string list->string string-downcase
@@ -4018,6 +4403,9 @@
                  [(eq? name 'apply-to-list)
                   (set! *ds-need-atl* #t)
                   (ds-register-special! gid '$ds$atl 2 #f)]
+                 [(memq name *ds-cmpfold-names*)
+                  (set! *ds-binfolds* (cons name *ds-binfolds*))
+                  (ds-register-special! gid (ds-binfold-entry name) 0 #t)]
                  [(memq name '(+ - * / min max string-append
                                fl+ fl- fl* fl/ flmin flmax
                                fx+ fx- fx* fxand fxior fxxor fxeqv
@@ -4274,6 +4662,7 @@
 (define (ds-compile-program forms modname)
   (set! *ds-procs* '())
   (set! *ds-lit-found* '())
+  (set! *ds-max-extent* 0)
   (set! *ds-node-procs* '())
   (set! *ds-globals* '())
   (set! *ds-global-procs* '())
@@ -4426,7 +4815,11 @@
     (when *ds-need-atl*
       (set! *ds-units* (cons (ds-atl-unit) *ds-units*)))
     (for-each (lambda (nm)
-                (set! *ds-units* (cons (ds-binfold-unit nm) *ds-units*)))
+                (set! *ds-units*
+                      (cons (if (memq nm *ds-cmpfold-names*)
+                                (ds-cmpfold-unit nm)
+                                (ds-binfold-unit nm))
+                            *ds-units*)))
               *ds-binfolds*)
     (for-each (lambda (u)
                 (set! *ds-units* (cons u *ds-units*)))
@@ -4467,7 +4860,12 @@
          (list 'local.set '$hp
                (list 'call '$scmrt:init '(i32.const 131072)
                      '(i32.const 1024)
-                     (list 'i32.const (ds-static-words-needed)))))
+                     (list 'i32.const (ds-static-words-needed))))
+         ;; the red zone has room for the frames of the hand-written units
+         (list 'call '$scmrt:init_stack
+               (list 'i64.const (ds-stack-words))
+               (list 'i32.const ds-redzone-words)
+               (list 'i32.const (+ (max *ds-max-extent* ds-redzone-words) 64))))
    ;; argv capture only when the %argv-ref prim was emitted: programs
    ;; that never look at the command line link against runtimes
    ;; without argv support too
@@ -4531,11 +4929,8 @@
          ;; most of the compile.  Measured with the front end only: a cond of
          ;; 1200 clauses spends 16.3 s of its 27.6 s in ds-canon-map, and
          ;; 5287 units from 2000 top-level definitions spend 19.3 s of 41.6 s
-         ;; there.  The reason is in ds-canon-map: up to seven passes, each
-         ;; lowering every unit and then comparing the lowered tree against
-         ;; every group it has so far with equal?, with a name lookup that is
-         ;; an assq over all the units inside that.  Nothing here is wrong,
-         ;; and nothing a person writes reaches the sizes where it shows.
+         ;; there.  Both figures are from before its lookups were indexed;
+         ;; what is left is up to seven passes, each lowering every unit.
          ;;
          ;; So level 0 means "do not dedup", which is the first meaning any
          ;; optimization level has been given, and it is the one that was
@@ -4547,8 +4942,7 @@
          [cmap (if (and *ds-dedup?* (> (cp-optimize) 0))
                    (ds-canon-map units)
                    (map (lambda (u) (cons (car u) (car u))) units))]
-         [canon (lambda (nm)
-                  (cond [(assoc nm cmap) => cdr] [else nm]))]
+         [canon (ds-name-lookup cmap)]
          [kept (let loop ([us units] [seen '()] [acc '()])
                  (cond [(null? us) (reverse acc)]
                        [(member (canon (caar us)) seen)
@@ -4572,7 +4966,9 @@
       (list (list 'data '$roots 'var 'align 8
                   (list 'size (ds-roots-bytes)))
             (list 'data '$gstore 'var 'align 8
-                  (list 'size (* 8 (max 1 (length *ds-globals*))))))
+                  (list 'size (* 8 (max 1 (length *ds-globals*)))))
+            ;; where a transfer that the stack guard stopped was going
+            '(data $dsnext var align 8 (size 8)))
       ;; the blob is a MARV string literal, so it travels as its payload
       ;; and the writer escapes it; the startup table is bytes, so it
       ;; travels as a bytevector
@@ -4589,20 +4985,29 @@
            kept)
       (list (append (list 'func '$ds_halt) (ds-abi-signature)
                     (list '(return (ptr.null)))))
-      ;; The red zone's landing place: ds-stack-guard-report says why it
+      ;; The red zone's landing place: ds-stack-guard says why it
       ;; is a func here, with the chain's signature, rather than the
-      ;; runtime entry point.  The stack's size is folded in once here
-      ;; instead of at every guard.  It reports and exits, so the
-      ;; (return (ptr.null)) is only there to make the func well
-      ;; formed. [cco]
+      ;; runtime entry point.  The runtime reports and exits if $sp is
+      ;; past the end; otherwise it raises the limit, and the transfer
+      ;; is made as if nothing had happened. [cco]
       (list (append (list 'func '$ds_overflow) (ds-abi-signature)
-                    (list (list 'drop
-                                (list 'call '$scmrt:stack_overflow
-                                      '(local.get $sp)
-                                      (list 'i64.const
-                                            (* (cp-stack-pages)
-                                               ds-words-per-page))))
-                          '(return (ptr.null)))))
+                    (list '(call $scmrt:stack_more (local.get $sp))
+                          (append (list (ds-verb-i)
+                                        '(param i64 i64 i64 i64 ptr ptr i32)
+                                        '(result ptr))
+                                  '((local.get $sp) (local.get $fp)
+                                    (local.get $env) (local.get $ac)
+                                    (local.get $r) (local.get $hp)
+                                    (local.get $nargs)
+                                    (ptr.load offset 0 (ref.data $dsnext)))))))
+      ;; The other cold end, of the checks on arguments: $scmi:fail
+      ;; jumps here with the wrong value in $ac's place and the code of
+      ;; what it should have been in that of $nargs.  A func with this
+      ;; signature for the same reason as the one above. [cco]
+      (list (append (list 'func '$ds_argerr) (ds-abi-signature)
+                    '((drop (call $scmi:arg_fail
+                                  (local.get $ac) (local.get $nargs)))
+                      (return (ptr.null)))))
       (if *ds-trampoline?*
           (list (append (list 'trampoline_func '$ds_run)
                         (ds-abi-signature)
@@ -4686,6 +5091,8 @@
   (set! *ds-lit-inits* '())
   (set! *ds-lit-blob* "")
   (set! *ds-lit-found* '())
+  (set! *ds-extent* 0)
+  (set! *ds-max-extent* 0)
   (set! *ds-units* '())
   (set! *ds-unit-seq* 0)
   (set! *ds-cur-name* #f)

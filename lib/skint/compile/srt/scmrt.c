@@ -55,6 +55,7 @@
 
 #if defined(__WCPL__)
 #pragma module "scmrt"
+#include <wasi/api.h>              /* args_get, for set_argv */
 #endif
 
 /* this is for MS headers; shouldn't affect others, as skint's s.h does it */
@@ -123,6 +124,7 @@
 #define string_type      scmrt_string_type
 #define make_string_payload scmrt_make_string_payload
 #define make_string_payload_raw scmrt_make_string_payload_raw
+#define utf8_next scmrt_utf8_next
 #define bytevector_type    scmrt_bytevector_type
 #define make_bytevector_payload scmrt_make_bytevector_payload
 #define make_bytevector_payload_raw scmrt_make_bytevector_payload_raw
@@ -133,6 +135,7 @@
 #define string_to_symbol   scmrt_string_to_symbol
 #define number_to_string   scmrt_number_to_string
 #define string_to_number   scmrt_string_to_number
+#define rt_is_objptr       scmrt_rt_is_objptr
 #define frexp_into_box     scmrt_frexp_into_box
 #define dpow               scmrt_dpow
 #define port_type          scmrt_port_type
@@ -187,6 +190,9 @@
 #define display_obj      scmrt_display_obj
 #define write_obj        scmrt_write_obj
 #define heap_limit       scmrt_heap_limit
+#define stack_limit      scmrt_stack_limit
+#define init_stack       scmrt_init_stack
+#define stack_more       scmrt_stack_more
 #define heap_plus1       scmrt_heap_plus1
 #define hmask            scmrt_hmask
 #endif
@@ -236,6 +242,32 @@ typedef struct hvpay_s  { int32_t tcode; int32_t len; uint8_t data[1]; }
 void    *heap_limit;                   /* base of the active semispace */
 int64_t  heap_plus1;                   /* region base + 1 word, as i64 */
 int64_t  hmask;                        /* in-heap test mask */
+int64_t  stack_limit;                  /* how far the stack is known to be used */
+
+/* [cco] The root stack is the caller's, and what is above its live part is
+   left there by calls that have returned.  A collection does not update
+   those words, so it clears them: a frame made later may count a slot as
+   live before it has written it.  stack_limit is how compiled code tells
+   how far that is.  No $sp goes above it without a call of stack_more, and
+   no frame is written further than rt_stack_frame words above such an $sp.
+   See doc/internals/notes.md [49]. */
+#define STACK_STEP 4096
+static int64_t rt_stack_words;         /* the whole segment */
+static int64_t rt_stack_end;           /* less the red zone */
+static int64_t rt_stack_frame;
+
+static void stack_mark(int64_t sp)
+{
+  stack_limit = rt_stack_end - sp > STACK_STEP ? sp + STACK_STEP : rt_stack_end;
+}
+
+void init_stack(int64_t words, int32_t zone, int32_t frame)
+{
+  rt_stack_words = words;
+  rt_stack_end   = words - zone;
+  rt_stack_frame = frame;
+  stack_mark(0);
+}
 
 /* heap state */
 static unsigned char *rt_region;       /* region base (8-byte aligned) */
@@ -431,7 +463,7 @@ static int is_fixnum(obj_t o)
 static char *dup_bytes(const char *s, size_t n)
 {
   char *p = (char *)malloc(n + 1);
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   memcpy(p, s, n);
   p[n] = '\0';
   return p;
@@ -443,7 +475,7 @@ static obj_t *static_block(obj_t hdr, size_t ncells)
   obj_t *w = (obj_t *)(void *)rt_static_bump;
   if (rt_static_bump + (ncells + 1) * sizeof(obj_t) > rt_static_hi) {
     fprintf(stderr, "scmrt: static area exhausted\n");
-    abort();
+    exit(1);
   }
   rt_static_bump += (ncells + 1) * sizeof(obj_t);
   /* cleared as it is handed out: the region is not bulk-zeroed, and
@@ -549,7 +581,7 @@ void *init(int32_t init_heap_words, int32_t reg_words,
        were that empty block. Skint's own collector carries the same spare
        word for the same reason (k.c, notes.md [10]). [cco] */
     unsigned char *raw = (unsigned char *)malloc(rt_region_bytes + sizeof(obj_t));
-    if (!raw) { fprintf(stderr, "scmrt: cannot allocate heap\n"); abort(); }
+    if (!raw) { fprintf(stderr, "scmrt: cannot allocate heap\n"); exit(1); }
     rt_region = raw;
     rt_region_raw = raw;
   }
@@ -589,7 +621,7 @@ void *register_root(void *slot_addr)
     rt_roots_cap = rt_roots_cap ? rt_roots_cap * 2 : rt_roots_init;
     rt_roots = (obj_t **)realloc(rt_roots,
                                  rt_roots_cap * sizeof(obj_t *));
-    if (!rt_roots) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_roots) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   rt_roots[rt_roots_len++] = (obj_t *)slot_addr;
   return slot_addr;
@@ -724,7 +756,7 @@ static obj_t forward(obj_t o)
             "scmrt: corrupt heap object at %p: header 0x%llx words=%llu\n",
             (void *)(uintptr_t)o, (unsigned long long)h,
             (unsigned long long)words);
-    abort();
+    exit(1);
   }
   rt_gc_forwarded += words;
   rt_to_bump -= words * sizeof(obj_t);
@@ -748,7 +780,7 @@ static void natrec_push(obj_t *slot, cxtype_t *t, void *payload)
   if (rt_nats_len == rt_nats_cap) {
     rt_nats_cap = rt_nats_cap ? rt_nats_cap * 2 : 256;
     rt_nats = (natrec_t *)realloc(rt_nats, rt_nats_cap * sizeof(natrec_t));
-    if (!rt_nats) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_nats) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   rt_nats[rt_nats_len].hdr_slot = slot;
   rt_nats[rt_nats_len].type = t;
@@ -1043,6 +1075,12 @@ void *collect(void *r, int32_t live, void *hp, int32_t needs)
   size_t semi_words, live_words, want, new_semi_words;
   size_t new_semi_bytes, new_region_bytes, used_static;
   ensure_init();
+  if (regs && rt_stack_words) { /* what is above the live part is not valid any more */
+    int64_t top = stack_limit + rt_stack_frame;
+    if (top > rt_stack_words) top = rt_stack_words;
+    if (top > live) memset(regs + live, 0, (size_t)(top - live) * sizeof(obj_t));
+    stack_mark(live);
+  }
 
   /* first pass: collect into the other semispace as usual */
   new_hp = (unsigned char *)collect_pass(
@@ -1173,7 +1211,7 @@ static void sym_table_rebuild(void)
   size_t cap = rt_symtab_cap ? rt_symtab_cap * 2 : 1024;
   size_t i, mask = cap - 1;
   uint32_t *tab = (uint32_t *)malloc(cap * sizeof(uint32_t));
-  if (!tab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!tab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   memset((void *)tab, 0, cap * sizeof(uint32_t));
   for (i = 0; i < rt_syms_len; i++) {
     size_t j = (size_t)sym_hash(rt_syms[i], (size_t)rt_symlen[i]) & mask;
@@ -1202,15 +1240,15 @@ static obj_t intern_bytes(const char *s, size_t n)
   }
   if (rt_syms_len >= ((size_t)1 << 24)) {
     fprintf(stderr, "scmrt: too many symbols\n");
-    abort();
+    exit(1);
   }
   if (rt_syms_len == rt_syms_cap) {
     rt_syms_cap = rt_syms_cap ? rt_syms_cap * 2 : 256;
     rt_syms = (char **)realloc(rt_syms, rt_syms_cap * sizeof(char *));
-    if (!rt_syms) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_syms) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     rt_symlen = (int32_t *)realloc(rt_symlen,
                                    rt_syms_cap * sizeof(int32_t));
-    if (!rt_symlen) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!rt_symlen) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   rt_syms[rt_syms_len] = dup_bytes(s, n);
   rt_symlen[rt_syms_len] = (int32_t)n;
@@ -1251,7 +1289,7 @@ obj_t global_loc(void *cstr, void *hp)
   for (g = rt_gstore[b]; g; g = g->next)
     if (strcmp(g->name, name) == 0) return g->box;
   g = (gnode_t *)malloc(sizeof(gnode_t));
-  if (!g) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!g) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   g->name = dup_bytes(name, strlen(name));
   {
     obj_t *cell = static_block(SCM_BOX_HDR, 1);
@@ -1370,7 +1408,7 @@ static obj_t *rds_elts(rds_t *s, size_t n)
 {
   obj_t *elts = (obj_t *)malloc((n ? n : 1) * sizeof(obj_t));
   size_t i;
-  if (!elts) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!elts) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   /* Skint's serialized format terminates every element with ';',
      which is also what terminates a 'j' real token's text */
   for (i = 0; i < n; i++) { elts[i] = rds_sexp_rec(s); (void)rds_getc(s); }
@@ -1435,7 +1473,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       size_t n = rds_size_tok(s), i;
       strpay_t *pay = (strpay_t *)malloc(sizeof(strpay_t)
                                          + (n ? n - 1 : 0) * 4);
-      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       pay->len = (int32_t)n;
       for (i = 0; i < n; i++) pay->chars[i] = rds_char_tok(s);
       return native_obj(&string_cxtype, pay);
@@ -1448,7 +1486,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       size_t n = rds_size_tok(s), i, m = 0;
       char *buf = (char *)malloc(2 * n + 1);
       obj_t sym;
-      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       for (i = 0; i < n; i++) {
         char c = (char)rds_char_tok(s);
         if (c == 0) { buf[m++] = (char)0xc0; buf[m++] = (char)0x80; }
@@ -1462,7 +1500,7 @@ static obj_t rds_sexp_rec(rds_t *s)
     case 'b': {
       size_t n = rds_size_tok(s), i;
       bvpay_t *pay = (bvpay_t *)malloc(sizeof(bvpay_t) + (n ? n - 1 : 0));
-      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       pay->len = (int32_t)n;
       for (i = 0; i < n; i++) pay->bytes[i] = (uint8_t)rds_byte_tok(s);
       return native_obj(&bytevector_cxtype, pay);
@@ -1475,7 +1513,7 @@ static obj_t rds_sexp_rec(rds_t *s)
       if (rds_getc(s) != ':') return SCM_EOF;
       esz = hvector_esz(t);
       pay = (hvpay_t *)malloc(sizeof(hvpay_t) + (n ? n * esz - 1 : 0));
-      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       pay->tcode = t;
       pay->len = (int32_t)n;
       for (i = 0; i < n; i++) {
@@ -1583,8 +1621,7 @@ void *type_error(obj_t bad_obj, int32_t expected_code)
 /* The root stack has run into its red zone.  Nothing can grow a static
    segment, so this reports and exits rather than raising: a Scheme
    handler would need stack of its own to run in.  SIZE is the whole
-   segment in words; the generated $ds_overflow folds it in, so no
-   guard site carries a copy of the constant. */
+   segment in words. */
 void *stack_overflow(int64_t sp, int64_t size)
 {
   fflush(stdout);
@@ -1594,6 +1631,13 @@ void *stack_overflow(int64_t sp, int64_t size)
           (long long)sp, (long long)size);
   exit(1);
   return NULL;
+}
+
+/* [cco] $sp is about to go past stack_limit: raise it, if there is stack left */
+void stack_more(int64_t sp)
+{
+  if (sp > rt_stack_end) (void)stack_overflow(sp, rt_stack_words);
+  stack_mark(sp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1656,10 +1700,10 @@ static void eq_grow(void)
   int32_t *nl = NULL;
   size_t ncap = eq_cap * 2, j, oldcap = eq_cap;
   nt = (eqpair_t *)calloc(ncap, sizeof(eqpair_t));
-  if (!nt) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!nt) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   if (eq_lab) {
     nl = (int32_t *)calloc(ncap, sizeof(int32_t));
-    if (!nl) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!nl) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   eq_cap = ncap;
   for (j = 0; j < oldcap; j++) {
@@ -1681,7 +1725,7 @@ static int eq_seen(obj_t a, obj_t b)
   if (!eq_tab) {
     eq_cap = 1024;
     eq_tab = (eqpair_t *)calloc(eq_cap, sizeof(eqpair_t));
-    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if ((eq_len + 1) * 2 > eq_cap) eq_grow();
   i = eq_slot(a, b);
@@ -1753,7 +1797,7 @@ static void eq_work_push(obj_t a, obj_t b)
   if (eq_work_len + 2 > eq_work_cap) {
     size_t c = eq_work_cap ? eq_work_cap * 2 : 256;
     obj_t *t = (obj_t *)realloc(eq_work, c * sizeof(obj_t));
-    if (!t) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!t) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     eq_work = t;
     eq_work_cap = c;
   }
@@ -1859,11 +1903,11 @@ static int32_t *sh_cell(obj_t o, int *fresh)
   if (!eq_tab) {
     eq_cap = 1024;
     eq_tab = (eqpair_t *)calloc(eq_cap, sizeof(eqpair_t));
-    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!eq_tab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if (!eq_lab) {
     eq_lab = (int32_t *)calloc(eq_cap, sizeof(int32_t));
-    if (!eq_lab) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!eq_lab) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if ((eq_len + 1) * 2 > eq_cap) eq_grow();
   i = eq_slot(o, (obj_t)0);
@@ -1989,7 +2033,7 @@ static void sh_path_push(obj_t o)
   if (sh_path_len == sh_path_cap) {
     size_t ncap = (sh_path_cap == 0) ? 64 : sh_path_cap * 2;
     obj_t *np = (obj_t *)realloc(sh_path, ncap * sizeof(obj_t));
-    if (!np) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!np) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     sh_path = np;
     sh_path_cap = ncap;
   }
@@ -2088,17 +2132,30 @@ obj_t string_type(void)
   return (obj_t)(uintptr_t)&string_cxtype;
 }
 
+/* [cco] The longest string or bytevector: its length is a fixnum.  A sum
+   of lengths is formed in 64 bits and refused here if it is above that. */
+#define MAX_PAYLOAD_LEN 536870911
+
+static void too_long(void)
+{
+  fprintf(stderr, "scmrt: string or bytevector too long\n");
+  exit(1);
+}
+
 /* An uninitialised payload, for the builders that go on to write every
    character of it: substring, string-append, list->string and string.
    They used to take a zero-filled one and then overwrite all of it,
    which wrote the whole result twice -- and `string' appends over
    half-megabyte strings, so that second pass was half of its memory
    traffic. [cco] */
-void *make_string_payload_raw(int32_t len)
+void *make_string_payload_raw(int64_t n)
 {
-  strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
+  int32_t len = (int32_t)n;
+  strpay_t *p;
+  if (n > MAX_PAYLOAD_LEN) too_long();
+  p = (strpay_t *)malloc(sizeof(strpay_t)
                                    + (len > 0 ? (size_t)(len - 1) * 4 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = len;
   pay_charge(pay_bytes(&string_cxtype, (void *)p));
   return (void *)p;
@@ -2194,6 +2251,21 @@ static portpay_t *port_of(obj_t o)
   return (portpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
 }
 
+void *arg_error(obj_t bad, const char *what);
+
+/* What the operations that take a port argument read it through: the
+   argument may be any object at all.  This runs for every character
+   read or written, so it is the test of is_objptr without the one for a
+   heap that is not there yet: a program has its heap before it has an
+   object to pass. [cco] */
+static portpay_t *port_arg(obj_t o)
+{
+  if (((o - (obj_t)(uint64_t)heap_plus1) & (obj_t)(uint64_t)hmask) == 0
+      && ((obj_t *)(uintptr_t)o)[-1] == (obj_t)(uintptr_t)&port_cxtype)
+    return port_of(o);
+  return (portpay_t *)arg_error(o, "a port");
+}
+
 /* append one codepoint to a string-output port's buffer */
 static void spush_cp(portpay_t *p, int32_t cp)
 {
@@ -2201,7 +2273,7 @@ static void spush_cp(portpay_t *p, int32_t cp)
     int32_t ncap = p->cap ? p->cap * 2 : 64;
     strpay_t *ns = (strpay_t *)realloc(p->str,
                        sizeof(strpay_t) + (size_t)(ncap - 1) * 4);
-    if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     p->str = ns;
     p->cap = ncap;
   }
@@ -2242,19 +2314,44 @@ static void pr_cp(prsink_t *sk, int32_t cp)
   else utf8_fputc(sk->fp, (uint32_t)cp);
 }
 
+/* the bytes in the sequence that begins with byte c; 1 if none does */
+static int32_t utf8_span(uint32_t c)
+{
+  if (c < 0xc0 || c >= 0xf8) return 1;
+  if (c < 0xe0) return 2;
+  if (c < 0xf0) return 3;
+  return 4;
+}
+
+/* One character of the n bytes at s, n > 0, and in *pk the bytes it takes.
+   Every decoder of the runtime comes here for a byte over 0x7F.  A byte that
+   does not begin a whole sequence is U+FFFD, alone, so what follows it is
+   still read: udecode_check of Skint (n_unicode.c) does the same.  Neither
+   minds a sequence longer than it has to be: C0 80 is a null. [cco] */
+int32_t utf8_next(const unsigned char *s, int32_t n, int32_t *pk)
+{
+  uint32_t c = s[0];
+  int32_t k = utf8_span(c), j;
+  *pk = 1;
+  if (c < 0x80) return (int32_t)c;
+  if (k == 1 || k > n) return 0xFFFD;
+  c = c & (0x7fu >> k);
+  for (j = 1; j < k; j++) {
+    if ((s[j] & 0xc0) != 0x80) return 0xFFFD;
+    c = (c << 6) | (uint32_t)(s[j] & 63);
+  }
+  if (c > 0x10FFFF) return 0xFFFD;
+  *pk = k;
+  return (int32_t)c;
+}
+
 /* [cco] one UTF-8 character of s starting at *pi, advancing *pi past it.
-   The same decoding utf8_decode does over a whole buffer, a character at a
-   time so that the printer needs no buffer of its own. */
+   The terminating null continues no sequence, so there is no reading past it. */
 static int32_t utf8_at(const char *s, int32_t *pi)
 {
-  int32_t i = *pi, k = 1, j;
-  uint32_t c = (uint8_t)s[i];
-  if (c >= 0xf0)      { c &= 7;  k = 4; }
-  else if (c >= 0xe0) { c &= 15; k = 3; }
-  else if (c >= 0xc0) { c &= 31; k = 2; }
-  for (j = 1; j < k && s[i + j]; j++) c = (c << 6) | ((uint8_t)s[i + j] & 63);
-  *pi = i + j;
-  return (int32_t)c;
+  int32_t k, c = utf8_next((const unsigned char *)s + *pi, 4, &k);
+  *pi = *pi + k;
+  return c;
 }
 
 static void pr_str(prsink_t *sk, const char *s)
@@ -2676,6 +2773,17 @@ void write_obj(obj_t o)
   pr_top(&sk, o, 1);
 }
 
+/* The object in an error message: with labels, for it may be circular,
+   and past the depth limit with the stub alone, for another message
+   would hide this one. [cco] */
+static void pr_error_datum(prsink_t *sk, obj_t o, int writep)
+{
+  pr_depth = 0;
+  sh_begin(o, 0);
+  pr_sink(sk, o, writep);
+  sh_end();
+}
+
 /* Cold path for checked accessors (the $scmi:car family and its
    future siblings): one generic reporter for the whole
    "argument is not a/an X" class.  WHAT is a static C string
@@ -2687,10 +2795,11 @@ void write_obj(obj_t o)
 void *arg_error(obj_t bad, const char *what)
 {
   prsink_t sk;
+  fflush(stdout);
   fprintf(stderr, "scmrt: argument is not %s: ", what);
   sk.fp = stderr;
   sk.sp = NULL;
-  pr_sink(&sk, bad, 1);
+  pr_error_datum(&sk, bad, 1);
   fprintf(stderr, "\n");
   exit(1);
   return NULL;
@@ -2705,7 +2814,7 @@ void *error_raise(obj_t msg)
   fprintf(stderr, "Error: ");
   sk.fp = stderr;
   sk.sp = NULL;
-  pr_sink(&sk, msg, 0);
+  pr_error_datum(&sk, msg, 0);
   fprintf(stderr, "\n");
   exit(1);
   return NULL;
@@ -2729,7 +2838,7 @@ static strpay_t *strpay_from_ascii(const char *s, size_t n)
   strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
                                    + (n ? (n - 1) * 4 : 0));
   size_t i;
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = (int32_t)n;
   for (i = 0; i < n; i++) p->chars[i] = (int32_t)(uint8_t)s[i];
   return p;
@@ -2744,10 +2853,13 @@ obj_t bytevector_type(void)
    unspecified and Skint zeroes, so it stays as it is.  This one does
    not zero, for the builders that write every byte themselves; it is
    the bytevector counterpart of make_string_payload_raw. [cco] */
-void *make_bytevector_payload_raw(int32_t len)
+void *make_bytevector_payload_raw(int64_t n)
 {
-  bvpay_t *p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  int32_t len = (int32_t)n;
+  bvpay_t *p;
+  if (n > MAX_PAYLOAD_LEN) too_long();
+  p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = len;
   pay_charge(pay_bytes(&bytevector_cxtype, (void *)p));
   return (void *)p;
@@ -2756,7 +2868,7 @@ void *make_bytevector_payload_raw(int32_t len)
 void *make_bytevector_payload(int32_t len)
 {
   bvpay_t *p = (bvpay_t *)malloc(sizeof(bvpay_t) + (len > 0 ? len - 1 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = len;
   memset((char *)(void *)p + 4, 0, (size_t)(len > 0 ? len : 0));
   pay_charge(pay_bytes(&bytevector_cxtype, (void *)p));
@@ -2787,43 +2899,54 @@ static int utf8_decode(const char *s, size_t n, int32_t *out)
   /* decode the symbol name bytes into codepoints; the count is
      returned via the produced payload length, here directly */
   size_t i = 0;
-  int32_t len = 0;
+  int32_t len = 0, k;
   while (i < n) {
-    uint32_t c = (uint8_t)s[i];
-    size_t k = 1;
-    if (c >= 0xf0)      { c &= 7;  k = 4; }
-    else if (c >= 0xe0) { c &= 15; k = 3; }
-    else if (c >= 0xc0) { c &= 31; k = 2; }
-    {
-      size_t j;
-      for (j = 1; j < k && i + j < n; j++)
-        c = (c << 6) | ((uint8_t)s[i + j] & 63);
-    }
-    out[len++] = (int32_t)c;
-    i += k;
+    out[len++] = utf8_next((const unsigned char *)s + i,
+                           n - i < 4 ? (int32_t)(n - i) : 4, &k);
+    i += (size_t)k;
   }
   return len;
 }
 
 void *symbol_to_string(obj_t o)
 {
-  const char *name = rt_syms[(size_t)(o >> 8)];
-  size_t n = strlen(name);
-  strpay_t *p = (strpay_t *)malloc(sizeof(strpay_t)
-                                   + (n ? (n - 1) * 4 : 0));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  const char *name;
+  size_t n;
+  strpay_t *p;
+  if ((o & (obj_t)0xffffffff000000ffULL) != (obj_t)17
+      || (size_t)(o >> 8) >= rt_syms_len) arg_error(o, "a symbol");
+  name = rt_syms[(size_t)(o >> 8)];
+  n = strlen(name);
+  p = (strpay_t *)malloc(sizeof(strpay_t) + (n ? (n - 1) * 4 : 0));
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->len = utf8_decode(name, n, p->chars);
   return (void *)p;
 }
 
+/* Is this object a pointer into the collectable heap?  The test reads the
+   heap globals, so $scmi asks rather than restating it. [cco] */
+int32_t rt_is_objptr(obj_t o)
+{
+  return is_objptr(o);
+}
+
+/* a string argument's payload, of any object at all [cco] */
+static strpay_t *str_arg(obj_t o)
+{
+  if (!is_objptr(o)
+      || ((obj_t *)(uintptr_t)o)[-1] != (obj_t)(uintptr_t)&string_cxtype)
+    arg_error(o, "a string");
+  return (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+}
+
 obj_t string_to_symbol(obj_t o)
 {
-  strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *p = str_arg(o);
   char *buf = (char *)malloc((size_t)(p->len > 0 ? p->len : 1) * 4 + 1);
   size_t n = 0;
   int32_t i;
   obj_t s;
-  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (i = 0; i < p->len; i++) {
     uint32_t c = (uint32_t)p->chars[i];
     /* [cco] U+0000 as the overlong C0 80: rt_syms is NUL-terminated and utf8_decode is lenient */
@@ -3193,70 +3316,110 @@ static char *po2b_dtoa(double x, char *buf, size_t buflen, int bbits, int echar,
   return buf;
 }
 
-/* Skint-style flonum formatting: the shortest decimal that
-   round-trips (found via %.*e at increasing precision), in
-   fixed notation when the decimal exponent is in [-4, 15],
-   scientific (d[.ddd]e<exp>, no '+', no leading zeros)
-   otherwise; integral fixed values get a trailing .0 */
-static void fmt_double(char *buf, double d)
+/* [cco] significant digits enough for any double, and a buffer for them */
+#define DN_DECIMAL_DIG 17
+#define DN_DEC_BUFSIZE (16 + DN_DECIMAL_DIG + 32)
+
+/* Case folded, n chars at most: the compare the number syntax needs, which
+   is case-insensitive throughout (R7RS 7.1.1).  n.c keeps it beside the
+   number code for the same reason, and neither strcasecmp nor _stricmp is
+   available in all three compilers this file is built with.  Copied from
+   n.c:442 rather than written again. */
+static int strncmp_ci(const char *s1, const char *s2, size_t n)
 {
-  char tmp[64], digs[24];
-  int prec, e = 0, nd = 0, neg = 0;
-  char *p;
-  if (d != d) { strcpy(buf, "+nan.0"); return; }
-  if (d == HUGE_VAL) { strcpy(buf, "+inf.0"); return; }
-  if (d == -HUGE_VAL) { strcpy(buf, "-inf.0"); return; }
-  if (d == 0.0) { strcpy(buf, signbit(d) ? "-0.0" : "0.0"); return; }
-  if (d < 0) { neg = 1; d = -d; }
-  for (prec = 1; prec <= 17; prec++) {
-    sprintf(tmp, "%.*e", prec - 1, d);
-    if (strtod(tmp, NULL) == d) break;
-  }
-  /* tmp is like "2.500e+10": collect digits and the exponent */
-  p = tmp;
-  while (*p && *p != 'e') {
-    if (*p >= '0' && *p <= '9') digs[nd++] = *p;
-    p++;
-  }
-  e = atoi(p + 1);
-  digs[nd] = '\0';
-  p = buf;
-  if (neg) *p++ = '-';
-  if (e >= -4 && e <= 15) {
-    if (e >= 0) {
-      int i;
-      for (i = 0; i <= e; i++) *p++ = (i < nd) ? digs[i] : '0';
-      if (nd > e + 1) {
-        *p++ = '.';
-        for (i = e + 1; i < nd; i++) *p++ = digs[i];
-      } else {
-        *p++ = '.'; *p++ = '0';
-      }
-    } else {
-      int i;
-      *p++ = '0'; *p++ = '.';
-      for (i = 0; i < -e - 1; i++) *p++ = '0';
-      for (i = 0; i < nd; i++) *p++ = digs[i];
-    }
-  } else {
-    int i;
-    *p++ = digs[0];
-    if (nd > 1) {
-      *p++ = '.';
-      for (i = 1; i < nd; i++) *p++ = digs[i];
-    }
-    *p++ = 'e';
-    if (e < 0) { *p++ = '-'; e = -e; }
-    sprintf(p, "%d", e);
-    return;
-  }
-  *p = '\0';
+  int c1, c2, d = 0; const char *e1 = s1+n;
+  do { c1 = *s1++; c2 = *s2++; d = (int)((unsigned)tolower(c1) - (unsigned)tolower(c2)); }
+  while (!d && c1 && c2 && s1 < e1);
+  return d;
 }
 
+/* n.c's strtodec: strtod for decimal digits only.  strtod also takes
+   blanks, hex and the names of infinities and NaNs, a NaN's payload
+   included, and none of them is the syntax of a Scheme number. [cco] */
+static double strtodec(const char *str, char **ep)
+{
+  const char *s = str;
+  if (*s == '+' || *s == '-') ++s;
+  if (*s != '.' && (*s < '0' || *s > '9')) { *ep = (char *)str; return 0.0; }
+  if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) { *ep = (char *)str; return 0.0; }
+  return strtod(str, ep);
+}
+
+/* THE READ DISPATCH, which is n.c's strtodn: a power-of-two radix goes to
+   po2b_atod and radix ten to the C library.  errno says EDOM when nothing
+   was read, and an overflow or underflow is not an error -- the value is
+   an infinity or a zero and the text was still a number.  A radix with no
+   inexact syntax never reaches here: its caller has already refused. */
+static double strtodn(const char *str, int radix, char **ep)
+{
+  double x; char *e = (char *)str; errno = 0;
+  if (radix == 2) x = po2b_atod(str, &e, 1);
+  else if (radix == 4) x = po2b_atod(str, &e, 2);
+  else if (radix == 8) x = po2b_atod(str, &e, 3);
+  else if (radix == 10) x = strtodec(str, &e);
+  else if (radix == 16) x = po2b_atod(str, &e, 4);
+  else { x = HUGE_VAL-HUGE_VAL; e = (char *)str; }
+  if (str == e) errno = EDOM;
+  else if (errno == ERANGE) errno = 0; /* allow over/underflow */
+  else if (errno) errno = EDOM;
+  if (ep) *ep = e;
+  return x;
+}
+
+/* THE WRITE DISPATCH, which is n.c's dntostr with mode 'g' and no
+   precision.  An infinity or a NaN answers its name whatever the radix,
+   before the radix is looked at, exactly as n.c does it -- which is why
+   (number->string +inf.0 3) is a name and not an error in a build whose
+   caller does not check the radix first.  Radix ten asks %g for DBL_DIG
+   digits (a subnormal may need fewer, so for one), keeps them when they
+   read back as the same double and asks for one more when they do not
+   (notes.md [45]), then strips the + and the
+   leading zeros out of the exponent and appends .0 when there is neither a
+   point nor an exponent.  Returns buf, or NULL for a radix in which an
+   inexact number has no text. */
+static char *dntostr(char *buf, size_t len, double x, int radix)
+{
+  char *res = buf;
+  char *s;
+  int bbits, prc;
+  if (x != x) return strcpy(buf, "+nan.0");
+  if (x > DBL_MAX) return strcpy(buf, "+inf.0");
+  if (x < -DBL_MAX) return strcpy(buf, "-inf.0");
+  if (radix == 2 || radix == 4 || radix == 8 || radix == 16) {
+    bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
+    return po2b_dtoa(x, buf, len, bbits, (radix == 16) ? 'p' : 'e', 'g', -1);
+  }
+  if (radix != 10) return NULL;
+  prc = (x < DBL_MIN && x > -DBL_MIN) ? 1 : DBL_DIG;
+  do sprintf(buf, "%.*g", prc, x); while (prc++ < DN_DECIMAL_DIG && strtod(buf, NULL) != x);
+  for (s = buf; *s != 0; ++s) { if (*s == '.' || *s == 'e') break; }
+  if (*s == '.' || *s == 'e') {
+    if (*s == '.') s = strchr(s+1, 'e');
+    if (s != NULL) { /* remove + and leading 0s from the exponent */
+      char *t = ++s;
+      if (*s == '-') ++s, ++t;
+      while (*s == '+' || (*s == '0' && s[1])) ++s;
+      while (*s) *t++ = *s++;
+      *t = 0;
+    }
+  } else { /* make sure either . or e is always there */
+    *s++ = '.'; *s++ = '0'; *s = 0;
+  }
+  return res;
+}
+
+/* every flonum the writer spells comes through here; radix ten always has text */
+static void fmt_double(char *buf, double d)
+{
+  dntostr(buf, DN_DEC_BUFSIZE, d, 10);
+}
+
+/* An exact in a radix, which the interpreter spells in itos (i.c:2015)
+   with a loop of its own and in inttostr for a bignum.  Digits above nine
+   are lower case in both. */
 static void fmt_radix_int(char *buf, int64_t v, int radix)
 {
-  /* [cco] 64: radix 2 of a uint64_t is 64 digits, and the caller passes up to 2^53 */
-  char tmp[64];
+  char tmp[40];
   uint64_t uv = (v < 0) ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
   int n = 0, i = 0;
   if (uv == 0) tmp[n++] = '0';
@@ -3270,29 +3433,32 @@ static void fmt_radix_int(char *buf, int64_t v, int radix)
   buf[i] = '\0';
 }
 
+/* An error from a C string: Skint's fail(msg) prints and leaves, and so does this. */
+static void *domain_error(const char *msg)
+{
+  fprintf(stderr, "Error: %s\n", msg);
+  exit(1);
+  return NULL;
+}
+
 void *number_to_string(obj_t o, obj_t ro)
 {
   char buf[1200];
-  int radix = 10;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
-  }
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 0;
+  /* the type before the radix, which is the order ntos checks in */
+  if (!is_fixnum(o) && !is_flonum(o))
+    arg_error(o, "a number");
+  /* [cco] a flonum's radix is not range-checked here: the interpreter's ntos
+     sends a flonum straight to intos (i.c), which has no check of its own, so
+     an infinity answers its name whatever the radix and a finite one is
+     refused by the formatter rather than by a test. */
   buf[0] = '\0';
   if (is_fixnum(o)) {
+    if (radix < 2 || radix > 10 + 'z' - 'a')
+      domain_error("argument is not a valid radix");
     fmt_radix_int(buf, fx_val(o), radix);
-  } else if (is_flonum(o)) {
-    double d = flo_val(o);
-    /* [cco] every power-of-two radix goes through po2b_dtoa, integral or not */
-    int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
-    if ((radix == 2 || radix == 4 || radix == 8 || radix == 16)
-        && d == d && d < HUGE_VAL && d > -HUGE_VAL) {
-      po2b_dtoa(d, buf, sizeof(buf), bbits, (radix == 16) ? 'p' : 'e', 'g', -1);
-    } else {
-      fmt_double(buf, d);
-    }
-  } else {
-    strcpy(buf, "0");
+  } else if (dntostr(buf, sizeof(buf), flo_val(o), radix) == NULL) {
+    domain_error("argument is not a valid radix for inexact number");
   }
   return (void *)strpay_from_ascii(buf, strlen(buf));
 }
@@ -3322,11 +3488,11 @@ double dpow(double a, double b)
    environment names, %system commands) */
 static char *str_obj_bytes(obj_t o)
 {
-  strpay_t *p = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *p = str_arg(o);
   char *buf = (char *)malloc((size_t)(p->len > 0 ? p->len : 1) * 4 + 1);
   size_t n = 0;
   int32_t i;
-  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (i = 0; i < p->len; i++) {
     uint32_t c = (uint32_t)p->chars[i];
     if (c < 0x80) {
@@ -3349,6 +3515,31 @@ static char *str_obj_bytes(obj_t o)
   return buf;
 }
 
+/* the same for string->number: no number has a null character in it, so a
+   string that has one answers "", which is not a number either; the bytes
+   alone would end at the null */
+static char *str_num_bytes(obj_t o)
+{
+  strpay_t *p = str_arg(o);
+  char *buf = str_obj_bytes(o);
+  int32_t i;
+  for (i = 0; i < p->len; i++) if (p->chars[i] == 0) buf[0] = '\0';
+  return buf;
+}
+/* THE RADIX ARGUMENT of string->number, checked as the interpreter checks it
+   (i.c:3413, ston): absent means ten, and a radix outside 2 to 35 is an error
+   rather than a fall back to ten.  35 is its bound, and by design -- 'z' is
+   kept for an exponent marker in a future inexact notation, which is why the
+   interpreter spells the bound 10 + 'z' - 'a'.
+   number->string does not use this: it checks a flonum's radix elsewhere. */
+static int radix_arg(obj_t ro)
+{
+  int radix = is_fixnum(ro) ? (int)fx_val(ro) : 0;
+  if (radix < 2 || radix > 10 + 'z' - 'a')
+    domain_error("argument is not a valid radix");
+  return radix;
+}
+
 /* string->number (library conversion): integers in the 30-bit
    fixnum range become fixnums, other numeric values become
    flonums (this runtime has no bignums), non-numbers become #f.
@@ -3357,20 +3548,140 @@ static char *str_obj_bytes(obj_t o)
    TAKES OWNERSHIP of (it frees s before returning).  Split out of
    string_to_number so the reader's token scanner can reach it without
    first building a string object on the heap. [cco] */
-/* Case is not significant in Scheme number syntax (R7RS 7.1.1), so the
-   radix prefixes and the infinities have to be matched either way.  Neither
-   strcasecmp nor _stricmp is available in all three compilers this file is
-   built with, and tolower would pull in <ctype.h> for one comparison, so the
-   fold is done here.  `lower' must be a lower-case literal. [cco] */
-static int num_ci_eq(const char *s, const char *lower)
+/* THE NUMBER PARSER, in the shape n.c gives it.
+ *
+ * The interpreter's towerless parser is three entries, and so is this one:
+ * strtoreal reads the prefixes and decides which of the other two the token
+ * belongs to, strtoint reads an exact and strtoflo an inexact (n.c:2090,
+ * 2107, 2127).  What decides the route is a set of characters that mark
+ * inexact notation IN THIS RADIX -- a dot, an exponent marker, and the
+ * letters the infinities and NaNs start with.  Deciding before parsing is
+ * what makes the awkward cases fall out rather than need testing for: a
+ * leading-dot decimal routes on its dot, "1e2" in radix 16 is the integer
+ * 482 because e is a digit there and not a marker, and "0x10" has no marker
+ * at all, so it is read as an integer and fails on the x.
+ *
+ * Two things here are NOT the interpreter's, and both are deliberate.
+ * n.c's strtoint is strtol, which swallows C's 0x tag at base 16 and makes
+ * (string->number "0x10" 16) the number 16 there; the walk below is this
+ * module's own and answers #f, which is what a tower build answers and what
+ * Scheme has syntax for.  And strtoflo below refuses a token that C would
+ * read and Scheme would not -- inf, nan, infinity -- where n.c's reaches
+ * strtod and accepts them.  Neither laxity is reproduced. [cco]
+ */
+
+/* The characters that mark inexact notation, by radix; NULL for a radix in
+   which no inexact number can be written at all (n.c:2143). */
+static const char *num_inex_markers(int radix)
 {
-  int i = 0;
-  for (; lower[i]; i++) {
-    int c = (unsigned char)s[i];
+  if (radix == 2 || radix == 4 || radix == 8) return ".eEpPiInN";
+  if (radix == 10) return ".eEiInN";
+  if (radix == 16) return ".pPiInN";
+  return NULL;
+}
+
+/* The radix and exactness prefixes: one of each kind, in either order, and a
+   repeat of either is not a number (R7RS 7.1.1).  Answers where the number
+   itself starts -- sign and all, which is what both readers below want --
+   or NULL if the prefixes do not parse. */
+static const char *num_prefixes(const char *p, int *pradix, int *pexness)
+{
+  int gotradix = 0, exness = 0;
+  while (p[0] == '#') {
+    int c = (unsigned char)p[1];
     if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
-    if (c != (unsigned char)lower[i]) return 0;
+    if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
+      if (gotradix) return NULL;
+      gotradix = 1;
+      *pradix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
+      p += 2;
+    } else if (c == 'e' || c == 'i') {
+      if (exness) return NULL;
+      exness = c;
+      p += 2;
+    } else {
+      return NULL;
+    }
   }
-  return s[i] == '\0';
+  *pexness = exness;
+  return p;
+}
+
+/* AN EXACT INTEGER, or 0 for a token that is not one.  This is n.c's
+   strtoint in this module's terms, and the one difference is the one the
+   banner gives: the digits are walked here rather than handed to strtol.
+   A value past the fixnum range is a restriction rather than an answer --
+   this runtime has no bignums -- and *restricted says so, which is how the
+   reader tells a number it cannot hold from text that is not a number. */
+static obj_t strtoint(const char *ps, int radix, int *restricted)
+{
+  const char *p = ps;
+  int neg = 0, any = 0, big = 0;
+  int64_t v = 0;
+  if (*p == '+') p++;
+  else if (*p == '-') { neg = 1; p++; }
+  for (; *p; p++) {
+    int c = (unsigned char)*p, dig;
+    if (c >= '0' && c <= '9') dig = c - '0';
+    else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'Z') dig = c - 'A' + 10;
+    else return (obj_t)0;
+    if (dig >= radix) return (obj_t)0;
+    any = 1;
+    if (!big) {
+      v = v * radix + dig;
+      /* v is the magnitude, the sign is in neg, and the fixnum range is not
+         symmetric: the least fixnum is one past the greatest */
+      if (v > (neg ? 536870912LL : 536870911LL)) big = 1;
+    }
+  }
+  if (!any) return (obj_t)0;
+  if (big) {
+    if (restricted) *restricted = 1;
+    return (obj_t)0;
+  }
+  return mk_fixnum(neg ? -v : v);
+}
+
+/* AN INEXACT, or 0 for a token that is not one: n.c's strtoflo, which is the
+   four named spellings and then strtodn's read dispatch.
+   The shape test before that dispatch is this module's own.  C's strtod
+   reads more than Scheme writes -- inf, nan, infinity, and a 0x hexadecimal
+   -- so the token has to look like a Scheme decimal before it is handed
+   over: an optional sign, then a digit, or a dot and a digit. */
+static obj_t strtoflo(const char *ps, int radix)
+{
+  const char *p = ps;
+  const char *end = NULL;
+  double d;
+  int eno;
+  if (strncmp_ci(ps, "+inf.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL);
+  if (strncmp_ci(ps, "-inf.0", 6) == 0 && ps[6] == 0) return mk_flonum(-HUGE_VAL);
+  if (strncmp_ci(ps, "+nan.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (strncmp_ci(ps, "-nan.0", 6) == 0 && ps[6] == 0) return mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (*p == '+' || *p == '-') p++;
+  if (*p == '.') p++;
+  /* [cco] a digit IN THIS RADIX, not a decimal one: a hexadecimal float
+     begins with a letter as often as not, and (string->number "ff.0" 16)
+     has to read back what (number->string 255.0 16) writes -- R7RS 6.2.7.
+     A letter that is not a digit here is still refused, which is what
+     keeps inf, nan and C's 0x out. */
+  {
+    int c0 = (unsigned char)*p, dig0 = -1;
+    if (c0 >= '0' && c0 <= '9') dig0 = c0 - '0';
+    else if (c0 >= 'a' && c0 <= 'z') dig0 = c0 - 'a' + 10;
+    else if (c0 >= 'A' && c0 <= 'Z') dig0 = c0 - 'A' + 10;
+    if (dig0 < 0 || dig0 >= radix) return (obj_t)0;
+  }
+  if (num_inex_markers(radix) == NULL) return (obj_t)0;
+  /* errno is saved around the dispatch: text that is not a number is #f
+     here and not an error, so nothing of the parse may leak out */
+  eno = errno;
+  d = strtodn(ps, radix, (char **)&end);
+  if (errno != 0 || end == ps || end == NULL || *end != 0) d = 0.0, end = NULL;
+  errno = eno;
+  if (end == NULL) return (obj_t)0;
+  return mk_flonum(d);
 }
 
 /* [cco] apply an exactness prefix: #i always, #e only for a whole number in range */
@@ -3393,128 +3704,32 @@ static obj_t apply_exness(obj_t res, int exness)
 /* [cco] *restricted: a number by the syntax whose value cannot be held; result is #f */
 static obj_t cstr_to_number(char *s, int radix, int *restricted)
 {
-  const char *p = s;
-  const char *ps;                       /* after the prefix, sign kept */
-  int neg = 0, any = 0, big = 0;
-  int gotradix = 0, exness = 0;          /* the two prefixes, in either order */
-  int64_t v = 0;
-  uint64_t uv = 0;                      /* the digits, exactly, while one fits */
-  int ovf = 0;                          /* ... and whether one still does */
-  double d;
+  const char *ps;                       /* after the prefixes, sign kept */
+  const char *inex;
+  const char *t;
+  int exness = 0;
   obj_t res = (obj_t)0;                 /* #f */
-  /* [cco] 7.1.1: one prefix of each kind, either order; a repeat of either is not a number */
-  while (p[0] == '#') {
-    int c = (unsigned char)p[1];
-    if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
-    if (c == 'b' || c == 'o' || c == 'd' || c == 'x') {
-      if (gotradix) break;                    /* two radix prefixes: not a number */
-      gotradix = 1;
-      radix = (c == 'b') ? 2 : (c == 'o') ? 8 : (c == 'd') ? 10 : 16;
-      p += 2;
-    } else if (c == 'e' || c == 'i') {
-      if (exness) break;                      /* two exactness prefixes */
-      exness = c;
-      p += 2;
-    } else break;
+  ps = num_prefixes(s, &radix, &exness);
+  if (ps == NULL || *ps == 0) { free(s); return (obj_t)0; }
+  /* THE ROUTE, which is strtoreal's (n.c:2143): a token with a marker of
+     inexact notation in it is an inexact, one without is an exact, and #i
+     or #e says so outright -- except that #e over an inexact spelling is
+     still read as one and converted afterwards, which is what apply_exness
+     does with it. */
+  inex = NULL;
+  if (num_inex_markers(radix) != NULL) {
+    for (t = ps; *t; t++) if (strchr(num_inex_markers(radix), *t)) { inex = t; break; }
   }
-  /* What strtod and the infinity names below must be shown: the sign is
-     part of the number, the prefix is not, and handing strtod the whole
-     token made every #d-prefixed decimal -- #d1.5, #d.5, #d1e2 -- come
-     back as #f. [cco] */
-  ps = p;
-  if (*p == '+') p++;
-  else if (*p == '-') { neg = 1; p++; }
-  {
-    const char *q = p;
-    for (; *q; q++) {
-      int c = (unsigned char)*q, dig;
-      if (c >= '0' && c <= '9') dig = c - '0';
-      else if (c >= 'a' && c <= 'z') dig = c - 'a' + 10;
-      else if (c >= 'A' && c <= 'Z') dig = c - 'A' + 10;
-      else break;
-      if (dig >= radix) break;
-      any = 1;
-      if (!big) {
-        v = v * radix + dig;
-        /* [cco] v is the magnitude, the sign is in neg, and the fixnum range is not symmetric */
-        if (v > (neg ? 536870912LL : 536870911LL)) big = 1; /* beyond fixnum: double */
-      }
-      /* 2^59 leaves room for one more digit at any radix up to 16 */
-      if (!ovf) {
-        if (uv > ((uint64_t)1 << 59)) ovf = 1;
-        else uv = uv * (uint64_t)radix + (uint64_t)dig;
-      }
-    }
-    if (any && *q == '\0') {
-      if (big) { /* out of fixnum range: a restriction, not a flonum; see README */
-        /* [cco] unless #i was asked for: the program wants an inexact number and a
-           double holds it, which is what the host's #i path gives for #i12345678901 */
-        if (exness == 'i') {
-          char *end = NULL; double dv = 0.0; int got = 0;
-          if (radix == 10) {
-            dv = strtod(ps, &end); got = (end && end != ps && *end == '\0');
-          } else if (radix == 2 || radix == 4 || radix == 8 || radix == 16) {
-            int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
-            dv = po2b_atod(ps, &end, bbits); got = (end && end != ps && *end == '\0');
-          }
-          if (got) { free(s); return mk_flonum(dv); }
-        }
-        if (restricted) *restricted = 1;
-        free(s);
-        return (obj_t)0;
-      }
-      res = mk_fixnum(neg ? -v : v);
-      free(s);
-      return apply_exness(res, exness);
-    }
-  }
-  /* A leading-dot decimal -- .5, -.5, +.5, .5e2 -- has no digit before
-     the integer scan breaks, so `any` stayed 0 and the strtod fallback
-     below was skipped and the whole token rejected.  Admit the token
-     when it looks like a Scheme decimal: an optional sign (already
-     consumed), an optional dot, then a digit.  Testing the shape here
-     rather than dropping the guard keeps strtod away from the spellings
-     C accepts and Scheme does not, such as inf, nan and infinity. */
-  {
-    const char *t = p;
-    if (*t == '.') t += 1;
-    if (*t >= '0' && *t <= '9') any = 1;
-  }
-  /* C's strtod also reads the hexadecimal form 0x10, which Scheme does
-     not: (string->number "0x10") is #f.  The integer scan stops at the
-     'x' with a digit already seen, so without this the token would reach
-     strtod and come back as 16.0. */
-  {
-    const char *t = p;
-    for (; *t; t += 1) if (*t == 'x' || *t == 'X') { any = 0; break; }
-  }
-  if (radix == 10 && any) {
-    char *end = NULL;
-    d = strtod(ps, &end);
-    if (end && end != ps && *end == '\0') res = mk_flonum(d);
-  }
-  /* [cco] the power-of-two radices read back through po2b_atod */
-  if ((radix == 2 || radix == 4 || radix == 8 || radix == 16) && any) {
-    char *end = NULL;
-    int bbits = (radix == 2) ? 1 : (radix == 4) ? 2 : (radix == 8) ? 3 : 4;
-    d = po2b_atod(ps, &end, bbits);
-    if (end && end != ps && *end == '\0') res = mk_flonum(d);
-  }
-  if (num_ci_eq(ps, "+inf.0")) res = mk_flonum(HUGE_VAL);
-  else if (num_ci_eq(ps, "-inf.0")) res = mk_flonum(-HUGE_VAL);
-  else if (num_ci_eq(ps, "+nan.0") || num_ci_eq(ps, "-nan.0")) res = mk_flonum(HUGE_VAL - HUGE_VAL);
+  if (exness == 'i') res = strtoflo(ps, radix);
+  else if (inex != NULL) res = strtoflo(ps, radix);
+  else res = strtoint(ps, radix, restricted);
   free(s);
   return apply_exness(res, exness);
 }
 
 obj_t string_to_number(obj_t o, obj_t ro)
 {
-  int radix = 10;
-  if (is_fixnum(ro)) {
-    int64_t r = fx_val(ro);
-    if (r >= 2 && r <= 36) radix = (int)r;
-  }
-  return cstr_to_number(str_obj_bytes(o), radix, NULL);
+  return cstr_to_number(str_num_bytes(o), radix_arg(ro), NULL);
 }
 
 obj_t port_type(void)
@@ -3525,7 +3740,7 @@ obj_t port_type(void)
 static portpay_t *new_portpay(int32_t kind)
 {
   portpay_t *p = (portpay_t *)calloc(1, sizeof(portpay_t));
-  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   port_cxtype.free = &port_free;
   p->kind = kind;
   p->okind = kind;
@@ -3675,7 +3890,7 @@ static wchar_t *os_widen(const char *s)
   n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
   if (n == 0) return NULL;
   w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
-  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) == 0) {
     free(w);
     return NULL;
@@ -3690,7 +3905,7 @@ static const char *os_narrow(const wchar_t *w)
   n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
   if (n == 0) return NULL;
   s = (char *)malloc((size_t)n);
-  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   if (WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) == 0) {
     free(s);
     return NULL;
@@ -3823,6 +4038,7 @@ static int os_system(const char *cmd) { return system(cmd); }
    as the stub for %system below already says. */
 static FILE *os_fopen(const char *name, const char *mode)
 {
+  if (!*name) return NULL;          /* [cco] else it is the directory itself */
   return fopen(name, mode);
 }
 
@@ -3852,7 +4068,7 @@ void *open_input_file(obj_t o)
   if (!fp) {
     fprintf(stderr, "scmrt: cannot open input file: %s\n", name);
     free(name);
-    abort();
+    exit(1);
   }
   free(name);
   p = new_portpay(PORT_FIN);
@@ -3868,7 +4084,7 @@ void *open_output_file(obj_t o)
   if (!fp) {
     fprintf(stderr, "scmrt: cannot open output file: %s\n", name);
     free(name);
-    abort();
+    exit(1);
   }
   free(name);
   p = new_portpay(PORT_FOUT);
@@ -3949,11 +4165,11 @@ void *try_open_binary_output_file(obj_t o)
    own reason and port_free releases both. [cco] */
 void *make_input_string_port(obj_t o)
 {
-  strpay_t *src = (strpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  strpay_t *src = str_arg(o);
   size_t n = pay_bytes(&string_cxtype, (void *)src);
   portpay_t *p = new_portpay(PORT_SIN);
   p->str = (strpay_t *)malloc(n);
-  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   memcpy((void *)p->str, (void *)src, n);
   p->pos = 0;
   return (void *)p;
@@ -3963,7 +4179,7 @@ void *make_output_string_port(void)
 {
   portpay_t *p = new_portpay(PORT_SOUT);
   p->str = (strpay_t *)malloc(sizeof(strpay_t));
-  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->str->len = 0;
   p->cap = 0;
   return (void *)p;
@@ -3980,7 +4196,7 @@ void *make_output_bytevector_port(void)
 {
   portpay_t *p = new_portpay(PORT_BOUT);
   p->str = (strpay_t *)malloc(sizeof(strpay_t));
-  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!p->str) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   p->str->len = 0;
   p->cap = 0;
   return (void *)p;
@@ -4023,12 +4239,17 @@ int32_t port_flags(obj_t o)
 
 void *make_input_bytevector_port(obj_t o)
 {
-  bvpay_t *bv = (bvpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
-  int32_t n = bv->len, i;
-  portpay_t *p = new_portpay(PORT_BIN);
-  strpay_t *w = (strpay_t *)malloc(sizeof(strpay_t)
-                                   + (n > 0 ? (size_t)(n - 1) * 4 : 0));
-  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  bvpay_t *bv;
+  int32_t n, i;
+  portpay_t *p;
+  strpay_t *w;
+  if (!is_bytevector(o)) arg_error(o, "a bytevector");
+  bv = (bvpay_t *)(uintptr_t)((obj_t *)(uintptr_t)o)[0];
+  n = bv->len;
+  p = new_portpay(PORT_BIN);
+  w = (strpay_t *)malloc(sizeof(strpay_t)
+                         + (n > 0 ? (size_t)(n - 1) * 4 : 0));
+  if (!w) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   w->len = n;
   for (i = 0; i < n; i++) w->chars[i] = (int32_t)bv->bytes[i];
   p->str = w;
@@ -4042,11 +4263,14 @@ void *make_input_bytevector_port(obj_t o)
    reported rather than truncated into a plausible wrong answer.  [cco] */
 void *get_output_bytevector_payload(obj_t o)
 {
-  portpay_t *p = port_of(o);
-  int32_t n = p->str->len, i;
-  bvpay_t *r = (bvpay_t *)malloc(sizeof(bvpay_t)
-                                 + (n > 0 ? (size_t)(n - 1) : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  portpay_t *p = port_arg(o);
+  int32_t n, i;
+  bvpay_t *r;
+  if (p->okind != PORT_BOUT && p->okind != PORT_SOUT)
+    arg_error(o, "a string or bytevector output port");
+  n = p->str->len;
+  r = (bvpay_t *)malloc(sizeof(bvpay_t) + (n > 0 ? (size_t)(n - 1) : 0));
+  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   r->len = n;
   for (i = 0; i < n; i++) {
     int32_t cp = p->str->chars[i];
@@ -4062,11 +4286,15 @@ void *get_output_bytevector_payload(obj_t o)
 
 void *get_output_string_payload(obj_t o)
 {
-  portpay_t *p = port_of(o);
-  int32_t n = p->str->len;
-  strpay_t *r = (strpay_t *)malloc(sizeof(strpay_t)
-                                   + (n > 0 ? (size_t)(n - 1) * 4 : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  portpay_t *p = port_arg(o);
+  int32_t n;
+  strpay_t *r;
+  if (p->okind != PORT_SOUT && p->okind != PORT_BOUT)
+    arg_error(o, "a string or bytevector output port");
+  n = p->str->len;
+  r = (strpay_t *)malloc(sizeof(strpay_t)
+                         + (n > 0 ? (size_t)(n - 1) * 4 : 0));
+  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   r->len = n;
   memcpy((char *)(void *)r + 4, (char *)(void *)p->str + 4,
          (size_t)n * 4);
@@ -4076,9 +4304,12 @@ void *get_output_string_payload(obj_t o)
 
 void close_port(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if ((p->kind == PORT_FIN || p->kind == PORT_FOUT) && p->fp != NULL) {
-    fclose(p->fp);
+    /* [cco] a standard stream is not closed, as in port_free: error reports
+       go to stderr whatever the program has closed */
+    if (p->fp != stdin && p->fp != stdout && p->fp != stderr) fclose(p->fp);
+    else if (p->kind == PORT_FOUT) fflush(p->fp);
     p->fp = NULL;
   }
   if (p->ibuf) {
@@ -4092,7 +4323,7 @@ void close_port(obj_t o)
 
 void flush_port(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_FOUT && p->fp != NULL) fflush(p->fp);
 }
 
@@ -4104,7 +4335,7 @@ static int port_fill(portpay_t *p)
   int32_t keep = p->ifill - p->inext;
   if (!p->ibuf) {
     p->ibuf = (unsigned char *)malloc(PORT_IBUF_SIZE);
-    if (!p->ibuf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!p->ibuf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   }
   if (keep > 0 && p->inext > 0)
     memmove(p->ibuf, p->ibuf + p->inext, (size_t)keep);
@@ -4157,9 +4388,7 @@ static int32_t port_getc(portpay_t *p)
     return p->str->chars[p->pos++];
   }
   if (p->kind == PORT_FIN) {
-    int32_t c;
-    uint32_t cp;
-    int n;
+    int32_t c, k;
     /* A BINARY file port answers raw bytes.  read-u8 in the shadow
        (scheme base) is read-char plus char->integer, so without this a
        byte over 0x7F came back decoded: the file held the UTF-8 of the
@@ -4184,41 +4413,41 @@ static int32_t port_getc(portpay_t *p)
       p->ibufok = fp_is_regular(p->fp) ? 1 : 2;
     }
     if (p->ibufok == 2) {
+      unsigned char seq[4];
+      int32_t n = 1;
       int c0 = fgetc(p->fp);
       if (c0 == EOF) return -1;
       if (c0 < 0x80) return (int32_t)c0;
-      if (c0 >= 0xf0)      { cp = (uint32_t)(c0 & 7);  n = 3; }
-      else if (c0 >= 0xe0) { cp = (uint32_t)(c0 & 15); n = 2; }
-      else                 { cp = (uint32_t)(c0 & 31); n = 1; }
-      while (n-- > 0) {
+      seq[0] = (unsigned char)c0;
+      while (n < utf8_span((uint32_t)seq[0])) {
         int c2 = fgetc(p->fp);
         if (c2 == EOF) break;
-        cp = (cp << 6) | (uint32_t)(c2 & 63);
+        /* not a part of this sequence, so it is left for the next read; the
+           ones before it are not, as only one can be put back */
+        if ((c2 & 0xc0) != 0x80) { ungetc(c2, p->fp); break; }
+        seq[n] = (unsigned char)c2;
+        n = n + 1;
       }
-      return (int32_t)cp;
+      return utf8_next(seq, n, &k);
     }
     if (p->inext >= p->ifill && !port_fill(p)) return -1;
     c = p->ibuf[p->inext];
     if (c < 0x80) { p->inext++; return c; }
-    if (c >= 0xf0)      { cp = (uint32_t)(c & 7);  n = 3; }
-    else if (c >= 0xe0) { cp = (uint32_t)(c & 15); n = 2; }
-    else                { cp = (uint32_t)(c & 31); n = 1; }
     /* the continuation bytes may straddle a refill: port_fill keeps the
        undecoded tail, this lead byte among it, at the front */
-    if (p->ifill - p->inext < n + 1) port_fill(p);
-    p->inext++;
-    while (n-- > 0 && p->inext < p->ifill)
-      cp = (cp << 6) | (uint32_t)(p->ibuf[p->inext++] & 63);
-    return (int32_t)cp;
+    if (p->ifill - p->inext < utf8_span((uint32_t)c)) port_fill(p);
+    c = utf8_next(p->ibuf + p->inext, p->ifill - p->inext, &k);
+    p->inext += k;
+    return c;
   }
   fprintf(stderr, "scmrt: read from a non-input port\n");
-  abort();
+  exit(1);
   return -1;
 }
 
 int32_t port_read_char(obj_t o)
 {
-  return port_getc(port_of(o));
+  return port_getc(port_arg(o));
 }
 
 /* read-line: the rest of the line as a fresh string payload, the
@@ -4228,7 +4457,7 @@ int32_t port_read_char(obj_t o)
    pass at the end. [cco] */
 void *port_read_line(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   int32_t cap = 64, len = 0, c;
   strpay_t *s;
   /* A buffered file port can usually answer out of the bytes it already
@@ -4243,55 +4472,53 @@ void *port_read_line(obj_t o)
     int32_t i, nl = -1, n = 0;
     if (p->inext >= p->ifill && !port_fill(p)) return NULL;
     for (i = p->inext; i < p->ifill; i++)
-      if (p->ibuf[i] == 10) { nl = i; break; }
-    if (nl >= 0) {
-      for (i = p->inext; i < nl; i++)
-        if ((p->ibuf[i] & 0xc0) != 0x80) n++;   /* lead bytes = chars */
+      if (p->ibuf[i] == 10 || p->ibuf[i] == 13) { nl = i; break; }
+    /* a CR in the last byte may have its LF still in the file */
+    if (nl >= 0 && (p->ibuf[nl] == 10 || nl + 1 < p->ifill)) {
+      int32_t k;
+      for (i = p->inext; i < nl; i += k) {   /* count the characters */
+        k = 1;
+        if (p->ibuf[i] >= 0x80) utf8_next(p->ibuf + i, nl - i, &k);
+        n++;
+      }
       s = (strpay_t *)make_string_payload_raw(n);   /* charges itself */
-      i = p->inext;
-      /* i is bounded as well as len: malformed input, where a lead
-         byte claims more continuations than follow it, would otherwise
-         let the lead-byte read walk past the span */
-      for (len = 0; len < n && i < nl; len++) {
-        int32_t b = p->ibuf[i++];
-        if (b < 0x80) {
-          s->chars[len] = b;
+      for (len = 0, i = p->inext; i < nl; len++) {
+        if (p->ibuf[i] < 0x80) {
+          s->chars[len] = p->ibuf[i++];
         } else {
-          uint32_t cp;
-          int k;
-          if (b >= 0xf0)      { cp = (uint32_t)(b & 7);  k = 3; }
-          else if (b >= 0xe0) { cp = (uint32_t)(b & 15); k = 2; }
-          else                { cp = (uint32_t)(b & 31); k = 1; }
-          while (k-- > 0 && i < nl)
-            cp = (cp << 6) | (uint32_t)(p->ibuf[i++] & 63);
-          s->chars[len] = (int32_t)cp;
+          s->chars[len] = utf8_next(p->ibuf + i, nl - i, &k);
+          i += k;
         }
       }
-      s->len = len;              /* equals n unless the input was bad */
       p->inext = nl + 1;
+      if (p->ibuf[nl] == 13 && p->ibuf[nl + 1] == 10) p->inext = nl + 2;
       return (void *)s;
     }
   }
   c = port_getc(p);
   if (c < 0) return NULL;
   s = (strpay_t *)malloc(sizeof(strpay_t) + (size_t)(cap - 1) * 4);
-  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
-  while (c >= 0 && c != 10) {
+  if (!s) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+  while (c >= 0 && c != 10 && c != 13) {
     if (len >= cap) {
       strpay_t *ns;
       cap = cap * 2;
       ns = (strpay_t *)realloc(s, sizeof(strpay_t)
                                   + (size_t)(cap - 1) * 4);
-      if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!ns) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       s = ns;
     }
     s->chars[len] = c;
     len = len + 1;
     c = port_getc(p);
   }
-  /* LF alone ends a line: a CR is an ordinary character wherever it
-     stands, which is what Skint's read-line and the clib version
-     this replaces both do. [cco] */
+  /* a line ends with LF, CR, or CR LF (R7RS 6.13.2), so the character
+     after a CR is read too, and kept for the next read unless it is LF;
+     Skint's nextline (n.c) does the same [cco] */
+  if (c == 13) {
+    c = port_getc(p);
+    if (c >= 0 && c != 10) { p->peek = c; p->has_peek = 1; }
+  }
   s->len = len;
   /* hand back the slack: a held line keeps its payload for as long as
      the string is live, and the doubling leaves up to half of it
@@ -4308,7 +4535,7 @@ void *port_read_line(obj_t o)
 
 int32_t port_peek_char(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   int32_t c = port_getc(p);
   p->peek = c;
   p->has_peek = 1;
@@ -4363,7 +4590,7 @@ static char *ra_bytes(const int32_t *buf, int32_t len)
   char *out = (char *)malloc((size_t)(len > 0 ? len : 1) * 4 + 1);
   size_t n = 0;
   int32_t i;
-  if (!out) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!out) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (i = 0; i < len; i++) {
     uint32_t c = (uint32_t)buf[i];
     if (c < 0x80) {
@@ -4388,7 +4615,7 @@ static char *ra_bytes(const int32_t *buf, int32_t len)
 
 obj_t read_ahead(obj_t port, obj_t fold)
 {
-  portpay_t *p = port_of(port);
+  portpay_t *p = port_arg(port);
   int32_t c, cap = 32, len = 0, i;
   int32_t *buf;
   int numeric;
@@ -4413,13 +4640,13 @@ obj_t read_ahead(obj_t port, obj_t fold)
   /* an atom: the run of constituents, with the first already in hand */
   numeric = (c >= 48 && c <= 57) || c == 43 || c == 45 || c == 46;
   buf = (int32_t *)malloc((size_t)cap * 4);
-  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   for (;;) {
     if (len >= cap) {
       int32_t *nb;
       cap = cap * 2;
       nb = (int32_t *)realloc(buf, (size_t)cap * 4);
-      if (!nb) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+      if (!nb) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
       buf = nb;
     }
     buf[len] = c;
@@ -4437,6 +4664,14 @@ obj_t read_ahead(obj_t port, obj_t fold)
   if (numeric) res = cstr_to_number(ra_bytes(buf, len), 10, &restricted);
   /* [cco] numeric tests only the first char, so + - ... must still become symbols */
   if (restricted) { free(buf); return RA_CHAR(110); }
+  /* a digit begins a number, after a sign and a dot too, and so does not
+     begin a symbol (R7RS 7.1.1): 1/0 and 1.2.3 are errors, as in Skint [cco] */
+  if (!res && numeric) {
+    i = 0;
+    if (buf[i] == 43 || buf[i] == 45) i = i + 1;
+    if (i < len && buf[i] == 46) i = i + 1;
+    if (i < len && buf[i] >= 48 && buf[i] <= 57) { free(buf); return RA_CHAR(122); }
+  }
   if (!res) {
     char *s;
     if (fold) {
@@ -4454,7 +4689,7 @@ obj_t read_ahead(obj_t port, obj_t fold)
 
 void port_write_char(obj_t o, int32_t cp)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_SOUT || p->kind == PORT_BOUT) {
     spush_cp(p, cp);
     return;
@@ -4467,19 +4702,19 @@ void port_write_char(obj_t o, int32_t cp)
     return;
   }
   fprintf(stderr, "scmrt: write to a non-output port\n");
-  abort();
+  exit(1);
 }
 
 static prsink_t port_sink(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   prsink_t sk;
   sk.fp = NULL;
   sk.sp = NULL;
   if (p->kind == PORT_SOUT || p->kind == PORT_BOUT) { sk.sp = p; return sk; }
   if (p->kind == PORT_FOUT) { sk.fp = p->fp; return sk; }
   fprintf(stderr, "scmrt: display/write to a non-output port\n");
-  abort();
+  exit(1);
   return sk;
 }
 
@@ -4508,7 +4743,7 @@ void write_obj_port(obj_t po, obj_t o)
    [cco] */
 int32_t port_input_open_p(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_FIN) return 1;
   if (p->kind == PORT_SIN) return 1;
   if (p->kind == PORT_BIN) return 1;
@@ -4517,7 +4752,7 @@ int32_t port_input_open_p(obj_t o)
 
 int32_t port_output_open_p(obj_t o)
 {
-  portpay_t *p = port_of(o);
+  portpay_t *p = port_arg(o);
   if (p->kind == PORT_FOUT) return 1;
   if (p->kind == PORT_SOUT) return 1;
   if (p->kind == PORT_BOUT) return 1;
@@ -4584,11 +4819,11 @@ static void *utf8_to_payload(const char *v)
   int32_t *tmp, m;
   strpay_t *r;
   tmp = (int32_t *)malloc((n + 1) * 4);
-  if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   m = utf8_decode(v, n, tmp);
   r = (strpay_t *)malloc(sizeof(strpay_t)
                          + (m > 0 ? (size_t)(m - 1) * 4 : 0));
-  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+  if (!r) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
   r->len = m;
   memcpy((char *)(void *)r + 4, tmp, (size_t)m * 4);
   free(tmp);
@@ -4640,10 +4875,32 @@ static char **rt_argv = NULL;
 static obj_t rt_command_line = SCM_NULL;
 static int rt_command_line_ready = 0;
 
+#if defined(__WCPL__)
+/* The _start that marv writes for this target calls main with two
+   zeros, so the arguments are asked for here.  They live as long as the
+   program does. [cco] */
+static void os_args(void)
+{
+  size_t n = 0, size = 0;
+  char **ptrs;
+  char *buf;
+  if (args_sizes_get(&n, &size) != ERRNO_SUCCESS || n == 0) return;
+  ptrs = (char **)calloc(n + 1, sizeof(char *));
+  buf = (char *)malloc(size + 1);
+  if (!ptrs || !buf) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
+  if (args_get((uint8_t **)ptrs, (uint8_t *)buf) != ERRNO_SUCCESS) return;
+  rt_argc = (int32_t)n;
+  rt_argv = ptrs;
+}
+#else
+static void os_args(void) { }
+#endif
+
 void set_argv(int32_t argc, void *argv)
 {
   rt_argc = argc > 0 ? argc : 0;
   rt_argv = (char **)argv;
+  if (rt_argc == 0) os_args();
   rt_command_line = SCM_NULL;
   rt_command_line_ready = 0;
 }
@@ -4680,11 +4937,11 @@ obj_t command_line(void)
     obj_t str;
     obj_t *pair;
     int32_t m;
-    if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!tmp) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     m = utf8_decode(s, n, tmp);
     pay = (strpay_t *)malloc(sizeof(strpay_t)
                              + (m > 0 ? (size_t)(m - 1) * 4 : 0));
-    if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); abort(); }
+    if (!pay) { fprintf(stderr, "scmrt: out of memory\n"); exit(1); }
     pay->len = m;
     memcpy((char *)(void *)pay + 4, tmp, (size_t)m * 4);
     free(tmp);
@@ -4735,20 +4992,30 @@ static void rebase_runtime_caches(obj_t old_base, size_t old_bytes,
     rt_values_tag += delta;
 }
 
-/* R7RS: a fixnum is the status, #f is an unsuccessful exit, and anything
-   else (including no argument, which the generator passes as #t) is a
-   successful one.  Mapping every non-fixnum to 0 made (exit #f) succeed,
-   and the default exception handler leaves through (%exit #f) -- so every
-   program that died of a Scheme-level error reported it and then exited
-   0, which a caller reads as success.  Both hosts give 1 here.  [cco] */
+/* the system keeps 8 bits of a status, and 256 must not come out as a
+   success; Windows keeps them all [cco] */
+#ifndef __WCPL__
+#ifdef _WIN32
+static int exit_status(int code) { return code; }
+#else
+static int exit_status(int code) { return (code < 0 || code > 255) ? 255 : code; }
+#endif
+#else
+static int exit_status(int code) { return (code < 0 || code > 255) ? 255 : code; }
+#endif
+
+/* A fixnum is the status, #t (which no argument comes as) is a success, and
+   #f is a failure, as is an object that says nothing of a status: Skint's
+   exit instruction (i.c) does the same.  The default exception handler
+   leaves through (%exit #f). [cco] */
 void exit_process(obj_t o)
 {
   int code;
   if (is_fixnum(o)) code = (int)fx_val(o);
-  else if (o == SCM_FALSE) code = 1;
-  else code = 0;
+  else if (o == SCM_TRUE) code = 0;
+  else code = 1;
   fflush(NULL);
-  exit(code);
+  exit(exit_status(code));
 }
 
 /* %system runs a shell command.  The WCPL/WASM target has no
@@ -4783,8 +5050,8 @@ obj_t system_cmd(obj_t o)
    can represent -- 15 of 16 probes disagreed with a Unicode Skint.
 
    These are Skint's own tables, from opt/n_unicode.c, generated by pre/tabgen.c
-   from the Unicode data files.  They total 14,440 bytes: uprops 2280 entries of
-   4, utolc 285, utouc 336 and ufold 44 of 8.  Each is a sorted list of ranges,
+   from the Unicode data files.  They total 14,444 bytes: uprops 2273 entries of
+   4, utolc 285, utouc 336 and ufold 48 of 8.  Each is a sorted list of ranges,
    keyed by first code point with the property or the case delta in the low
    bits, and read by binary search.  A range is bounded by the next entry's key.
 
@@ -4805,10 +5072,10 @@ obj_t system_cmd(obj_t o)
    utolc and utouc ran to 0x10FFFF and both case operations were wrong for
    every code point in the supplementary planes.  [cco] */
 
-#define UPROPS_N 2280
+#define UPROPS_N 2273
 #define UTOLC_N  285
 #define UTOUC_N  336
-#define UFOLD_N  44
+#define UFOLD_N  48
 
 #define CASEIDENTITY  0x77777700 /* 0, but no fall-thru */
 #define CASEPLUS_01   0x77777701 /* oscillating  0 / 1  */
@@ -4820,7 +5087,7 @@ static const uint32_t uprops[] = {
   0x0000003F, 0x00000977, 0x00000E3F, 0x00002077, 0x00002169, 0x0000283F, 0x00002A69, 0x00003064,
   0x00003A69, 0x00004175, 0x00005B3F, 0x00005C69, 0x00005D3F, 0x00005E69, 0x0000616C, 0x00007B3F,
   0x00007C69, 0x00007D3F, 0x00007E69, 0x00007F3F, 0x00008577, 0x0000863F, 0x0000A077, 0x0000A169,
-  0x0000AA61, 0x0000AB3F, 0x0000AC69, 0x0000AD3F, 0x0000AE69, 0x0000B56C, 0x0000B669, 0x0000BA61,
+  0x0000AA6C, 0x0000AB3F, 0x0000AC69, 0x0000AD3F, 0x0000AE69, 0x0000B56C, 0x0000B669, 0x0000BA6C,
   0x0000BB3F, 0x0000BC69, 0x0000C075, 0x0000D769, 0x0000D875, 0x0000DF6C, 0x0000F769, 0x0000F86C,
   0x00010055, 0x0001384C, 0x0001494C, 0x00017955, 0x00017F6C, 0x00018175, 0x0001834C, 0x00018755,
   0x00018A75, 0x00018C6C, 0x00018E75, 0x0001924C, 0x00019455, 0x00019775, 0x0001996C, 0x00019C75,
@@ -4828,9 +5095,9 @@ static const uint32_t uprops[] = {
   0x0001BA6C, 0x0001BB61, 0x0001BC55, 0x0001BE6C, 0x0001C061, 0x0001C475, 0x0001C561, 0x0001C64C,
   0x0001C861, 0x0001C94C, 0x0001CB61, 0x0001CC4C, 0x0001DD4C, 0x0001F04C, 0x0001F261, 0x0001F34C,
   0x0001F775, 0x0001F94C, 0x0002346C, 0x00023A75, 0x00023C4C, 0x00023E55, 0x0002404C, 0x00024475,
-  0x0002474C, 0x0002506C, 0x00029461, 0x0002956C, 0x0002B061, 0x0002C269, 0x0002C661, 0x0002D269,
-  0x0002E061, 0x0002E569, 0x0002EC61, 0x0002ED69, 0x0002EE61, 0x0002EF69, 0x0003456C, 0x00034669,
-  0x00037055, 0x00037461, 0x00037569, 0x00037655, 0x0003783F, 0x00037A61, 0x00037B6C, 0x00037E69,
+  0x0002474C, 0x0002506C, 0x00029461, 0x0002956C, 0x0002B961, 0x0002C06C, 0x0002C269, 0x0002C661,
+  0x0002D269, 0x0002E06C, 0x0002E569, 0x0002EC61, 0x0002ED69, 0x0002EE61, 0x0002EF69, 0x0003456C,
+  0x00034669, 0x00037055, 0x00037461, 0x00037569, 0x00037655, 0x0003783F, 0x00037A6C, 0x00037E69,
   0x00037F75, 0x0003803F, 0x00038469, 0x00038675, 0x00038769, 0x00038875, 0x00038B3F, 0x00038C75,
   0x00038D3F, 0x00038E75, 0x0003904C, 0x00039275, 0x0003A23F, 0x0003A375, 0x0003AC6C, 0x0003CF55,
   0x0003D14C, 0x0003D375, 0x0003D56C, 0x0003D855, 0x0003F06C, 0x0003F455, 0x0003F669, 0x0003F755,
@@ -4891,217 +5158,217 @@ static const uint32_t uprops[] = {
   0x000F8861, 0x000F983F, 0x000F9961, 0x000FBD3F, 0x000FBE69, 0x000FCD3F, 0x000FCE69, 0x000FDB3F,
   0x00100061, 0x00103769, 0x00103861, 0x00103969, 0x00103B61, 0x00104064, 0x00104A69, 0x00105061,
   0x00109064, 0x00109A61, 0x00109E69, 0x0010A075, 0x0010C63F, 0x0010C775, 0x0010C83F, 0x0010CD75,
-  0x0010CE3F, 0x0010D06C, 0x0010FB69, 0x0010FC61, 0x0010FD6C, 0x00110061, 0x0012493F, 0x00124A61,
-  0x00124E3F, 0x00125061, 0x0012573F, 0x00125861, 0x0012593F, 0x00125A61, 0x00125E3F, 0x00126061,
-  0x0012893F, 0x00128A61, 0x00128E3F, 0x00129061, 0x0012B13F, 0x0012B261, 0x0012B63F, 0x0012B861,
-  0x0012BF3F, 0x0012C061, 0x0012C13F, 0x0012C261, 0x0012C63F, 0x0012C861, 0x0012D73F, 0x0012D861,
-  0x0013113F, 0x00131261, 0x0013163F, 0x00131861, 0x00135B3F, 0x00135D69, 0x00137D3F, 0x00138061,
-  0x00139069, 0x00139A3F, 0x0013A075, 0x0013F63F, 0x0013F86C, 0x0013FE3F, 0x00140069, 0x00140161,
-  0x00166D69, 0x00166F61, 0x00168077, 0x00168161, 0x00169B3F, 0x0016A061, 0x0016EB69, 0x0016EE61,
-  0x0016F93F, 0x00170061, 0x00171469, 0x00171573, 0x0017163F, 0x00171F61, 0x00173473, 0x00173569,
-  0x0017373F, 0x00174061, 0x0017543F, 0x00176061, 0x00176D3F, 0x00176E61, 0x0017713F, 0x00177261,
-  0x0017743F, 0x00178061, 0x0017B469, 0x0017B661, 0x0017C969, 0x0017D761, 0x0017D869, 0x0017DC61,
-  0x0017DD69, 0x0017DE3F, 0x0017E064, 0x0017EA3F, 0x0017F069, 0x0017FA3F, 0x00180069, 0x00180E3F,
-  0x00180F69, 0x00181064, 0x00181A3F, 0x00182061, 0x0018793F, 0x00188061, 0x0018AB3F, 0x0018B061,
-  0x0018F63F, 0x00190061, 0x00191F3F, 0x00192061, 0x00192C3F, 0x00193061, 0x00193969, 0x00193C3F,
-  0x00194069, 0x0019413F, 0x00194469, 0x00194664, 0x00195061, 0x00196E3F, 0x00197061, 0x0019753F,
-  0x00198061, 0x0019AC3F, 0x0019B061, 0x0019CA3F, 0x0019D064, 0x0019DA69, 0x0019DB3F, 0x0019DE69,
-  0x001A0061, 0x001A1C3F, 0x001A1E69, 0x001A2061, 0x001A5F3F, 0x001A6069, 0x001A6161, 0x001A7569,
-  0x001A7D3F, 0x001A7F69, 0x001A8064, 0x001A8A3F, 0x001A9064, 0x001A9A3F, 0x001AA069, 0x001AA761,
-  0x001AA869, 0x001AAE3F, 0x001AB069, 0x001ABE73, 0x001ABF61, 0x001AC169, 0x001ACC61, 0x001ACF3F,
-  0x001B0061, 0x001B3469, 0x001B3561, 0x001B4473, 0x001B4561, 0x001B4D3F, 0x001B5064, 0x001B5A69,
-  0x001B7F3F, 0x001B8061, 0x001BAA73, 0x001BAB69, 0x001BAC61, 0x001BB064, 0x001BBA61, 0x001BE669,
-  0x001BE761, 0x001BF273, 0x001BF43F, 0x001BFC69, 0x001C0061, 0x001C3769, 0x001C383F, 0x001C3B69,
-  0x001C4064, 0x001C4A3F, 0x001C4D61, 0x001C5064, 0x001C5A61, 0x001C7E69, 0x001C806C, 0x001C893F,
-  0x001C9075, 0x001CBB3F, 0x001CBD75, 0x001CC069, 0x001CC83F, 0x001CD069, 0x001CE173, 0x001CE269,
-  0x001CE961, 0x001CED69, 0x001CEE61, 0x001CF469, 0x001CF561, 0x001CF773, 0x001CF869, 0x001CFA61,
-  0x001CFB3F, 0x001D006C, 0x001D2C61, 0x001D6B6C, 0x001D7861, 0x001D796C, 0x001D9B61, 0x001DC069,
-  0x001DE761, 0x001DF569, 0x001E0055, 0x001E966C, 0x001E9E55, 0x001F006C, 0x001F0875, 0x001F106C,
-  0x001F163F, 0x001F1875, 0x001F1E3F, 0x001F206C, 0x001F2875, 0x001F306C, 0x001F3875, 0x001F406C,
-  0x001F463F, 0x001F4875, 0x001F4E3F, 0x001F506C, 0x001F583F, 0x001F5975, 0x001F5A3F, 0x001F5B75,
-  0x001F5C3F, 0x001F5D75, 0x001F5E3F, 0x001F5F55, 0x001F616C, 0x001F6875, 0x001F706C, 0x001F7E3F,
-  0x001F806C, 0x001F8861, 0x001F906C, 0x001F9861, 0x001FA06C, 0x001FA861, 0x001FB06C, 0x001FB53F,
-  0x001FB66C, 0x001FB875, 0x001FBC61, 0x001FBD69, 0x001FBE6C, 0x001FBF69, 0x001FC26C, 0x001FC53F,
-  0x001FC66C, 0x001FC875, 0x001FCC61, 0x001FCD69, 0x001FD06C, 0x001FD43F, 0x001FD66C, 0x001FD875,
-  0x001FDC3F, 0x001FDD69, 0x001FE06C, 0x001FE875, 0x001FED69, 0x001FF03F, 0x001FF26C, 0x001FF53F,
-  0x001FF66C, 0x001FF875, 0x001FFC61, 0x001FFD69, 0x001FFF3F, 0x00200077, 0x00200B3F, 0x00200C69,
-  0x00200E3F, 0x00201069, 0x0020183F, 0x00202069, 0x00202877, 0x00202A3F, 0x00202F77, 0x00203069,
-  0x0020393F, 0x00203B69, 0x0020453F, 0x00204769, 0x00205F77, 0x0020603F, 0x00207069, 0x00207161,
-  0x0020723F, 0x00207469, 0x00207D3F, 0x00207F61, 0x00208069, 0x00208D3F, 0x00209061, 0x00209D3F,
-  0x0020A069, 0x0020C13F, 0x0020D069, 0x0020DD73, 0x0020E169, 0x0020E273, 0x0020E569, 0x0020F13F,
-  0x00210069, 0x00210275, 0x00210369, 0x00210775, 0x00210869, 0x00210A4C, 0x00210C75, 0x00210E6C,
-  0x00211075, 0x0021136C, 0x00211469, 0x00211575, 0x00211669, 0x00211975, 0x00211E69, 0x00212475,
-  0x00212569, 0x00212675, 0x00212769, 0x00212875, 0x00212969, 0x00212A75, 0x00212E69, 0x00212F4C,
-  0x00213175, 0x0021346C, 0x00213561, 0x0021396C, 0x00213A69, 0x00213C6C, 0x00213E75, 0x00214069,
-  0x00214555, 0x0021476C, 0x00214A69, 0x00214E6C, 0x00214F69, 0x00216075, 0x0021706C, 0x00218061,
-  0x00218355, 0x00218561, 0x00218969, 0x00218C3F, 0x00219069, 0x0023083F, 0x00230C69, 0x0023293F,
-  0x00232B69, 0x0024273F, 0x00244069, 0x00244B3F, 0x00246069, 0x0024B675, 0x0024D06C, 0x0024EA69,
-  0x0027683F, 0x00277669, 0x0027C53F, 0x0027C769, 0x0027E63F, 0x0027F069, 0x0029833F, 0x00299969,
-  0x0029D83F, 0x0029DC69, 0x0029FC3F, 0x0029FE69, 0x002B743F, 0x002B7669, 0x002B963F, 0x002B9769,
-  0x002C0075, 0x002C306C, 0x002C6055, 0x002C6375, 0x002C656C, 0x002C6755, 0x002C6E75, 0x002C714C,
-  0x002C744C, 0x002C776C, 0x002C7C61, 0x002C7E75, 0x002C814C, 0x002CE46C, 0x002CE569, 0x002CEB55,
-  0x002CEF69, 0x002CF255, 0x002CF43F, 0x002CF969, 0x002D006C, 0x002D263F, 0x002D276C, 0x002D283F,
-  0x002D2D6C, 0x002D2E3F, 0x002D3061, 0x002D683F, 0x002D6F61, 0x002D7069, 0x002D713F, 0x002D7F69,
-  0x002D8061, 0x002D973F, 0x002DA061, 0x002DA73F, 0x002DA861, 0x002DAF3F, 0x002DB061, 0x002DB73F,
-  0x002DB861, 0x002DBF3F, 0x002DC061, 0x002DC73F, 0x002DC861, 0x002DCF3F, 0x002DD061, 0x002DD73F,
-  0x002DD861, 0x002DDF3F, 0x002DE061, 0x002E0069, 0x002E023F, 0x002E0669, 0x002E093F, 0x002E0B69,
-  0x002E0C3F, 0x002E0E69, 0x002E1C3F, 0x002E1E69, 0x002E203F, 0x002E2A69, 0x002E2F61, 0x002E3069,
-  0x002E423F, 0x002E4369, 0x002E553F, 0x002E5D69, 0x002E5E3F, 0x002E8069, 0x002E9A3F, 0x002E9B69,
-  0x002EF43F, 0x002F0069, 0x002FD63F, 0x002FF069, 0x00300077, 0x00300169, 0x00300561, 0x0030083F,
-  0x00301269, 0x0030143F, 0x00301C69, 0x00301D3F, 0x00302069, 0x00302161, 0x00302A69, 0x00302E73,
-  0x00303069, 0x00303161, 0x00303669, 0x00303861, 0x00303D69, 0x0030403F, 0x00304161, 0x0030973F,
-  0x00309969, 0x00309D61, 0x0030A069, 0x0030A161, 0x0030FB69, 0x0030FC61, 0x0031003F, 0x00310561,
-  0x0031303F, 0x00313161, 0x00318F3F, 0x00319069, 0x0031A061, 0x0031C069, 0x0031E43F, 0x0031EF69,
-  0x0031F061, 0x00320069, 0x00321F3F, 0x00322069, 0x00340061, 0x004DC069, 0x004E0061, 0x00A48D3F,
-  0x00A49069, 0x00A4C73F, 0x00A4D061, 0x00A4FE69, 0x00A50061, 0x00A60D69, 0x00A61061, 0x00A62064,
-  0x00A62A61, 0x00A62C3F, 0x00A64055, 0x00A66E61, 0x00A66F69, 0x00A67073, 0x00A67369, 0x00A67461,
-  0x00A67C69, 0x00A67F61, 0x00A68055, 0x00A69C61, 0x00A6F069, 0x00A6F83F, 0x00A70069, 0x00A71761,
-  0x00A72069, 0x00A72255, 0x00A7306C, 0x00A73255, 0x00A77061, 0x00A7716C, 0x00A77955, 0x00A77E55,
-  0x00A78861, 0x00A78969, 0x00A78B55, 0x00A78F61, 0x00A79055, 0x00A7946C, 0x00A79655, 0x00A7AB75,
-  0x00A7AF4C, 0x00A7B175, 0x00A7B54C, 0x00A7C575, 0x00A7C84C, 0x00A7CB3F, 0x00A7D055, 0x00A7D23F,
-  0x00A7D36C, 0x00A7D43F, 0x00A7D54C, 0x00A7DA3F, 0x00A7F261, 0x00A7F555, 0x00A7F761, 0x00A7FA6C,
-  0x00A7FB61, 0x00A80669, 0x00A80761, 0x00A82869, 0x00A82D3F, 0x00A83069, 0x00A83A3F, 0x00A84061,
-  0x00A87469, 0x00A8783F, 0x00A88061, 0x00A8C469, 0x00A8C561, 0x00A8C63F, 0x00A8CE69, 0x00A8D064,
-  0x00A8DA3F, 0x00A8E069, 0x00A8F261, 0x00A8F869, 0x00A8FB61, 0x00A8FC69, 0x00A8FD61, 0x00A90064,
-  0x00A90A61, 0x00A92B69, 0x00A93061, 0x00A95373, 0x00A9543F, 0x00A95F69, 0x00A96061, 0x00A97D3F,
-  0x00A98061, 0x00A9B369, 0x00A9B461, 0x00A9C073, 0x00A9C169, 0x00A9CE3F, 0x00A9CF61, 0x00A9D064,
-  0x00A9DA3F, 0x00A9DE69, 0x00A9E061, 0x00A9F064, 0x00A9FA61, 0x00A9FF3F, 0x00AA0061, 0x00AA373F,
-  0x00AA4061, 0x00AA4E3F, 0x00AA5064, 0x00AA5A3F, 0x00AA5C69, 0x00AA6061, 0x00AA7769, 0x00AA7A61,
-  0x00AABF69, 0x00AAC061, 0x00AAC169, 0x00AAC261, 0x00AAC33F, 0x00AADB61, 0x00AADE69, 0x00AAE061,
-  0x00AAF069, 0x00AAF261, 0x00AAF669, 0x00AAF73F, 0x00AB0161, 0x00AB073F, 0x00AB0961, 0x00AB0F3F,
-  0x00AB1161, 0x00AB173F, 0x00AB2061, 0x00AB273F, 0x00AB2861, 0x00AB2F3F, 0x00AB306C, 0x00AB5B69,
-  0x00AB5C61, 0x00AB606C, 0x00AB6961, 0x00AB6A69, 0x00AB6C3F, 0x00AB706C, 0x00ABC061, 0x00ABEB69,
-  0x00ABEC73, 0x00ABED69, 0x00ABEE3F, 0x00ABF064, 0x00ABFA3F, 0x00AC0061, 0x00D7A43F, 0x00D7B061,
-  0x00D7C73F, 0x00D7CB61, 0x00D7FC3F, 0x00F90061, 0x00FA6E3F, 0x00FA7061, 0x00FADA3F, 0x00FB006C,
-  0x00FB073F, 0x00FB136C, 0x00FB183F, 0x00FB1D61, 0x00FB2969, 0x00FB2A61, 0x00FB373F, 0x00FB3861,
-  0x00FB3D3F, 0x00FB3E61, 0x00FB3F3F, 0x00FB4061, 0x00FB423F, 0x00FB4361, 0x00FB453F, 0x00FB4661,
-  0x00FBB269, 0x00FBC33F, 0x00FBD361, 0x00FD3E3F, 0x00FD4069, 0x00FD5061, 0x00FD903F, 0x00FD9261,
-  0x00FDC83F, 0x00FDCF69, 0x00FDD03F, 0x00FDF061, 0x00FDFC69, 0x00FE173F, 0x00FE1969, 0x00FE1A3F,
-  0x00FE2069, 0x00FE353F, 0x00FE4569, 0x00FE473F, 0x00FE4969, 0x00FE533F, 0x00FE5469, 0x00FE593F,
-  0x00FE5F69, 0x00FE673F, 0x00FE6869, 0x00FE6C3F, 0x00FE7061, 0x00FE753F, 0x00FE7661, 0x00FEFD3F,
-  0x00FF0169, 0x00FF083F, 0x00FF0A69, 0x00FF1064, 0x00FF1A69, 0x00FF2175, 0x00FF3B3F, 0x00FF3C69,
-  0x00FF3D3F, 0x00FF3E69, 0x00FF416C, 0x00FF5B3F, 0x00FF5C69, 0x00FF5D3F, 0x00FF5E69, 0x00FF5F3F,
-  0x00FF6169, 0x00FF623F, 0x00FF6469, 0x00FF6661, 0x00FFBF3F, 0x00FFC261, 0x00FFC83F, 0x00FFCA61,
-  0x00FFD03F, 0x00FFD261, 0x00FFD83F, 0x00FFDA61, 0x00FFDD3F, 0x00FFE069, 0x00FFE73F, 0x00FFE869,
-  0x00FFEF3F, 0x00FFFC69, 0x00FFFE3F, 0x01000061, 0x01000C3F, 0x01000D61, 0x0100273F, 0x01002861,
-  0x01003B3F, 0x01003C61, 0x01003E3F, 0x01003F61, 0x01004E3F, 0x01005061, 0x01005E3F, 0x01008061,
-  0x0100FB3F, 0x01010069, 0x0101033F, 0x01010769, 0x0101343F, 0x01013769, 0x01014061, 0x01017569,
-  0x01018F3F, 0x01019069, 0x01019D3F, 0x0101A069, 0x0101A13F, 0x0101D069, 0x0101FE3F, 0x01028061,
-  0x01029D3F, 0x0102A061, 0x0102D13F, 0x0102E069, 0x0102FC3F, 0x01030061, 0x01032069, 0x0103243F,
-  0x01032D61, 0x01034B3F, 0x01035061, 0x01037B3F, 0x01038061, 0x01039E3F, 0x01039F69, 0x0103A061,
-  0x0103C43F, 0x0103C861, 0x0103D069, 0x0103D161, 0x0103D63F, 0x01040075, 0x0104286C, 0x01045061,
-  0x01049E3F, 0x0104A064, 0x0104AA3F, 0x0104B075, 0x0104D43F, 0x0104D86C, 0x0104FC3F, 0x01050061,
-  0x0105283F, 0x01053061, 0x0105643F, 0x01056F69, 0x01057075, 0x01057B3F, 0x01057C75, 0x01058B3F,
-  0x01058C75, 0x0105933F, 0x01059475, 0x0105963F, 0x0105976C, 0x0105A23F, 0x0105A36C, 0x0105B23F,
-  0x0105B36C, 0x0105BA3F, 0x0105BB6C, 0x0105BD3F, 0x01060061, 0x0107373F, 0x01074061, 0x0107563F,
-  0x01076061, 0x0107683F, 0x01078061, 0x0107863F, 0x01078761, 0x0107B13F, 0x0107B261, 0x0107BB3F,
-  0x01080061, 0x0108063F, 0x01080861, 0x0108093F, 0x01080A61, 0x0108363F, 0x01083761, 0x0108393F,
-  0x01083C61, 0x01083D3F, 0x01083F61, 0x0108563F, 0x01085769, 0x01086061, 0x01087769, 0x01088061,
-  0x01089F3F, 0x0108A769, 0x0108B03F, 0x0108E061, 0x0108F33F, 0x0108F461, 0x0108F63F, 0x0108FB69,
-  0x01090061, 0x01091669, 0x01091C3F, 0x01091F69, 0x01092061, 0x01093A3F, 0x01093F69, 0x0109403F,
-  0x01098061, 0x0109B83F, 0x0109BC69, 0x0109BE61, 0x0109C069, 0x0109D03F, 0x0109D269, 0x010A0061,
-  0x010A043F, 0x010A0561, 0x010A073F, 0x010A0C61, 0x010A143F, 0x010A1561, 0x010A183F, 0x010A1961,
-  0x010A363F, 0x010A3869, 0x010A3B3F, 0x010A3F69, 0x010A493F, 0x010A5069, 0x010A593F, 0x010A6061,
-  0x010A7D69, 0x010A8061, 0x010A9D69, 0x010AA03F, 0x010AC061, 0x010AC869, 0x010AC961, 0x010AE569,
-  0x010AE73F, 0x010AEB69, 0x010AF73F, 0x010B0061, 0x010B363F, 0x010B3969, 0x010B4061, 0x010B563F,
-  0x010B5869, 0x010B6061, 0x010B733F, 0x010B7869, 0x010B8061, 0x010B923F, 0x010B9969, 0x010B9D3F,
-  0x010BA969, 0x010BB03F, 0x010C0061, 0x010C493F, 0x010C8075, 0x010CB33F, 0x010CC06C, 0x010CF33F,
-  0x010CFA69, 0x010D0061, 0x010D283F, 0x010D3064, 0x010D3A3F, 0x010E6069, 0x010E7F3F, 0x010E8061,
-  0x010EAA3F, 0x010EAB61, 0x010EAD69, 0x010EAE3F, 0x010EB061, 0x010EB23F, 0x010EFD69, 0x010F0061,
-  0x010F1D69, 0x010F2761, 0x010F283F, 0x010F3061, 0x010F4669, 0x010F5A3F, 0x010F7061, 0x010F8269,
-  0x010F8A3F, 0x010FB061, 0x010FC569, 0x010FCC3F, 0x010FE061, 0x010FF73F, 0x01100061, 0x01104669,
-  0x01104E3F, 0x01105269, 0x01106664, 0x01107069, 0x01107161, 0x0110763F, 0x01107F69, 0x01108061,
-  0x0110B969, 0x0110BD3F, 0x0110BE69, 0x0110C261, 0x0110C33F, 0x0110D061, 0x0110E93F, 0x0110F064,
-  0x0110FA3F, 0x01110061, 0x01113369, 0x0111353F, 0x01113664, 0x01114069, 0x01114461, 0x0111483F,
-  0x01115061, 0x01117369, 0x01117661, 0x0111773F, 0x01118061, 0x0111C073, 0x0111C161, 0x0111C569,
-  0x0111CE61, 0x0111D064, 0x0111DA61, 0x0111DB69, 0x0111DC61, 0x0111DD69, 0x0111E03F, 0x0111E169,
-  0x0111F53F, 0x01120061, 0x0112123F, 0x01121361, 0x01123573, 0x01123669, 0x01123761, 0x01123869,
-  0x01123E61, 0x0112423F, 0x01128061, 0x0112873F, 0x01128861, 0x0112893F, 0x01128A61, 0x01128E3F,
-  0x01128F61, 0x01129E3F, 0x01129F61, 0x0112A969, 0x0112AA3F, 0x0112B061, 0x0112E969, 0x0112EB3F,
-  0x0112F064, 0x0112FA3F, 0x01130061, 0x0113043F, 0x01130561, 0x01130D3F, 0x01130F61, 0x0113113F,
-  0x01131361, 0x0113293F, 0x01132A61, 0x0113313F, 0x01133261, 0x0113343F, 0x01133561, 0x01133A3F,
-  0x01133B69, 0x01133D61, 0x0113453F, 0x01134761, 0x0113493F, 0x01134B61, 0x01134D73, 0x01134E3F,
-  0x01135061, 0x0113513F, 0x01135761, 0x0113583F, 0x01135D61, 0x0113643F, 0x01136669, 0x01136D3F,
-  0x01137069, 0x0113753F, 0x01140061, 0x01144269, 0x01144361, 0x01144669, 0x01144761, 0x01144B69,
-  0x01145064, 0x01145A69, 0x01145C3F, 0x01145D69, 0x01145F61, 0x0114623F, 0x01148061, 0x0114C269,
-  0x0114C461, 0x0114C669, 0x0114C761, 0x0114C83F, 0x0114D064, 0x0114DA3F, 0x01158061, 0x0115B63F,
-  0x0115B861, 0x0115BF69, 0x0115D861, 0x0115DE3F, 0x01160061, 0x01163F69, 0x01164061, 0x01164169,
-  0x01164461, 0x0116453F, 0x01165064, 0x01165A3F, 0x01166069, 0x01166D3F, 0x01168061, 0x0116B673,
-  0x0116B769, 0x0116B861, 0x0116B969, 0x0116BA3F, 0x0116C064, 0x0116CA3F, 0x01170061, 0x01171B3F,
-  0x01171D61, 0x01172B69, 0x01172C3F, 0x01173064, 0x01173A69, 0x01174061, 0x0117473F, 0x01180061,
-  0x01183969, 0x01183C3F, 0x0118A075, 0x0118C06C, 0x0118E064, 0x0118EA69, 0x0118F33F, 0x0118FF61,
-  0x0119073F, 0x01190961, 0x01190A3F, 0x01190C61, 0x0119143F, 0x01191561, 0x0119173F, 0x01191861,
-  0x0119363F, 0x01193761, 0x0119393F, 0x01193B61, 0x01193D73, 0x01193E69, 0x01193F61, 0x01194369,
-  0x0119473F, 0x01195064, 0x01195A3F, 0x0119A061, 0x0119A83F, 0x0119AA61, 0x0119D83F, 0x0119DA61,
-  0x0119E069, 0x0119E161, 0x0119E269, 0x0119E361, 0x0119E53F, 0x011A0061, 0x011A3369, 0x011A3561,
-  0x011A3F69, 0x011A483F, 0x011A5061, 0x011A9869, 0x011A9D61, 0x011A9E69, 0x011AA33F, 0x011AB061,
-  0x011AF93F, 0x011B0069, 0x011B0A3F, 0x011C0061, 0x011C093F, 0x011C0A61, 0x011C373F, 0x011C3861,
-  0x011C3F69, 0x011C4061, 0x011C4169, 0x011C463F, 0x011C5064, 0x011C5A69, 0x011C6D3F, 0x011C7069,
-  0x011C7261, 0x011C903F, 0x011C9261, 0x011CA83F, 0x011CA961, 0x011CB73F, 0x011D0061, 0x011D073F,
-  0x011D0861, 0x011D0A3F, 0x011D0B61, 0x011D373F, 0x011D3A61, 0x011D3B3F, 0x011D3C61, 0x011D3E3F,
-  0x011D3F61, 0x011D4269, 0x011D4361, 0x011D4469, 0x011D4661, 0x011D483F, 0x011D5064, 0x011D5A3F,
-  0x011D6061, 0x011D663F, 0x011D6761, 0x011D693F, 0x011D6A61, 0x011D8F3F, 0x011D9061, 0x011D923F,
-  0x011D9361, 0x011D9769, 0x011D9861, 0x011D993F, 0x011DA064, 0x011DAA3F, 0x011EE061, 0x011EF769,
-  0x011EF93F, 0x011F0061, 0x011F113F, 0x011F1261, 0x011F3B3F, 0x011F3E61, 0x011F4173, 0x011F4269,
-  0x011F5064, 0x011F5A3F, 0x011FB061, 0x011FB13F, 0x011FC069, 0x011FF23F, 0x011FFF69, 0x01200061,
-  0x01239A3F, 0x01240061, 0x01246F3F, 0x01247069, 0x0124753F, 0x01248061, 0x0125443F, 0x012F9061,
-  0x012FF169, 0x012FF33F, 0x01300061, 0x0134303F, 0x01344069, 0x01344161, 0x01344769, 0x0134563F,
-  0x01440061, 0x0146473F, 0x01680061, 0x016A393F, 0x016A4061, 0x016A5F3F, 0x016A6064, 0x016A6A3F,
-  0x016A6E69, 0x016A7061, 0x016ABF3F, 0x016AC064, 0x016ACA3F, 0x016AD061, 0x016AEE3F, 0x016AF069,
-  0x016AF63F, 0x016B0061, 0x016B3069, 0x016B4061, 0x016B4469, 0x016B463F, 0x016B5064, 0x016B5A3F,
-  0x016B5B69, 0x016B623F, 0x016B6361, 0x016B783F, 0x016B7D61, 0x016B903F, 0x016E4075, 0x016E606C,
-  0x016E8069, 0x016E9B3F, 0x016F0061, 0x016F4B3F, 0x016F4F61, 0x016F883F, 0x016F8F61, 0x016FA03F,
-  0x016FE061, 0x016FE269, 0x016FE361, 0x016FE469, 0x016FE53F, 0x016FF061, 0x016FF23F, 0x01700061,
-  0x0187F83F, 0x01880061, 0x018CD63F, 0x018D0061, 0x018D093F, 0x01AFF061, 0x01AFF43F, 0x01AFF561,
-  0x01AFFC3F, 0x01AFFD61, 0x01AFFF3F, 0x01B00061, 0x01B1233F, 0x01B13261, 0x01B1333F, 0x01B15061,
-  0x01B1533F, 0x01B15561, 0x01B1563F, 0x01B16461, 0x01B1683F, 0x01B17061, 0x01B2FC3F, 0x01BC0061,
-  0x01BC6B3F, 0x01BC7061, 0x01BC7D3F, 0x01BC8061, 0x01BC893F, 0x01BC9061, 0x01BC9A3F, 0x01BC9C69,
-  0x01BC9E61, 0x01BC9F69, 0x01BCA03F, 0x01CF0069, 0x01CF2E3F, 0x01CF3069, 0x01CF473F, 0x01CF5069,
-  0x01CFC43F, 0x01D00069, 0x01D0F63F, 0x01D10069, 0x01D1273F, 0x01D12969, 0x01D16573, 0x01D16769,
-  0x01D16D73, 0x01D1733F, 0x01D17B69, 0x01D1EB3F, 0x01D20069, 0x01D2463F, 0x01D2C069, 0x01D2D43F,
-  0x01D2E069, 0x01D2F43F, 0x01D30069, 0x01D3573F, 0x01D36069, 0x01D3793F, 0x01D40075, 0x01D41A6C,
-  0x01D43475, 0x01D44E6C, 0x01D4553F, 0x01D4566C, 0x01D46875, 0x01D4826C, 0x01D49C75, 0x01D49D3F,
-  0x01D49E75, 0x01D4A03F, 0x01D4A275, 0x01D4A33F, 0x01D4A575, 0x01D4A73F, 0x01D4A975, 0x01D4AD3F,
-  0x01D4AE75, 0x01D4B66C, 0x01D4BA3F, 0x01D4BB6C, 0x01D4BC3F, 0x01D4BD6C, 0x01D4C43F, 0x01D4C56C,
-  0x01D4D075, 0x01D4EA6C, 0x01D50475, 0x01D5063F, 0x01D50775, 0x01D50B3F, 0x01D50D75, 0x01D5153F,
-  0x01D51675, 0x01D51D3F, 0x01D51E6C, 0x01D53875, 0x01D53A3F, 0x01D53B75, 0x01D53F3F, 0x01D54075,
-  0x01D5453F, 0x01D54675, 0x01D5473F, 0x01D54A75, 0x01D5513F, 0x01D5526C, 0x01D56C75, 0x01D5866C,
-  0x01D5A075, 0x01D5BA6C, 0x01D5D475, 0x01D5EE6C, 0x01D60875, 0x01D6226C, 0x01D63C75, 0x01D6566C,
-  0x01D67075, 0x01D68A6C, 0x01D6A63F, 0x01D6A875, 0x01D6C169, 0x01D6C26C, 0x01D6DB69, 0x01D6DC6C,
-  0x01D6E275, 0x01D6FB69, 0x01D6FC6C, 0x01D71569, 0x01D7166C, 0x01D71C75, 0x01D73569, 0x01D7366C,
-  0x01D74F69, 0x01D7506C, 0x01D75675, 0x01D76F69, 0x01D7706C, 0x01D78969, 0x01D78A6C, 0x01D79075,
-  0x01D7A969, 0x01D7AA6C, 0x01D7C369, 0x01D7C46C, 0x01D7CA55, 0x01D7CC3F, 0x01D7CE64, 0x01D7D864,
-  0x01D7E264, 0x01D7EC64, 0x01D7F664, 0x01D80069, 0x01DA8C3F, 0x01DA9B69, 0x01DAA03F, 0x01DAA169,
-  0x01DAB03F, 0x01DF006C, 0x01DF0A61, 0x01DF0B6C, 0x01DF1F3F, 0x01DF256C, 0x01DF2B3F, 0x01E00061,
-  0x01E0073F, 0x01E00861, 0x01E0193F, 0x01E01B61, 0x01E0223F, 0x01E02361, 0x01E0253F, 0x01E02661,
-  0x01E02B3F, 0x01E03061, 0x01E06E3F, 0x01E08F61, 0x01E0903F, 0x01E10061, 0x01E12D3F, 0x01E13069,
-  0x01E13761, 0x01E13E3F, 0x01E14064, 0x01E14A3F, 0x01E14E61, 0x01E14F69, 0x01E1503F, 0x01E29061,
-  0x01E2AE69, 0x01E2AF3F, 0x01E2C061, 0x01E2EC69, 0x01E2F064, 0x01E2FA3F, 0x01E2FF69, 0x01E3003F,
-  0x01E4D061, 0x01E4EC69, 0x01E4F064, 0x01E4FA3F, 0x01E7E061, 0x01E7E73F, 0x01E7E861, 0x01E7EC3F,
-  0x01E7ED61, 0x01E7EF3F, 0x01E7F061, 0x01E7FF3F, 0x01E80061, 0x01E8C53F, 0x01E8C769, 0x01E8D73F,
-  0x01E90075, 0x01E9226C, 0x01E94469, 0x01E94761, 0x01E94869, 0x01E94B61, 0x01E94C3F, 0x01E95064,
-  0x01E95A3F, 0x01E95E69, 0x01E9603F, 0x01EC7169, 0x01ECB53F, 0x01ED0169, 0x01ED3E3F, 0x01EE0061,
-  0x01EE043F, 0x01EE0561, 0x01EE203F, 0x01EE2161, 0x01EE233F, 0x01EE2461, 0x01EE253F, 0x01EE2761,
-  0x01EE283F, 0x01EE2961, 0x01EE333F, 0x01EE3461, 0x01EE383F, 0x01EE3961, 0x01EE3A3F, 0x01EE3B61,
-  0x01EE3C3F, 0x01EE4261, 0x01EE433F, 0x01EE4761, 0x01EE483F, 0x01EE4961, 0x01EE4A3F, 0x01EE4B61,
-  0x01EE4C3F, 0x01EE4D61, 0x01EE503F, 0x01EE5161, 0x01EE533F, 0x01EE5461, 0x01EE553F, 0x01EE5761,
-  0x01EE583F, 0x01EE5961, 0x01EE5A3F, 0x01EE5B61, 0x01EE5C3F, 0x01EE5D61, 0x01EE5E3F, 0x01EE5F61,
-  0x01EE603F, 0x01EE6161, 0x01EE633F, 0x01EE6461, 0x01EE653F, 0x01EE6761, 0x01EE6B3F, 0x01EE6C61,
-  0x01EE733F, 0x01EE7461, 0x01EE783F, 0x01EE7961, 0x01EE7D3F, 0x01EE7E61, 0x01EE7F3F, 0x01EE8061,
-  0x01EE8A3F, 0x01EE8B61, 0x01EE9C3F, 0x01EEA161, 0x01EEA43F, 0x01EEA561, 0x01EEAA3F, 0x01EEAB61,
-  0x01EEBC3F, 0x01EEF069, 0x01EEF23F, 0x01F00069, 0x01F02C3F, 0x01F03069, 0x01F0943F, 0x01F0A069,
-  0x01F0AF3F, 0x01F0B169, 0x01F0C03F, 0x01F0C169, 0x01F0D03F, 0x01F0D169, 0x01F0F63F, 0x01F10069,
-  0x01F13075, 0x01F14A69, 0x01F15075, 0x01F16A69, 0x01F17075, 0x01F18A69, 0x01F1AE3F, 0x01F1E669,
-  0x01F2033F, 0x01F21069, 0x01F23C3F, 0x01F24069, 0x01F2493F, 0x01F25069, 0x01F2523F, 0x01F26069,
-  0x01F2663F, 0x01F30069, 0x01F6D83F, 0x01F6DC69, 0x01F6ED3F, 0x01F6F069, 0x01F6FD3F, 0x01F70069,
-  0x01F7773F, 0x01F77B69, 0x01F7DA3F, 0x01F7E069, 0x01F7EC3F, 0x01F7F069, 0x01F7F13F, 0x01F80069,
-  0x01F80C3F, 0x01F81069, 0x01F8483F, 0x01F85069, 0x01F85A3F, 0x01F86069, 0x01F8883F, 0x01F89069,
-  0x01F8AE3F, 0x01F8B069, 0x01F8B23F, 0x01F90069, 0x01FA543F, 0x01FA6069, 0x01FA6E3F, 0x01FA7069,
-  0x01FA7D3F, 0x01FA8069, 0x01FA893F, 0x01FA9069, 0x01FABE3F, 0x01FABF69, 0x01FAC63F, 0x01FACE69,
-  0x01FADC3F, 0x01FAE069, 0x01FAE93F, 0x01FAF069, 0x01FAF93F, 0x01FB0069, 0x01FB933F, 0x01FB9469,
-  0x01FBCB3F, 0x01FBF064, 0x01FBFA3F, 0x02000061, 0x02A6E03F, 0x02A70061, 0x02B73A3F, 0x02B74061,
-  0x02B81E3F, 0x02B82061, 0x02CEA23F, 0x02CEB061, 0x02EBE13F, 0x02EBF061, 0x02EE5E3F, 0x02F80061,
-  0x02FA1E3F, 0x03000061, 0x03134B3F, 0x03135061, 0x0323B03F, 0x0E010069, 0x0E01F03F, 0x10FFFF3F
+  0x0010CE3F, 0x0010D06C, 0x0010FB69, 0x0010FC6C, 0x00110061, 0x0012493F, 0x00124A61, 0x00124E3F,
+  0x00125061, 0x0012573F, 0x00125861, 0x0012593F, 0x00125A61, 0x00125E3F, 0x00126061, 0x0012893F,
+  0x00128A61, 0x00128E3F, 0x00129061, 0x0012B13F, 0x0012B261, 0x0012B63F, 0x0012B861, 0x0012BF3F,
+  0x0012C061, 0x0012C13F, 0x0012C261, 0x0012C63F, 0x0012C861, 0x0012D73F, 0x0012D861, 0x0013113F,
+  0x00131261, 0x0013163F, 0x00131861, 0x00135B3F, 0x00135D69, 0x00137D3F, 0x00138061, 0x00139069,
+  0x00139A3F, 0x0013A075, 0x0013F63F, 0x0013F86C, 0x0013FE3F, 0x00140069, 0x00140161, 0x00166D69,
+  0x00166F61, 0x00168077, 0x00168161, 0x00169B3F, 0x0016A061, 0x0016EB69, 0x0016EE61, 0x0016F93F,
+  0x00170061, 0x00171469, 0x00171573, 0x0017163F, 0x00171F61, 0x00173473, 0x00173569, 0x0017373F,
+  0x00174061, 0x0017543F, 0x00176061, 0x00176D3F, 0x00176E61, 0x0017713F, 0x00177261, 0x0017743F,
+  0x00178061, 0x0017B469, 0x0017B661, 0x0017C969, 0x0017D761, 0x0017D869, 0x0017DC61, 0x0017DD69,
+  0x0017DE3F, 0x0017E064, 0x0017EA3F, 0x0017F069, 0x0017FA3F, 0x00180069, 0x00180E3F, 0x00180F69,
+  0x00181064, 0x00181A3F, 0x00182061, 0x0018793F, 0x00188061, 0x0018AB3F, 0x0018B061, 0x0018F63F,
+  0x00190061, 0x00191F3F, 0x00192061, 0x00192C3F, 0x00193061, 0x00193969, 0x00193C3F, 0x00194069,
+  0x0019413F, 0x00194469, 0x00194664, 0x00195061, 0x00196E3F, 0x00197061, 0x0019753F, 0x00198061,
+  0x0019AC3F, 0x0019B061, 0x0019CA3F, 0x0019D064, 0x0019DA69, 0x0019DB3F, 0x0019DE69, 0x001A0061,
+  0x001A1C3F, 0x001A1E69, 0x001A2061, 0x001A5F3F, 0x001A6069, 0x001A6161, 0x001A7569, 0x001A7D3F,
+  0x001A7F69, 0x001A8064, 0x001A8A3F, 0x001A9064, 0x001A9A3F, 0x001AA069, 0x001AA761, 0x001AA869,
+  0x001AAE3F, 0x001AB069, 0x001ABE73, 0x001ABF61, 0x001AC169, 0x001ACC61, 0x001ACF3F, 0x001B0061,
+  0x001B3469, 0x001B3561, 0x001B4473, 0x001B4561, 0x001B4D3F, 0x001B5064, 0x001B5A69, 0x001B7F3F,
+  0x001B8061, 0x001BAA73, 0x001BAB69, 0x001BAC61, 0x001BB064, 0x001BBA61, 0x001BE669, 0x001BE761,
+  0x001BF273, 0x001BF43F, 0x001BFC69, 0x001C0061, 0x001C3769, 0x001C383F, 0x001C3B69, 0x001C4064,
+  0x001C4A3F, 0x001C4D61, 0x001C5064, 0x001C5A61, 0x001C7E69, 0x001C806C, 0x001C893F, 0x001C9075,
+  0x001CBB3F, 0x001CBD75, 0x001CC069, 0x001CC83F, 0x001CD069, 0x001CE173, 0x001CE269, 0x001CE961,
+  0x001CED69, 0x001CEE61, 0x001CF469, 0x001CF561, 0x001CF773, 0x001CF869, 0x001CFA61, 0x001CFB3F,
+  0x001D006C, 0x001DC069, 0x001DE761, 0x001DF569, 0x001E0055, 0x001E966C, 0x001E9E55, 0x001F006C,
+  0x001F0875, 0x001F106C, 0x001F163F, 0x001F1875, 0x001F1E3F, 0x001F206C, 0x001F2875, 0x001F306C,
+  0x001F3875, 0x001F406C, 0x001F463F, 0x001F4875, 0x001F4E3F, 0x001F506C, 0x001F583F, 0x001F5975,
+  0x001F5A3F, 0x001F5B75, 0x001F5C3F, 0x001F5D75, 0x001F5E3F, 0x001F5F55, 0x001F616C, 0x001F6875,
+  0x001F706C, 0x001F7E3F, 0x001F806C, 0x001F8861, 0x001F906C, 0x001F9861, 0x001FA06C, 0x001FA861,
+  0x001FB06C, 0x001FB53F, 0x001FB66C, 0x001FB875, 0x001FBC61, 0x001FBD69, 0x001FBE6C, 0x001FBF69,
+  0x001FC26C, 0x001FC53F, 0x001FC66C, 0x001FC875, 0x001FCC61, 0x001FCD69, 0x001FD06C, 0x001FD43F,
+  0x001FD66C, 0x001FD875, 0x001FDC3F, 0x001FDD69, 0x001FE06C, 0x001FE875, 0x001FED69, 0x001FF03F,
+  0x001FF26C, 0x001FF53F, 0x001FF66C, 0x001FF875, 0x001FFC61, 0x001FFD69, 0x001FFF3F, 0x00200077,
+  0x00200B3F, 0x00200C69, 0x00200E3F, 0x00201069, 0x0020183F, 0x00202069, 0x00202877, 0x00202A3F,
+  0x00202F77, 0x00203069, 0x0020393F, 0x00203B69, 0x0020453F, 0x00204769, 0x00205F77, 0x0020603F,
+  0x00207069, 0x0020716C, 0x0020723F, 0x00207469, 0x00207D3F, 0x00207F6C, 0x00208069, 0x00208D3F,
+  0x0020906C, 0x00209D3F, 0x0020A069, 0x0020C13F, 0x0020D069, 0x0020DD73, 0x0020E169, 0x0020E273,
+  0x0020E569, 0x0020F13F, 0x00210069, 0x00210275, 0x00210369, 0x00210775, 0x00210869, 0x00210A4C,
+  0x00210C75, 0x00210E6C, 0x00211075, 0x0021136C, 0x00211469, 0x00211575, 0x00211669, 0x00211975,
+  0x00211E69, 0x00212475, 0x00212569, 0x00212675, 0x00212769, 0x00212875, 0x00212969, 0x00212A75,
+  0x00212E69, 0x00212F4C, 0x00213175, 0x0021346C, 0x00213561, 0x0021396C, 0x00213A69, 0x00213C6C,
+  0x00213E75, 0x00214069, 0x00214555, 0x0021476C, 0x00214A69, 0x00214E6C, 0x00214F69, 0x00216075,
+  0x0021706C, 0x00218061, 0x00218355, 0x00218561, 0x00218969, 0x00218C3F, 0x00219069, 0x0023083F,
+  0x00230C69, 0x0023293F, 0x00232B69, 0x0024273F, 0x00244069, 0x00244B3F, 0x00246069, 0x0024B675,
+  0x0024D06C, 0x0024EA69, 0x0027683F, 0x00277669, 0x0027C53F, 0x0027C769, 0x0027E63F, 0x0027F069,
+  0x0029833F, 0x00299969, 0x0029D83F, 0x0029DC69, 0x0029FC3F, 0x0029FE69, 0x002B743F, 0x002B7669,
+  0x002B963F, 0x002B9769, 0x002C0075, 0x002C306C, 0x002C6055, 0x002C6375, 0x002C656C, 0x002C6755,
+  0x002C6E75, 0x002C714C, 0x002C744C, 0x002C776C, 0x002C7E75, 0x002C814C, 0x002CE46C, 0x002CE569,
+  0x002CEB55, 0x002CEF69, 0x002CF255, 0x002CF43F, 0x002CF969, 0x002D006C, 0x002D263F, 0x002D276C,
+  0x002D283F, 0x002D2D6C, 0x002D2E3F, 0x002D3061, 0x002D683F, 0x002D6F61, 0x002D7069, 0x002D713F,
+  0x002D7F69, 0x002D8061, 0x002D973F, 0x002DA061, 0x002DA73F, 0x002DA861, 0x002DAF3F, 0x002DB061,
+  0x002DB73F, 0x002DB861, 0x002DBF3F, 0x002DC061, 0x002DC73F, 0x002DC861, 0x002DCF3F, 0x002DD061,
+  0x002DD73F, 0x002DD861, 0x002DDF3F, 0x002DE061, 0x002E0069, 0x002E023F, 0x002E0669, 0x002E093F,
+  0x002E0B69, 0x002E0C3F, 0x002E0E69, 0x002E1C3F, 0x002E1E69, 0x002E203F, 0x002E2A69, 0x002E2F61,
+  0x002E3069, 0x002E423F, 0x002E4369, 0x002E553F, 0x002E5D69, 0x002E5E3F, 0x002E8069, 0x002E9A3F,
+  0x002E9B69, 0x002EF43F, 0x002F0069, 0x002FD63F, 0x002FF069, 0x00300077, 0x00300169, 0x00300561,
+  0x0030083F, 0x00301269, 0x0030143F, 0x00301C69, 0x00301D3F, 0x00302069, 0x00302161, 0x00302A69,
+  0x00302E73, 0x00303069, 0x00303161, 0x00303669, 0x00303861, 0x00303D69, 0x0030403F, 0x00304161,
+  0x0030973F, 0x00309969, 0x00309D61, 0x0030A069, 0x0030A161, 0x0030FB69, 0x0030FC61, 0x0031003F,
+  0x00310561, 0x0031303F, 0x00313161, 0x00318F3F, 0x00319069, 0x0031A061, 0x0031C069, 0x0031E43F,
+  0x0031EF69, 0x0031F061, 0x00320069, 0x00321F3F, 0x00322069, 0x00340061, 0x004DC069, 0x004E0061,
+  0x00A48D3F, 0x00A49069, 0x00A4C73F, 0x00A4D061, 0x00A4FE69, 0x00A50061, 0x00A60D69, 0x00A61061,
+  0x00A62064, 0x00A62A61, 0x00A62C3F, 0x00A64055, 0x00A66E61, 0x00A66F69, 0x00A67073, 0x00A67369,
+  0x00A67461, 0x00A67C69, 0x00A67F61, 0x00A68055, 0x00A69C6C, 0x00A69E61, 0x00A6F069, 0x00A6F83F,
+  0x00A70069, 0x00A71761, 0x00A72069, 0x00A72255, 0x00A7306C, 0x00A73255, 0x00A7706C, 0x00A77955,
+  0x00A77E55, 0x00A78861, 0x00A78969, 0x00A78B55, 0x00A78F61, 0x00A79055, 0x00A7946C, 0x00A79655,
+  0x00A7AB75, 0x00A7AF4C, 0x00A7B175, 0x00A7B54C, 0x00A7C575, 0x00A7C84C, 0x00A7CB3F, 0x00A7D055,
+  0x00A7D23F, 0x00A7D36C, 0x00A7D43F, 0x00A7D54C, 0x00A7DA3F, 0x00A7F26C, 0x00A7F555, 0x00A7F761,
+  0x00A7F86C, 0x00A7FB61, 0x00A80669, 0x00A80761, 0x00A82869, 0x00A82D3F, 0x00A83069, 0x00A83A3F,
+  0x00A84061, 0x00A87469, 0x00A8783F, 0x00A88061, 0x00A8C469, 0x00A8C561, 0x00A8C63F, 0x00A8CE69,
+  0x00A8D064, 0x00A8DA3F, 0x00A8E069, 0x00A8F261, 0x00A8F869, 0x00A8FB61, 0x00A8FC69, 0x00A8FD61,
+  0x00A90064, 0x00A90A61, 0x00A92B69, 0x00A93061, 0x00A95373, 0x00A9543F, 0x00A95F69, 0x00A96061,
+  0x00A97D3F, 0x00A98061, 0x00A9B369, 0x00A9B461, 0x00A9C073, 0x00A9C169, 0x00A9CE3F, 0x00A9CF61,
+  0x00A9D064, 0x00A9DA3F, 0x00A9DE69, 0x00A9E061, 0x00A9F064, 0x00A9FA61, 0x00A9FF3F, 0x00AA0061,
+  0x00AA373F, 0x00AA4061, 0x00AA4E3F, 0x00AA5064, 0x00AA5A3F, 0x00AA5C69, 0x00AA6061, 0x00AA7769,
+  0x00AA7A61, 0x00AABF69, 0x00AAC061, 0x00AAC169, 0x00AAC261, 0x00AAC33F, 0x00AADB61, 0x00AADE69,
+  0x00AAE061, 0x00AAF069, 0x00AAF261, 0x00AAF669, 0x00AAF73F, 0x00AB0161, 0x00AB073F, 0x00AB0961,
+  0x00AB0F3F, 0x00AB1161, 0x00AB173F, 0x00AB2061, 0x00AB273F, 0x00AB2861, 0x00AB2F3F, 0x00AB306C,
+  0x00AB5B69, 0x00AB5C6C, 0x00AB6A69, 0x00AB6C3F, 0x00AB706C, 0x00ABC061, 0x00ABEB69, 0x00ABEC73,
+  0x00ABED69, 0x00ABEE3F, 0x00ABF064, 0x00ABFA3F, 0x00AC0061, 0x00D7A43F, 0x00D7B061, 0x00D7C73F,
+  0x00D7CB61, 0x00D7FC3F, 0x00F90061, 0x00FA6E3F, 0x00FA7061, 0x00FADA3F, 0x00FB006C, 0x00FB073F,
+  0x00FB136C, 0x00FB183F, 0x00FB1D61, 0x00FB2969, 0x00FB2A61, 0x00FB373F, 0x00FB3861, 0x00FB3D3F,
+  0x00FB3E61, 0x00FB3F3F, 0x00FB4061, 0x00FB423F, 0x00FB4361, 0x00FB453F, 0x00FB4661, 0x00FBB269,
+  0x00FBC33F, 0x00FBD361, 0x00FD3E3F, 0x00FD4069, 0x00FD5061, 0x00FD903F, 0x00FD9261, 0x00FDC83F,
+  0x00FDCF69, 0x00FDD03F, 0x00FDF061, 0x00FDFC69, 0x00FE173F, 0x00FE1969, 0x00FE1A3F, 0x00FE2069,
+  0x00FE353F, 0x00FE4569, 0x00FE473F, 0x00FE4969, 0x00FE533F, 0x00FE5469, 0x00FE593F, 0x00FE5F69,
+  0x00FE673F, 0x00FE6869, 0x00FE6C3F, 0x00FE7061, 0x00FE753F, 0x00FE7661, 0x00FEFD3F, 0x00FF0169,
+  0x00FF083F, 0x00FF0A69, 0x00FF1064, 0x00FF1A69, 0x00FF2175, 0x00FF3B3F, 0x00FF3C69, 0x00FF3D3F,
+  0x00FF3E69, 0x00FF416C, 0x00FF5B3F, 0x00FF5C69, 0x00FF5D3F, 0x00FF5E69, 0x00FF5F3F, 0x00FF6169,
+  0x00FF623F, 0x00FF6469, 0x00FF6661, 0x00FFBF3F, 0x00FFC261, 0x00FFC83F, 0x00FFCA61, 0x00FFD03F,
+  0x00FFD261, 0x00FFD83F, 0x00FFDA61, 0x00FFDD3F, 0x00FFE069, 0x00FFE73F, 0x00FFE869, 0x00FFEF3F,
+  0x00FFFC69, 0x00FFFE3F, 0x01000061, 0x01000C3F, 0x01000D61, 0x0100273F, 0x01002861, 0x01003B3F,
+  0x01003C61, 0x01003E3F, 0x01003F61, 0x01004E3F, 0x01005061, 0x01005E3F, 0x01008061, 0x0100FB3F,
+  0x01010069, 0x0101033F, 0x01010769, 0x0101343F, 0x01013769, 0x01014061, 0x01017569, 0x01018F3F,
+  0x01019069, 0x01019D3F, 0x0101A069, 0x0101A13F, 0x0101D069, 0x0101FE3F, 0x01028061, 0x01029D3F,
+  0x0102A061, 0x0102D13F, 0x0102E069, 0x0102FC3F, 0x01030061, 0x01032069, 0x0103243F, 0x01032D61,
+  0x01034B3F, 0x01035061, 0x01037B3F, 0x01038061, 0x01039E3F, 0x01039F69, 0x0103A061, 0x0103C43F,
+  0x0103C861, 0x0103D069, 0x0103D161, 0x0103D63F, 0x01040075, 0x0104286C, 0x01045061, 0x01049E3F,
+  0x0104A064, 0x0104AA3F, 0x0104B075, 0x0104D43F, 0x0104D86C, 0x0104FC3F, 0x01050061, 0x0105283F,
+  0x01053061, 0x0105643F, 0x01056F69, 0x01057075, 0x01057B3F, 0x01057C75, 0x01058B3F, 0x01058C75,
+  0x0105933F, 0x01059475, 0x0105963F, 0x0105976C, 0x0105A23F, 0x0105A36C, 0x0105B23F, 0x0105B36C,
+  0x0105BA3F, 0x0105BB6C, 0x0105BD3F, 0x01060061, 0x0107373F, 0x01074061, 0x0107563F, 0x01076061,
+  0x0107683F, 0x0107806C, 0x01078161, 0x0107836C, 0x0107863F, 0x0107876C, 0x0107B13F, 0x0107B26C,
+  0x0107BB3F, 0x01080061, 0x0108063F, 0x01080861, 0x0108093F, 0x01080A61, 0x0108363F, 0x01083761,
+  0x0108393F, 0x01083C61, 0x01083D3F, 0x01083F61, 0x0108563F, 0x01085769, 0x01086061, 0x01087769,
+  0x01088061, 0x01089F3F, 0x0108A769, 0x0108B03F, 0x0108E061, 0x0108F33F, 0x0108F461, 0x0108F63F,
+  0x0108FB69, 0x01090061, 0x01091669, 0x01091C3F, 0x01091F69, 0x01092061, 0x01093A3F, 0x01093F69,
+  0x0109403F, 0x01098061, 0x0109B83F, 0x0109BC69, 0x0109BE61, 0x0109C069, 0x0109D03F, 0x0109D269,
+  0x010A0061, 0x010A043F, 0x010A0561, 0x010A073F, 0x010A0C61, 0x010A143F, 0x010A1561, 0x010A183F,
+  0x010A1961, 0x010A363F, 0x010A3869, 0x010A3B3F, 0x010A3F69, 0x010A493F, 0x010A5069, 0x010A593F,
+  0x010A6061, 0x010A7D69, 0x010A8061, 0x010A9D69, 0x010AA03F, 0x010AC061, 0x010AC869, 0x010AC961,
+  0x010AE569, 0x010AE73F, 0x010AEB69, 0x010AF73F, 0x010B0061, 0x010B363F, 0x010B3969, 0x010B4061,
+  0x010B563F, 0x010B5869, 0x010B6061, 0x010B733F, 0x010B7869, 0x010B8061, 0x010B923F, 0x010B9969,
+  0x010B9D3F, 0x010BA969, 0x010BB03F, 0x010C0061, 0x010C493F, 0x010C8075, 0x010CB33F, 0x010CC06C,
+  0x010CF33F, 0x010CFA69, 0x010D0061, 0x010D283F, 0x010D3064, 0x010D3A3F, 0x010E6069, 0x010E7F3F,
+  0x010E8061, 0x010EAA3F, 0x010EAB61, 0x010EAD69, 0x010EAE3F, 0x010EB061, 0x010EB23F, 0x010EFD69,
+  0x010F0061, 0x010F1D69, 0x010F2761, 0x010F283F, 0x010F3061, 0x010F4669, 0x010F5A3F, 0x010F7061,
+  0x010F8269, 0x010F8A3F, 0x010FB061, 0x010FC569, 0x010FCC3F, 0x010FE061, 0x010FF73F, 0x01100061,
+  0x01104669, 0x01104E3F, 0x01105269, 0x01106664, 0x01107069, 0x01107161, 0x0110763F, 0x01107F69,
+  0x01108061, 0x0110B969, 0x0110BD3F, 0x0110BE69, 0x0110C261, 0x0110C33F, 0x0110D061, 0x0110E93F,
+  0x0110F064, 0x0110FA3F, 0x01110061, 0x01113369, 0x0111353F, 0x01113664, 0x01114069, 0x01114461,
+  0x0111483F, 0x01115061, 0x01117369, 0x01117661, 0x0111773F, 0x01118061, 0x0111C073, 0x0111C161,
+  0x0111C569, 0x0111CE61, 0x0111D064, 0x0111DA61, 0x0111DB69, 0x0111DC61, 0x0111DD69, 0x0111E03F,
+  0x0111E169, 0x0111F53F, 0x01120061, 0x0112123F, 0x01121361, 0x01123573, 0x01123669, 0x01123761,
+  0x01123869, 0x01123E61, 0x0112423F, 0x01128061, 0x0112873F, 0x01128861, 0x0112893F, 0x01128A61,
+  0x01128E3F, 0x01128F61, 0x01129E3F, 0x01129F61, 0x0112A969, 0x0112AA3F, 0x0112B061, 0x0112E969,
+  0x0112EB3F, 0x0112F064, 0x0112FA3F, 0x01130061, 0x0113043F, 0x01130561, 0x01130D3F, 0x01130F61,
+  0x0113113F, 0x01131361, 0x0113293F, 0x01132A61, 0x0113313F, 0x01133261, 0x0113343F, 0x01133561,
+  0x01133A3F, 0x01133B69, 0x01133D61, 0x0113453F, 0x01134761, 0x0113493F, 0x01134B61, 0x01134D73,
+  0x01134E3F, 0x01135061, 0x0113513F, 0x01135761, 0x0113583F, 0x01135D61, 0x0113643F, 0x01136669,
+  0x01136D3F, 0x01137069, 0x0113753F, 0x01140061, 0x01144269, 0x01144361, 0x01144669, 0x01144761,
+  0x01144B69, 0x01145064, 0x01145A69, 0x01145C3F, 0x01145D69, 0x01145F61, 0x0114623F, 0x01148061,
+  0x0114C269, 0x0114C461, 0x0114C669, 0x0114C761, 0x0114C83F, 0x0114D064, 0x0114DA3F, 0x01158061,
+  0x0115B63F, 0x0115B861, 0x0115BF69, 0x0115D861, 0x0115DE3F, 0x01160061, 0x01163F69, 0x01164061,
+  0x01164169, 0x01164461, 0x0116453F, 0x01165064, 0x01165A3F, 0x01166069, 0x01166D3F, 0x01168061,
+  0x0116B673, 0x0116B769, 0x0116B861, 0x0116B969, 0x0116BA3F, 0x0116C064, 0x0116CA3F, 0x01170061,
+  0x01171B3F, 0x01171D61, 0x01172B69, 0x01172C3F, 0x01173064, 0x01173A69, 0x01174061, 0x0117473F,
+  0x01180061, 0x01183969, 0x01183C3F, 0x0118A075, 0x0118C06C, 0x0118E064, 0x0118EA69, 0x0118F33F,
+  0x0118FF61, 0x0119073F, 0x01190961, 0x01190A3F, 0x01190C61, 0x0119143F, 0x01191561, 0x0119173F,
+  0x01191861, 0x0119363F, 0x01193761, 0x0119393F, 0x01193B61, 0x01193D73, 0x01193E69, 0x01193F61,
+  0x01194369, 0x0119473F, 0x01195064, 0x01195A3F, 0x0119A061, 0x0119A83F, 0x0119AA61, 0x0119D83F,
+  0x0119DA61, 0x0119E069, 0x0119E161, 0x0119E269, 0x0119E361, 0x0119E53F, 0x011A0061, 0x011A3369,
+  0x011A3561, 0x011A3F69, 0x011A483F, 0x011A5061, 0x011A9869, 0x011A9D61, 0x011A9E69, 0x011AA33F,
+  0x011AB061, 0x011AF93F, 0x011B0069, 0x011B0A3F, 0x011C0061, 0x011C093F, 0x011C0A61, 0x011C373F,
+  0x011C3861, 0x011C3F69, 0x011C4061, 0x011C4169, 0x011C463F, 0x011C5064, 0x011C5A69, 0x011C6D3F,
+  0x011C7069, 0x011C7261, 0x011C903F, 0x011C9261, 0x011CA83F, 0x011CA961, 0x011CB73F, 0x011D0061,
+  0x011D073F, 0x011D0861, 0x011D0A3F, 0x011D0B61, 0x011D373F, 0x011D3A61, 0x011D3B3F, 0x011D3C61,
+  0x011D3E3F, 0x011D3F61, 0x011D4269, 0x011D4361, 0x011D4469, 0x011D4661, 0x011D483F, 0x011D5064,
+  0x011D5A3F, 0x011D6061, 0x011D663F, 0x011D6761, 0x011D693F, 0x011D6A61, 0x011D8F3F, 0x011D9061,
+  0x011D923F, 0x011D9361, 0x011D9769, 0x011D9861, 0x011D993F, 0x011DA064, 0x011DAA3F, 0x011EE061,
+  0x011EF769, 0x011EF93F, 0x011F0061, 0x011F113F, 0x011F1261, 0x011F3B3F, 0x011F3E61, 0x011F4173,
+  0x011F4269, 0x011F5064, 0x011F5A3F, 0x011FB061, 0x011FB13F, 0x011FC069, 0x011FF23F, 0x011FFF69,
+  0x01200061, 0x01239A3F, 0x01240061, 0x01246F3F, 0x01247069, 0x0124753F, 0x01248061, 0x0125443F,
+  0x012F9061, 0x012FF169, 0x012FF33F, 0x01300061, 0x0134303F, 0x01344069, 0x01344161, 0x01344769,
+  0x0134563F, 0x01440061, 0x0146473F, 0x01680061, 0x016A393F, 0x016A4061, 0x016A5F3F, 0x016A6064,
+  0x016A6A3F, 0x016A6E69, 0x016A7061, 0x016ABF3F, 0x016AC064, 0x016ACA3F, 0x016AD061, 0x016AEE3F,
+  0x016AF069, 0x016AF63F, 0x016B0061, 0x016B3069, 0x016B4061, 0x016B4469, 0x016B463F, 0x016B5064,
+  0x016B5A3F, 0x016B5B69, 0x016B623F, 0x016B6361, 0x016B783F, 0x016B7D61, 0x016B903F, 0x016E4075,
+  0x016E606C, 0x016E8069, 0x016E9B3F, 0x016F0061, 0x016F4B3F, 0x016F4F61, 0x016F883F, 0x016F8F61,
+  0x016FA03F, 0x016FE061, 0x016FE269, 0x016FE361, 0x016FE469, 0x016FE53F, 0x016FF061, 0x016FF23F,
+  0x01700061, 0x0187F83F, 0x01880061, 0x018CD63F, 0x018D0061, 0x018D093F, 0x01AFF061, 0x01AFF43F,
+  0x01AFF561, 0x01AFFC3F, 0x01AFFD61, 0x01AFFF3F, 0x01B00061, 0x01B1233F, 0x01B13261, 0x01B1333F,
+  0x01B15061, 0x01B1533F, 0x01B15561, 0x01B1563F, 0x01B16461, 0x01B1683F, 0x01B17061, 0x01B2FC3F,
+  0x01BC0061, 0x01BC6B3F, 0x01BC7061, 0x01BC7D3F, 0x01BC8061, 0x01BC893F, 0x01BC9061, 0x01BC9A3F,
+  0x01BC9C69, 0x01BC9E61, 0x01BC9F69, 0x01BCA03F, 0x01CF0069, 0x01CF2E3F, 0x01CF3069, 0x01CF473F,
+  0x01CF5069, 0x01CFC43F, 0x01D00069, 0x01D0F63F, 0x01D10069, 0x01D1273F, 0x01D12969, 0x01D16573,
+  0x01D16769, 0x01D16D73, 0x01D1733F, 0x01D17B69, 0x01D1EB3F, 0x01D20069, 0x01D2463F, 0x01D2C069,
+  0x01D2D43F, 0x01D2E069, 0x01D2F43F, 0x01D30069, 0x01D3573F, 0x01D36069, 0x01D3793F, 0x01D40075,
+  0x01D41A6C, 0x01D43475, 0x01D44E6C, 0x01D4553F, 0x01D4566C, 0x01D46875, 0x01D4826C, 0x01D49C75,
+  0x01D49D3F, 0x01D49E75, 0x01D4A03F, 0x01D4A275, 0x01D4A33F, 0x01D4A575, 0x01D4A73F, 0x01D4A975,
+  0x01D4AD3F, 0x01D4AE75, 0x01D4B66C, 0x01D4BA3F, 0x01D4BB6C, 0x01D4BC3F, 0x01D4BD6C, 0x01D4C43F,
+  0x01D4C56C, 0x01D4D075, 0x01D4EA6C, 0x01D50475, 0x01D5063F, 0x01D50775, 0x01D50B3F, 0x01D50D75,
+  0x01D5153F, 0x01D51675, 0x01D51D3F, 0x01D51E6C, 0x01D53875, 0x01D53A3F, 0x01D53B75, 0x01D53F3F,
+  0x01D54075, 0x01D5453F, 0x01D54675, 0x01D5473F, 0x01D54A75, 0x01D5513F, 0x01D5526C, 0x01D56C75,
+  0x01D5866C, 0x01D5A075, 0x01D5BA6C, 0x01D5D475, 0x01D5EE6C, 0x01D60875, 0x01D6226C, 0x01D63C75,
+  0x01D6566C, 0x01D67075, 0x01D68A6C, 0x01D6A63F, 0x01D6A875, 0x01D6C169, 0x01D6C26C, 0x01D6DB69,
+  0x01D6DC6C, 0x01D6E275, 0x01D6FB69, 0x01D6FC6C, 0x01D71569, 0x01D7166C, 0x01D71C75, 0x01D73569,
+  0x01D7366C, 0x01D74F69, 0x01D7506C, 0x01D75675, 0x01D76F69, 0x01D7706C, 0x01D78969, 0x01D78A6C,
+  0x01D79075, 0x01D7A969, 0x01D7AA6C, 0x01D7C369, 0x01D7C46C, 0x01D7CA55, 0x01D7CC3F, 0x01D7CE64,
+  0x01D7D864, 0x01D7E264, 0x01D7EC64, 0x01D7F664, 0x01D80069, 0x01DA8C3F, 0x01DA9B69, 0x01DAA03F,
+  0x01DAA169, 0x01DAB03F, 0x01DF006C, 0x01DF0A61, 0x01DF0B6C, 0x01DF1F3F, 0x01DF256C, 0x01DF2B3F,
+  0x01E00061, 0x01E0073F, 0x01E00861, 0x01E0193F, 0x01E01B61, 0x01E0223F, 0x01E02361, 0x01E0253F,
+  0x01E02661, 0x01E02B3F, 0x01E0306C, 0x01E06E3F, 0x01E08F61, 0x01E0903F, 0x01E10061, 0x01E12D3F,
+  0x01E13069, 0x01E13761, 0x01E13E3F, 0x01E14064, 0x01E14A3F, 0x01E14E61, 0x01E14F69, 0x01E1503F,
+  0x01E29061, 0x01E2AE69, 0x01E2AF3F, 0x01E2C061, 0x01E2EC69, 0x01E2F064, 0x01E2FA3F, 0x01E2FF69,
+  0x01E3003F, 0x01E4D061, 0x01E4EC69, 0x01E4F064, 0x01E4FA3F, 0x01E7E061, 0x01E7E73F, 0x01E7E861,
+  0x01E7EC3F, 0x01E7ED61, 0x01E7EF3F, 0x01E7F061, 0x01E7FF3F, 0x01E80061, 0x01E8C53F, 0x01E8C769,
+  0x01E8D73F, 0x01E90075, 0x01E9226C, 0x01E94469, 0x01E94761, 0x01E94869, 0x01E94B61, 0x01E94C3F,
+  0x01E95064, 0x01E95A3F, 0x01E95E69, 0x01E9603F, 0x01EC7169, 0x01ECB53F, 0x01ED0169, 0x01ED3E3F,
+  0x01EE0061, 0x01EE043F, 0x01EE0561, 0x01EE203F, 0x01EE2161, 0x01EE233F, 0x01EE2461, 0x01EE253F,
+  0x01EE2761, 0x01EE283F, 0x01EE2961, 0x01EE333F, 0x01EE3461, 0x01EE383F, 0x01EE3961, 0x01EE3A3F,
+  0x01EE3B61, 0x01EE3C3F, 0x01EE4261, 0x01EE433F, 0x01EE4761, 0x01EE483F, 0x01EE4961, 0x01EE4A3F,
+  0x01EE4B61, 0x01EE4C3F, 0x01EE4D61, 0x01EE503F, 0x01EE5161, 0x01EE533F, 0x01EE5461, 0x01EE553F,
+  0x01EE5761, 0x01EE583F, 0x01EE5961, 0x01EE5A3F, 0x01EE5B61, 0x01EE5C3F, 0x01EE5D61, 0x01EE5E3F,
+  0x01EE5F61, 0x01EE603F, 0x01EE6161, 0x01EE633F, 0x01EE6461, 0x01EE653F, 0x01EE6761, 0x01EE6B3F,
+  0x01EE6C61, 0x01EE733F, 0x01EE7461, 0x01EE783F, 0x01EE7961, 0x01EE7D3F, 0x01EE7E61, 0x01EE7F3F,
+  0x01EE8061, 0x01EE8A3F, 0x01EE8B61, 0x01EE9C3F, 0x01EEA161, 0x01EEA43F, 0x01EEA561, 0x01EEAA3F,
+  0x01EEAB61, 0x01EEBC3F, 0x01EEF069, 0x01EEF23F, 0x01F00069, 0x01F02C3F, 0x01F03069, 0x01F0943F,
+  0x01F0A069, 0x01F0AF3F, 0x01F0B169, 0x01F0C03F, 0x01F0C169, 0x01F0D03F, 0x01F0D169, 0x01F0F63F,
+  0x01F10069, 0x01F13075, 0x01F14A69, 0x01F15075, 0x01F16A69, 0x01F17075, 0x01F18A69, 0x01F1AE3F,
+  0x01F1E669, 0x01F2033F, 0x01F21069, 0x01F23C3F, 0x01F24069, 0x01F2493F, 0x01F25069, 0x01F2523F,
+  0x01F26069, 0x01F2663F, 0x01F30069, 0x01F6D83F, 0x01F6DC69, 0x01F6ED3F, 0x01F6F069, 0x01F6FD3F,
+  0x01F70069, 0x01F7773F, 0x01F77B69, 0x01F7DA3F, 0x01F7E069, 0x01F7EC3F, 0x01F7F069, 0x01F7F13F,
+  0x01F80069, 0x01F80C3F, 0x01F81069, 0x01F8483F, 0x01F85069, 0x01F85A3F, 0x01F86069, 0x01F8883F,
+  0x01F89069, 0x01F8AE3F, 0x01F8B069, 0x01F8B23F, 0x01F90069, 0x01FA543F, 0x01FA6069, 0x01FA6E3F,
+  0x01FA7069, 0x01FA7D3F, 0x01FA8069, 0x01FA893F, 0x01FA9069, 0x01FABE3F, 0x01FABF69, 0x01FAC63F,
+  0x01FACE69, 0x01FADC3F, 0x01FAE069, 0x01FAE93F, 0x01FAF069, 0x01FAF93F, 0x01FB0069, 0x01FB933F,
+  0x01FB9469, 0x01FBCB3F, 0x01FBF064, 0x01FBFA3F, 0x02000061, 0x02A6E03F, 0x02A70061, 0x02B73A3F,
+  0x02B74061, 0x02B81E3F, 0x02B82061, 0x02CEA23F, 0x02CEB061, 0x02EBE13F, 0x02EBF061, 0x02EE5E3F,
+  0x02F80061, 0x02FA1E3F, 0x03000061, 0x03134B3F, 0x03135061, 0x0323B03F, 0x0E010069, 0x0E01F03F,
+  0x10FFFF3F
 };
 
 static const uint64_t utolc[] = {
@@ -5275,11 +5542,12 @@ static const uint64_t utouc[] = {
 };
 
 static const uint64_t ufold[] = {
-  0x0000000000000000ULL, 0x000000B500000307ULL, 0x000000B600000000ULL, 0x0000017FFFFFFEF4ULL,
-  0x0000018000000000ULL, 0x0000034500000074ULL, 0x0000034600000000ULL, 0x000003C200000001ULL,
-  0x000003C300000000ULL, 0x000003D0FFFFFFE2ULL, 0x000003D1FFFFFFE7ULL, 0x000003D200000000ULL,
-  0x000003D5FFFFFFF1ULL, 0x000003D6FFFFFFEAULL, 0x000003D700000000ULL, 0x000003F0FFFFFFCAULL,
-  0x000003F1FFFFFFD0ULL, 0x000003F200000000ULL, 0x000003F5FFFFFFC0ULL, 0x000003F600000000ULL,
+  0x0000000000000000ULL, 0x000000B500000307ULL, 0x000000B600000000ULL, 0x0000013077777700ULL,
+  0x0000013100000000ULL, 0x0000017FFFFFFEF4ULL, 0x0000018000000000ULL, 0x0000034500000074ULL,
+  0x0000034600000000ULL, 0x000003C200000001ULL, 0x000003C300000000ULL, 0x000003D0FFFFFFE2ULL,
+  0x000003D1FFFFFFE7ULL, 0x000003D200000000ULL, 0x000003D5FFFFFFF1ULL, 0x000003D6FFFFFFEAULL,
+  0x000003D700000000ULL, 0x000003F0FFFFFFCAULL, 0x000003F1FFFFFFD0ULL, 0x000003F200000000ULL,
+  0x000003F5FFFFFFC0ULL, 0x000003F600000000ULL, 0x000013A077777700ULL, 0x000013F600000000ULL,
   0x000013F8FFFFFFF8ULL, 0x000013FE00000000ULL, 0x00001C80FFFFE7B2ULL, 0x00001C81FFFFE7B3ULL,
   0x00001C82FFFFE7BCULL, 0x00001C83FFFFE7BEULL, 0x00001C85FFFFE7BDULL, 0x00001C86FFFFE7C4ULL,
   0x00001C87FFFFE7DCULL, 0x00001C88000089C3ULL, 0x00001C8900000000ULL, 0x00001E9BFFFFFFC6ULL,

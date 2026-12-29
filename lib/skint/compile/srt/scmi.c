@@ -94,19 +94,14 @@
 #define ldexp_slow scmi_ldexp_slow
 #define fxgcd_slow scmi_fxgcd_slow
 #define flgcd_slow scmi_flgcd_slow
+#define flrem_slow scmi_flrem_slow
+#define flmlo_slow scmi_flmlo_slow
 #define fxexpt_slow scmi_fxexpt_slow
 #define log10_slow scmi_log10_slow
 #define cons_slow_hreserved scmi_cons_slow_hreserved
+#define arg_fail scmi_arg_fail
+#define string_eq scmi_string_eq
 #define ac_scratch scmi_ac_scratch
-#define msg_not_pair scmi_msg_not_pair
-#define msg_not_proc scmi_msg_not_proc
-#define msg_not_nonzero scmi_msg_not_nonzero
-#define msg_not_number scmi_msg_not_number
-#define msg_not_string scmi_msg_not_string
-#define msg_not_vector scmi_msg_not_vector
-#define msg_not_bytevector scmi_msg_not_bytevector
-#define msg_not_index scmi_msg_not_index
-#define msg_not_box scmi_msg_not_box
 #define box_slow_hreserved scmi_box_slow_hreserved
 #define lmk_slow_hreserved scmi_lmk_slow_hreserved
 #define vmk_slow_hreserved scmi_vmk_slow_hreserved
@@ -146,6 +141,7 @@
    instructions below (lib/scmrt.h is the WCPL-side declaration) */
 #define make_string_payload scmrt_make_string_payload
 #define make_string_payload_raw scmrt_make_string_payload_raw
+#define utf8_next scmrt_utf8_next
 #define string_type scmrt_string_type
 #define make_bytevector_payload scmrt_make_bytevector_payload
 #define make_bytevector_payload_raw scmrt_make_bytevector_payload_raw
@@ -170,6 +166,7 @@
 #define env_entry_payload scmrt_env_entry_payload
 #define argv_entry_payload scmrt_argv_entry_payload
 #define arg_error scmrt_arg_error
+#define rt_is_objptr scmrt_rt_is_objptr
 #define port_type scmrt_port_type
 #endif
 
@@ -187,26 +184,36 @@ typedef uint64_t obj_t;
  * reserving a shadow cell: $r is pure root array again. */
 obj_t ac_scratch[1];
 
-/* static message fragment for $scmrt:arg_error, declared as
-   (data $scmi:msg_not_pair ...) in scmi.mvh; storage lives here
-   in the companion C file, like ac_scratch above */
-const char msg_not_pair[] = "a pair";
-const char msg_not_proc[] = "a procedure";
-const char msg_not_nonzero[] = "a nonzero divisor";
-const char msg_not_number[] = "a number";
-const char msg_not_string[] = "a string";
-const char msg_not_vector[] = "a vector";
-const char msg_not_bytevector[] = "a bytevector";
-const char msg_not_index[] = "an index in range";
-const char msg_not_box[] = "a box, cell, or promise";
+/* What an argument should have been, by the code the checks in scmi.mvh
+   pass to $scmi:fail: the order here is theirs. [cco] */
+static const char *arg_names[] = {
+  "a pair",                             /* 0 */
+  "a procedure",                        /* 1 */
+  "a nonzero divisor",                  /* 2 */
+  "a number",                           /* 3 */
+  "a string",                           /* 4 */
+  "a vector",                           /* 5 */
+  "a bytevector",                       /* 6 */
+  "an index in range",                  /* 7 */
+  "a box, cell, or promise",            /* 8 */
+  "a valid character code",             /* 9 */
+  "a valid length",                     /* 10 */
+  "a character",                        /* 11 */
+  "a byte",                             /* 12 */
+  "a list",                             /* 13 */
+  "a fixnum",                           /* 14 */
+  "a flonum",                           /* 15 */
+  "a flonum in the range of fixnums"    /* 16 */
+};
 
 #if !defined(__WCPL__)
 /* $scmrt services (see above; renamed by the #define block) */
 void *make_string_payload(int32_t len, int32_t fill);
-void *make_string_payload_raw(int32_t len);
+void *make_string_payload_raw(int64_t len);
+int32_t utf8_next(const unsigned char *s, int32_t n, int32_t *pk);
 obj_t string_type(void);
 void *make_bytevector_payload(int32_t len);
-void *make_bytevector_payload_raw(int32_t len);
+void *make_bytevector_payload_raw(int64_t len);
 int32_t char_to_lower(int32_t c);
 obj_t bytevector_type(void);
 void *symbol_to_string(obj_t o);
@@ -218,6 +225,7 @@ void *try_open_output_file(obj_t o);
 void *try_open_binary_input_file(obj_t o);
 void *try_open_binary_output_file(obj_t o);
 void *arg_error(obj_t bad, const char *what);
+int32_t rt_is_objptr(obj_t o);
 void *make_input_string_port(obj_t o);
 void *make_output_string_port(void);
 void *get_output_string_payload(obj_t o);
@@ -236,6 +244,7 @@ obj_t port_type(void);
 
 /* block header: (size<<3) | (mtag<<1) | 1; pairs are size 2, MTAG_PACKED */
 #define SCM_PAIR_HDR ((obj_t)((2 << 3) | (1 << 1) | 1))
+#define SCM_BOX_HDR ((obj_t)((1 << 3) | (1 << 1) | 1))
 
 #define FIXNUM_MIN (-536870912LL)
 #define FIXNUM_MAX (536870911LL)
@@ -305,7 +314,7 @@ static double flo_val(obj_t o)
 static double num_f64(obj_t o)
 {
   if (is_fixnum(o)) return (double)fx_val(o);
-  if (!is_flonum(o)) arg_error(o, msg_not_number);
+  if (!is_flonum(o)) arg_error(o, "a number");
   return flo_val(o);
 }
 
@@ -319,7 +328,7 @@ static int fixnum_range(int64_t v)
 static void zero_divisor(void)
 {
   fprintf(stderr, "scmi: zero divisor\n");
-  abort();
+  exit(1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -388,7 +397,10 @@ obj_t rem_slow(obj_t a, obj_t b)
     return mk_fixnum(fx % fy);
   }
   x = num_f64(a); y = num_f64(b);
-  return mk_flonum(x - trunc(x / y) * y);
+  /* fmod is exact, which x - trunc(x/y)*y is not once the quotient passes
+     2^53.  A zero answer stays positive, as Skint has it. [cco] */
+  x = fmod(x, y);
+  return mk_flonum(x == 0.0 ? 0.0 : x);
 }
 
 /* floored remainder (R7RS modulo, sign of the divisor) */
@@ -403,9 +415,9 @@ obj_t mod_slow(obj_t a, obj_t b)
     return mk_fixnum(fz);
   }
   x = num_f64(a); y = num_f64(b);
-  z = x - trunc(x / y) * y;
+  z = fmod(x, y);
   if (z != 0.0 && ((z < 0.0) != (y < 0.0))) z += y;
-  return mk_flonum(z);
+  return mk_flonum(z == 0.0 ? 0.0 : z);
 }
 
 /* floored quotient: the truncating quotient adjusted down when a
@@ -463,7 +475,9 @@ obj_t ne_slow(obj_t a, obj_t b)
 
 obj_t gmin_slow(obj_t a, obj_t b)
 {
-  obj_t r = num_f64(a) <= num_f64(b) ? a : b;
+  /* [cco] a NaN has to win on either side */
+  double x = num_f64(a);
+  obj_t r = (x <= num_f64(b) || x != x) ? a : b;
   if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
     r = mk_flonum((double)fx_val(r));
   return r;
@@ -471,7 +485,8 @@ obj_t gmin_slow(obj_t a, obj_t b)
 
 obj_t gmax_slow(obj_t a, obj_t b)
 {
-  obj_t r = num_f64(a) >= num_f64(b) ? a : b;
+  double x = num_f64(a);
+  obj_t r = (x >= num_f64(b) || x != x) ? a : b;
   if ((is_flonum(a) || is_flonum(b)) && is_fixnum(r))
     r = mk_flonum((double)fx_val(r));
   return r;
@@ -559,27 +574,41 @@ obj_t atan2_slow(obj_t a, obj_t b)
 
 obj_t fxgcd_slow(obj_t a, obj_t b)
 {
-  /* Skint's walk: gcd(a, b) = gcd(b, a mod b) with floored mod,
-     so the sign follows the last nonzero remainder (fxgcd -6 = -6) */
+  /* never negative, as in Skint, but that the size of the least
+     fixnum is not a fixnum and wraps to it [cco] */
   int64_t x = fx_val(a), y = fx_val(b);
-  while (y) {
-    int64_t r = x % y;
-    if (r != 0 && ((r < 0) != (y < 0))) r += y;
-    x = y; y = r;
-  }
+  if (x < 0) x = -x;
+  if (y < 0) y = -y;
+  while (y) { int64_t r = x % y; x = y; y = r; }
   return mk_fixnum(x);
+}
+
+/* fmod is exact, which x - y * trunc(x / y) is not for a large
+   quotient; that one also loses the sign of a zero, and gives a NaN
+   for an infinite y.  The second adds what Skint's flmlo does. [cco] */
+obj_t flrem_slow(obj_t a, obj_t b)
+{
+  return mk_flonum(fmod(flo_val(a), flo_val(b)));
+}
+
+obj_t flmlo_slow(obj_t a, obj_t b)
+{
+  double y = flo_val(b), z = fmod(flo_val(a), y);
+  if (z != 0.0 && (z < 0.0) != (y < 0.0)) z += y;
+  return mk_flonum(z == 0.0 ? 0.0 : z);
 }
 
 obj_t flgcd_slow(obj_t a, obj_t b)
 {
   double x = fabs(num_f64(a)), y = fabs(num_f64(b));
-  while (y != 0.0) { double t = fmod(x, y); x = y; y = t; }
+  while (y > 0.0) { double t = fmod(x, y); x = y; y = t; } /* [cco] a NaN ends it */
   return mk_flonum(x);
 }
 
 obj_t fxexpt_slow(obj_t a, obj_t b)
 {
   double r;
+  if (fx_val(b) < 0) arg_error(b, "a nonnegative fixnum");
   if (fx_val(a) == 0 && fx_val(b) == 0) return mk_fixnum(0);
   r = pow((double)fx_val(a), (double)fx_val(b));
   if (r == trunc(r) && r >= -536870912.0 && r <= 536870911.0)
@@ -602,11 +631,27 @@ obj_t ldexp_slow(obj_t a, obj_t b)
    operations split an exact i64 total into a high part (returned)
    and a balanced low part in [-2^29, 2^29) (stored in the box),
    at the 30-bit fixnum width: total = high * 2^30 + low. */
-static void box_set(obj_t b, obj_t v) { ((obj_t *)(uintptr_t)b)[0] = v; }
+static obj_t *box_cell(obj_t b)
+{
+  if (!rt_is_objptr(b) || ((obj_t *)(uintptr_t)b)[-1] != SCM_BOX_HDR)
+    arg_error(b, "a box, cell, or promise");
+  return (obj_t *)(uintptr_t)b;
+}
+
+static void box_set(obj_t b, obj_t v) { *box_cell(b) = v; }
+
+/* the argument of the two square roots; the loops below would not end
+   for the unsigned value of a negative one [cco] */
+static uint64_t root_arg(obj_t a)
+{
+  if (!is_fixnum(a) || fx_val(a) < 0)
+    arg_error(a, "a nonnegative exact integer");
+  return (uint64_t)fx_val(a);
+}
 
 obj_t fxsqrt_slow(obj_t a)
 {
-  uint64_t v = (uint64_t)fx_val(a), r = (uint64_t)sqrt((double)v);
+  uint64_t v = root_arg(a), r = (uint64_t)sqrt((double)v);
   while ((r + 1) * (r + 1) <= v) r++;
   while (r * r > v) r--;
   return mk_fixnum((int64_t)r);
@@ -614,7 +659,7 @@ obj_t fxsqrt_slow(obj_t a)
 
 obj_t fxsqrtb_slow(obj_t a, obj_t b)
 {
-  uint64_t v = (uint64_t)fx_val(a), r = (uint64_t)sqrt((double)v);
+  uint64_t v = root_arg(a), r = (uint64_t)sqrt((double)v);
   while ((r + 1) * (r + 1) <= v) r++;
   while (r * r > v) r--;
   box_set(b, mk_fixnum((int64_t)(v - r * r)));
@@ -632,19 +677,19 @@ static int64_t carry_split(int64_t total, obj_t b)
 
 obj_t fxaddc_slow(obj_t a, obj_t b, obj_t box)
 {
-  int64_t carry = fx_val(((obj_t *)(uintptr_t)box)[0]);
+  int64_t carry = fx_val(*box_cell(box));
   return mk_fixnum(carry_split(fx_val(a) + fx_val(b) + carry, box));
 }
 
 obj_t fxsubc_slow(obj_t a, obj_t b, obj_t box)
 {
-  int64_t carry = fx_val(((obj_t *)(uintptr_t)box)[0]);
+  int64_t carry = fx_val(*box_cell(box));
   return mk_fixnum(carry_split(fx_val(a) - fx_val(b) - carry, box));
 }
 
 obj_t fxmulc_slow(obj_t a, obj_t b, obj_t box)
 {
-  int64_t carry = fx_val(((obj_t *)(uintptr_t)box)[0]);
+  int64_t carry = fx_val(*box_cell(box));
   return mk_fixnum(carry_split(fx_val(a) * fx_val(b) + carry, box));
 }
 
@@ -710,7 +755,6 @@ void *cons_slow_hreserved(void *r, void *hp, obj_t car, obj_t cdr)
 /* wrapper's cell 0; payload memory itself is malloc'd in $scmrt    */
 /* (no GC allocation), only the 2-word wrapper comes from $hp.      */
 
-#define SCM_BOX_HDR ((obj_t)((1 << 3) | (1 << 1) | 1))
 #define SCM_NULL_OBJ ((obj_t)13)
 /* imm itag 7 (see scmn.mvh): the end-of-file object */
 #define SCM_EOF_OBJ ((obj_t)29)
@@ -765,6 +809,66 @@ void *box_slow_hreserved(void *r, void *hp, obj_t v)
   w[1] = v;
   hreserved_result(r, w);
   return (void *)w;
+}
+
+/* The cold end of the inline checks: $ds_argerr, which the generator
+   puts in the module, calls this and does not come back. [cco] */
+void *arg_fail(obj_t bad, int32_t code)
+{
+  return arg_error(bad, arg_names[code]);
+}
+
+/* The checks on the arguments of the operations below, whose macros
+   make none of their own: a C call has been made by then, so a test
+   here costs next to nothing. [cco] */
+static int is_block_of(obj_t o, obj_t type)
+{
+  return rt_is_objptr(o) && ((obj_t *)(uintptr_t)o)[-1] == type;
+}
+
+static void ck_string(obj_t o)
+{
+  if (!is_block_of(o, string_type())) arg_error(o, "a string");
+}
+
+/* a length: what cklen in scmi.mvh accepts */
+static int32_t ck_length(obj_t o)
+{
+  int64_t n = is_fixnum(o) ? fx_val(o) : -1;
+  if (n < 0 || n >= 268435455) arg_error(o, "a valid length");
+  return (int32_t)n;
+}
+
+/* an index between lo and hi, hi included */
+static int32_t ck_index(obj_t o, int32_t lo, int32_t hi)
+{
+  int64_t n = is_fixnum(o) ? fx_val(o) : -1;
+  if (n < lo || n > hi) arg_error(o, "an index in range");
+  return (int32_t)n;
+}
+
+static int32_t ck_char(obj_t o)
+{
+  if ((o & (obj_t)0xffffffff000000ffULL) != (obj_t)9)
+    arg_error(o, "a character");
+  return (int32_t)(o >> 8);
+}
+
+static int is_pair(obj_t o)
+{
+  return is_block_of(o, SCM_PAIR_HDR);
+}
+
+/* string=? of two strings */
+int32_t string_eq(obj_t a, obj_t b)
+{
+  int32_t *pa, *pb;
+  ck_string(a);
+  ck_string(b);
+  pa = string_payload(a);
+  pb = string_payload(b);
+  return pa[0] == pb[0]
+         && memcmp(pa + 1, pb + 1, (size_t)pa[0] * 4) == 0;
 }
 
 /* make-list: len (fixnum obj) and fill.  Pre-reserved: 3*len. */
@@ -862,17 +966,21 @@ void *bvlist_slow_hreserved(void *r, void *hp, obj_t b)
 /* make-string: len and fill char objs.  Pre-reserved: 2. */
 void *smk_slow_hreserved(void *r, void *hp, obj_t len, obj_t fill)
 {
-  void *pay = make_string_payload((int32_t)fx_val(len),
-                                  (int32_t)(fill >> 8));
+  int32_t n = ck_length(len);
+  void *pay = make_string_payload(n, ck_char(fill));
   return hreserved_wrap(r, hp, pay, string_type());
 }
 
 /* substring: string, start and end (fixnum objs).  Pre-reserved: 2. */
 void *ssub_slow_hreserved(void *r, void *hp, obj_t s, obj_t b, obj_t e)
 {
-  int32_t *src = string_payload(s);
-  int32_t bb = (int32_t)fx_val(b), n = (int32_t)(fx_val(e) - fx_val(b));
-  int32_t *pay = (int32_t *)make_string_payload_raw(n);
+  int32_t *src, *pay;
+  int32_t bb, n;
+  ck_string(s);
+  src = string_payload(s);
+  bb = ck_index(b, 0, src[0]);
+  n = ck_index(e, bb, src[0]) - bb;
+  pay = (int32_t *)make_string_payload_raw(n);
   if (n > 0) memcpy(pay + 1, src + 1 + bb, (size_t)n * 4);
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
@@ -880,9 +988,15 @@ void *ssub_slow_hreserved(void *r, void *hp, obj_t s, obj_t b, obj_t e)
 /* string-append (binary).  Pre-reserved: 2. */
 void *scat_slow_hreserved(void *r, void *hp, obj_t a, obj_t b)
 {
-  int32_t *pa = string_payload(a), *pb = string_payload(b);
-  int32_t n = pa[0], m = pb[0];
-  int32_t *pay = (int32_t *)make_string_payload_raw(n + m);
+  int32_t *pa, *pb, *pay;
+  int32_t n, m;
+  ck_string(a);
+  ck_string(b);
+  pa = string_payload(a);
+  pb = string_payload(b);
+  n = pa[0];
+  m = pb[0];
+  pay = (int32_t *)make_string_payload_raw((int64_t)n + m);
   if (n > 0) memcpy(pay + 1, pa + 1, (size_t)n * 4);
   if (m > 0) memcpy(pay + 1 + n, pb + 1, (size_t)m * 4);
   return hreserved_wrap(r, hp, (void *)pay, string_type());
@@ -903,9 +1017,13 @@ void *scat_slow_hreserved(void *r, void *hp, obj_t a, obj_t b)
 void *sappn_slow_hreserved(void *r, void *hp, void *slots, int32_t n)
 {
   obj_t *sv = (obj_t *)slots;
-  int32_t total = 0, at = 0, i;
+  int64_t total = 0;
+  int32_t at = 0, i;
   int32_t *pay;
-  for (i = 0; i < n; i++) total += string_payload(sv[i])[0];
+  for (i = 0; i < n; i++) {
+    ck_string(sv[i]);
+    total += string_payload(sv[i])[0];
+  }
   pay = (int32_t *)make_string_payload_raw(total);
   for (i = 0; i < n; i++) {
     int32_t *ps = string_payload(sv[i]);
@@ -922,7 +1040,13 @@ void *lstr_slow_hreserved(void *r, void *hp, obj_t l)
   obj_t t = l;
   int32_t n = 0, i;
   int32_t *pay;
-  while (t != SCM_NULL_OBJ) { n++; t = pair_cdr(t); }
+  /* a circular list stops at the longest string there can be */
+  while (is_pair(t) && n < 268435455) {
+    ck_char(pair_car(t));
+    n++;
+    t = pair_cdr(t);
+  }
+  if (t != SCM_NULL_OBJ) arg_error(l, "a list");
   pay = (int32_t *)make_string_payload_raw(n);
   for (i = 0; i < n; i++) {
     pay[1 + i] = (int32_t)(pair_car(l) >> 8);
@@ -934,9 +1058,12 @@ void *lstr_slow_hreserved(void *r, void *hp, obj_t l)
 /* string-downcase.  Pre-reserved: 2. */
 void *sdwn_slow_hreserved(void *r, void *hp, obj_t s)
 {
-  int32_t *src = string_payload(s);
-  int32_t n = src[0], i;
-  int32_t *pay = (int32_t *)make_string_payload_raw(n);
+  int32_t *src, *pay;
+  int32_t n, i;
+  ck_string(s);
+  src = string_payload(s);
+  n = src[0];
+  pay = (int32_t *)make_string_payload_raw(n);
   /* the Unicode simple lowercase mapping, not an ASCII fold [cco] */
   for (i = 0; i < n; i++) pay[1 + i] = char_to_lower(src[1 + i]);
   return hreserved_wrap(r, hp, (void *)pay, string_type());
@@ -950,41 +1077,29 @@ void *sdwn_slow_hreserved(void *r, void *hp, obj_t s)
    allocated and filled in exactly the shape below, so this is the same
    algorithm in C rather than a different one.
 
-   The decode is unvalidated, which is what it replaces and what Skint
-   does: its own udecode (n_unicode.c) is documented as detecting no
-   errors whatsoever at all, and the clib classified a lead byte the
-   same way, by the three thresholds 128/224/240.  The one difference
-   is the bound below: a sequence truncated at the end index stops
-   there instead of reading past it.  Pre-reserved: 2. [cco] */
+   A malformed byte becomes U+FFFD, as in Skint's newsdatan.
+   Pre-reserved: 2. [cco] */
 void *s8tos_slow_hreserved(void *r, void *hp, obj_t b, obj_t s, obj_t e)
 {
   const unsigned char *src =
     (const unsigned char *)(void *)(string_payload(b) + 1);
   int32_t bb = (int32_t)fx_val(s), ee = (int32_t)fx_val(e);
-  int32_t i, n = 0, len;
+  int32_t i, n = 0, len, k;
   int32_t *pay;
-  for (i = bb; i < ee; ) {
-    uint32_t c = src[i];
-    i += (c < 128) ? 1 : (c < 224) ? 2 : (c < 240) ? 3 : 4;
+  for (i = bb; i < ee; i += k) {
+    k = 1;
+    if (src[i] >= 0x80) utf8_next(src + i, ee - i, &k);
     n++;
   }
   pay = (int32_t *)make_string_payload_raw(n);
-  i = bb;
-  for (len = 0; len < n && i < ee; len++) {
-    uint32_t c = src[i++];
-    if (c < 128) {
-      pay[1 + len] = (int32_t)c;
+  for (len = 0, i = bb; i < ee; len++) {
+    if (src[i] < 0x80) {
+      pay[1 + len] = (int32_t)src[i++];
     } else {
-      /* the lead byte's own bits, then six from each continuation
-         byte -- the masks Skint's udecode uses, which agree with the
-         subtractions the Scheme did on every well-formed sequence */
-      int32_t k = (c < 224) ? 1 : (c < 240) ? 2 : 3;
-      uint32_t v = (c < 224) ? (c & 0x1f) : (c < 240) ? (c & 0x0f) : (c & 7);
-      while (k-- > 0 && i < ee) v = (v << 6) | (src[i++] & 0x3f);
-      pay[1 + len] = (int32_t)v;
+      pay[1 + len] = utf8_next(src + i, ee - i, &k);
+      i += k;
     }
   }
-  pay[0] = len;                 /* equals n unless the input was bad */
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
 
@@ -992,7 +1107,8 @@ void *ssto8_slow_hreserved(void *r, void *hp, obj_t s, obj_t b, obj_t e)
 {
   int32_t *src = string_payload(s);
   int32_t bb = (int32_t)fx_val(b), ee = (int32_t)fx_val(e);
-  int32_t i, total = 0, at = 0;
+  int32_t i, at = 0;
+  int64_t total = 0;
   int32_t *raw;
   unsigned char *pay;
   for (i = bb; i < ee; i++) {
@@ -1026,7 +1142,7 @@ void *ssto8_slow_hreserved(void *r, void *hp, obj_t s, obj_t b, obj_t e)
    Pre-reserved: 2. */
 void *bvnew_slow_hreserved(void *r, void *hp, obj_t len)
 {
-  void *pay = make_bytevector_payload((int32_t)fx_val(len));
+  void *pay = make_bytevector_payload(ck_length(len));
   return hreserved_wrap(r, hp, pay, bytevector_type());
 }
 
@@ -1149,7 +1265,7 @@ void *strn_slow_hreserved(void *r, void *hp, void *slots, int32_t n)
   obj_t *sv = (obj_t *)slots;
   int32_t *pay = (int32_t *)make_string_payload_raw(n);
   int32_t i;
-  for (i = 0; i < n; i++) pay[1 + i] = (int32_t)(sv[i] >> 8);
+  for (i = 0; i < n; i++) pay[1 + i] = ck_char(sv[i]);
   return hreserved_wrap(r, hp, (void *)pay, string_type());
 }
 

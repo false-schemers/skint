@@ -552,7 +552,7 @@
      (and (andmap exp-removable-if-dead? rands)
           (exp-removable-if-dead? body))]
     [letcc-exp (id body) (exp-removable-if-dead? body)]
-    [withcc-exp (cont-exp exp) (andapp exp-removable-if-dead? cont-exp exp)]
+    [withcc-exp (cont-exp exp) #f] ; a jump is not a dead value [cco]
     [else #f]))
 
 (define (beta-substitute exp hold-cps-invariants? hold-lifting-invariants?)
@@ -576,6 +576,22 @@
       [let-exp (ids rands body)
        (and (andmap bs-ref-transparent? rands) (bs-ref-transparent? body))]
       [else #f]))
+  ;; a value that includes a new procedure.  It may not move into a lambda,
+  ;; which makes a new one at every call: (eq? p p) has to hold for a p bound
+  ;; outside of it.  To the operator position it may, being called and not
+  ;; compared. [cco]
+  (define (bs-makes-procedure? exp)
+    (variant-case exp
+      [lambda-exp (ids body) #t]
+      [ilambda-exp (ids id body) #t]
+      [lambda*-exp (arities lambdas) #t]
+      [if-exp (t h e) (or (bs-makes-procedure? h) (bs-makes-procedure? e))]
+      [let-exp (ids rands body)
+       (or (bs-makes-procedure? body) (ormap bs-makes-procedure? rands))]
+      [else #f]))
+  (define (bs-may-move? id rand body)
+    (not (and (var-captured-in-exp? id body) (bs-makes-procedure? rand)
+              (not (var-only-applied-in-exp? id body)))))
   (define (bs-removable-if-dead? exp)
     (variant-case exp
       [quote-exp (obj) #t]
@@ -589,7 +605,7 @@
       [let-exp (ids rands body)
        (and (andmap bs-removable-if-dead? rands) (bs-removable-if-dead? body))]
       [letcc-exp (id body) (bs-removable-if-dead? body)]
-      [withcc-exp (c e) (andapp bs-removable-if-dead? c e)]
+      [withcc-exp (c e) #f] ; as above
       [else #f]))
   (define (bs-arg-of-application? id body)
     (define (one? e) (and (var-exp? e) (eq? id (var-exp->id e))))
@@ -677,7 +693,7 @@
                    (cond [(= 0 refc)
                           (if (bs-removable-if-dead? rand) (skip substs) (pass id rand))]
                          [(= 1 refc)
-                          (if (or (bs-ref-transparent? rand)
+                          (if (or (and (bs-ref-transparent? rand) (bs-may-move? id rand body))
                                   (and (not hold-cps-invariants?)
                                        (bs-arg-of-application? id body)))
                               (skip (cons (list id rand) substs)) (pass id rand))]

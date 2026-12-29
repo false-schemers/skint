@@ -62,6 +62,7 @@ char* ttygetln(const char *prompt, cbuf_t *pcb)
       if (wbuf[rc-1] == L'\n') break;
     }
   }
+  cballoc(pcb, sizeof(wchar_t)); /* [cco] a line without a newline needs room for the L'\0' below */
   /* note: all allocation is done in pcb, which is reused */
   if (total == 0) { 
     return NULL;
@@ -579,11 +580,9 @@ char *ttygetln(const char *prompt, cbuf_t *pcb)
     res = g_rl.readline(prompt);
     if (!res) return NULL;
     if (g_rl.add_history && res[0] != 0) g_rl.add_history(res);
-    assert(buf == pcb->buf);
-    strncpy(buf, res, bufsz); buf[bufsz] = 0;
+    /* [cco] readline's line can be of any length */
+    { size_t n = strlen(res); memcpy(cballoc(cbclear(pcb), n), res, n); }
     free(res);
-    pcb->fill = pcb->buf + strlen(buf);
-    assert(pcb->fill < pcb->end);
     cbputc('\n', pcb);
     return cbdata(pcb);
   }
@@ -668,18 +667,15 @@ static int ttctl(ctlop_t op, ttfile_t *tp, ...) {
       return 0;
     } break;
     case CTLOP_RDLN: {
-      va_list args; int c, n, **pd;
+      va_list args; int c, **pd;
       va_start(args, tp); 
       pd = va_arg(args, int **);
       c = ttgetch(tp);
       if (c == EOF) {
         *pd = NULL;
       } else {
-        char *s; ttungetch(c, tp);
-        s = tp->next; n = (int)(tp->cb.fill - s);
-        if (n > 0 && s[n-1] == '\n') --n;
-        *pd = newsdatan(s, n);
-        tp->next = tp->cb.fill;
+        ttungetch(c, tp);
+        *pd = nextline(&tp->next, tp->cb.fill);
       }  
       va_end(args);
       return 0;

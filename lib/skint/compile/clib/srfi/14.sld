@@ -4,9 +4,7 @@
   (import 
    (scheme base) (scheme char) (scheme case-lambda)
    (skint ivset) (only (skint hidden) immediate-hash)
-   ;; DS: fx names are served by the (skint fx) shadow library --
-   ;; fxfmar in particular has no DS prim and is a library procedure
-   ;; there; importing it from (skint) would hit an unsupported prim.
+   ;; DS: fx names are served by the (skint fx) shadow library
    (only (skint fx) fx+ fxmodulo fx<=? fx>=? fxfmar))
   
   (export

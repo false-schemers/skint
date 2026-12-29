@@ -95,9 +95,10 @@
           ;; ...), are matched by NAME: without those bindings in scope the
           ;; escape is not recognised.  body is a core form, which a library
           ;; body does not have unless it says so.  [cco]
-          (only (skint) string->id id->string body
+          (only (skint) string->id id->string body fixnum? flonum?
             void list* list-head string-position directory-separator)
           (only (skint hidden)
+            immediate-hash
             ;; the expander
             xpand xpand-call xpand-define-library xpand-import
             xpand-integrable xpand-labels

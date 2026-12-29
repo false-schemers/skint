@@ -70,6 +70,9 @@
 #ifndef M_LN2
 #define M_LN2 0.693147180559945309417232121458176568
 #endif
+#ifndef M_LN10
+#define M_LN10 2.302585092994045684017991454684364208
+#endif
 #ifndef M_PI_LN2
 #define M_PI_LN2 4.53236014182719380962768294571666681
 #endif
@@ -134,7 +137,9 @@ typedef struct {              /* type descriptor */
 
 #define hpushptr(p, pt, l)    (hreserve(2, l), *--hp = (obj)(p), *--hp = (obj)(pt), (obj)(hp+1))   
 #define block_bsz(s)          ((s) + 1) /* 1 extra word to store block size and mtag */
-#define hreserve(n, l)        ((hp < cxg_heap + (n)) ? hp = cxm_hgc(r, r+(l), hp, n) : hp)
+/* [cco] a difference, for cxg_heap + n can wrap around where pointers have 32 bits */
+#define hneedsgc(hp, n)       ((hp) - cxg_heap < (ptrdiff_t)(n))
+#define hreserve(n, l)        (hneedsgc(hp, n) ? hp = cxm_hgc(r, r+(l), hp, n) : hp)
 #define block_len(p)          size_from_obj(((obj*)(p))[-1])
 #define block_ref(p, i)       (((obj*)(p))[i])
 
@@ -384,6 +389,7 @@ extern cxtype_t *STRING_NTAG;
 #define sdatalen(d) ((d)[0])
 #define string_len(o) sdatalen(string_data(o))
 #define string_chars(o) ((const char*)(sdatachars(string_data(o))))
+#define string_has_nul(o) (strlen(string_chars(o)) != (size_t)sdatacspan(string_data(o)))
 #ifdef OPT_UNICODE
 #include "opt/n_unicode.h"
 #else /* ascii representation block */
@@ -401,6 +407,8 @@ extern int *mapsdata(const int *d, int (*f)(int));
 extern int sdatacmp(const int *d1, const int *d2);
 extern int sdatacmp_ci(const int *d1, const int *d2);
 extern unsigned long sdatahash(const int *d);
+extern int *sdatasplice(int *d, int i, const int *d1); /* updated d or NULL */
+extern int *listsdata(obj l); /* from a list of chars; NULL if too long */
 /* string procedures */
 #ifdef NDEBUG
   #define string_refp(o, i) (string_chars(o)+(i))
@@ -424,6 +432,8 @@ extern int *stringrcat(int sc, obj pso[]);
 #define uadvance(sp, n) ((sp) + (n))
 #define umemchr memchr
 #define uungetch(c, pcb, next) ((next)-1)
+/* the char before s, which is moved back to it; see udecode_back */
+#define unextc_back(s) (*(unsigned char *)--(s))
 #define ufputc fputc
 #define ucbputc cbputc
 /* char ops */
@@ -464,7 +474,7 @@ extern cxtype_t *BYTEVECTOR_NTAG;
 #define bytevector_bytes(o) (bvdatabytes(bytevector_data(o)))
 #define bytevector_type(o) (bvdatatype(bytevector_data(o)))
 #define hbytevector_obj(l, s) hpushptr(s, BYTEVECTOR_NTAG, l)
-static int is_byte(obj o) { return (fixnum_obj(0) <= o && o <= fixnum_obj(255)); } 
+static int is_byte(obj o) { return is_fixnum(o) && fixnum_obj(0) <= o && o <= fixnum_obj(255); } 
 #define byte_obj(x) fixnum_obj((unsigned char)(x))
 #ifdef NDEBUG
   #define get_byte(o) ((unsigned char)get_fixnum(o))
@@ -710,9 +720,9 @@ static void oportputc(int c, obj o) {
   cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o);
   assert(vt); vt->putch(c, pp);
 }
-static void oportputs(const char *s, obj o) {
-  cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o);
-  assert(vt); while (*s) vt->putch(unextc(s), pp); /* chars to text port */
+static void oportputs(const char *s, int n, obj o) { /* n bytes: a string may contain a null */
+  cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o); const char *e = s + n;
+  assert(vt); while (s < e) vt->putch(unextc(s), pp); /* chars to text port */
 }
 static void oportwrite(const unsigned char *s, int n, obj o) {
   cxtype_oport_t *vt = oportvt(o); void *pp = oportdata(o);
@@ -749,6 +759,8 @@ extern int oportputsimple(obj x, obj p, int disp);
 extern int oportputcircular(obj x, obj p, int disp);
 extern int oportputshared(obj x, obj p, int disp);
 
+/* [cco] strtod for decimal digits only; leaves *ep at str for anything else */
+extern double strtodec(const char *str, char **ep);
 /* 'generic' writer for flonums; returns 0 or -1 on invalid radix */
 extern int wrdn(double n, int radix, int mode, int prc, int (*pf)(int, void*), void *pd);
 /* floating-point formatter wit support for radices 10, 2, 4, 8, 16 */

@@ -90,10 +90,11 @@ scmrt: stack overflow: 64513 words of a 65536-word stack;
 ```
 
 Every transfer that pushes a frame compares the stack pointer it is about to
-pass against a limit one red zone of 1024 words short of the end, so the
-report comes before anything is written past the segment. `apply` checks its
-own frame before spreading the argument list, because that is the one frame
-whose size the argument count decides rather than the code generator.
+pass against a limit, and the runtime raises the limit in steps until it is one
+red zone short of the end. So the report comes before anything is written past
+the segment. The red zone is 1024 words, and a procedure whose frame is larger
+checks it on entry. `apply` checks its own frame before spreading the argument
+list, because its size depends on the list.
 
 `(cp-features)` → *list of symbols*
 
@@ -280,6 +281,16 @@ length prints however many of its pairs carry labels, as does a vector of any
 width. The two scans that find the shared structure stop at the same depth, so
 the labels and the walk agree about what was reached.
 
+#### How large a call or a literal can be
+
+A call written in the program can have 1000 arguments, and one with more is
+refused when the module is built. The limit applies to a call of a primitive
+such as `list` too. `apply` can pass more, as many as the stack has room for.
+
+A literal can be nested 1000 levels deep, and a deeper one is refused when the
+module is built. A list or a vector of any length is one level, but each pair of
+an improper list is a level of its own.
+
 #### Argument counts
 
 A call whose argument count does not match the procedure is refused when the module
@@ -340,8 +351,28 @@ library that exports such a macro should bind the literal and export it.
 
 #### Errors
 
-A compiled program reports a non-recoverable error and exits with a non-zero
-status. Error reporting is not a contract: do not depend on the wording.
+There are two kinds of errors.
+
+Where R7RS says that an error is signaled, a compiled program raises an object,
+and `guard` and `with-exception-handler` can catch it. These are a file that
+cannot be opened or deleted (`file-error?`), text that `read` cannot parse
+(`read-error?`), `error`, `raise`, and a handler of `raise` that returns. If
+nothing catches the object, the program reports it and exits with a non-zero
+status.
+
+Where R7RS says that it is an error, a compiled program reports it and exits
+with a non-zero status, and the program cannot catch this. The operations on
+pairs, lists, vectors, strings, characters, bytevectors, symbols, ports and
+boxes check the types of their arguments, and that an index or a length is in
+range. So do the numeric operations, the `fx` and `fl` ones included. An
+operation whose result is not used may be left out together with its check. A
+program that runs out of memory exits in the same way.
+
+Error reporting is not a contract: do not depend on the wording.
+
+Some checks are stricter than Skint's. `length`, `append` and `apply` report an
+improper list, where Skint takes the pairs up to the last one. A search in a
+circular list for something that is not in it does not end, in either.
 
 ### Limitations compared to Skint
 

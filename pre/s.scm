@@ -877,9 +877,11 @@
 ; (string-downcase s)
 ; (string-foldcase s)
 
+; [cco] string-ref and string-set! have to count characters from the start of
+; a non-ASCII string, so a loop over a string goes through a list instead:
+; string->list, list->string, substring, and string-splice! take one pass each
 (define (substring->list str start end)
-  (let loop ([i (fx- end 1)] [l '()])
-    (if (fx<? i start) l (loop (fx- i 1) (cons (string-ref str i) l)))))
+  (%string->list1 (substring str start end)))
 
 (define %string->list
   (case-lambda
@@ -895,13 +897,8 @@
 
 (define (substring-copy! to at from start end)
   (let ([limit (fxmin end (fx+ start (fx- (string-length to) at)))])
-    (if (fx<=? at start)
-        (do ([i at (fx+ i 1)] [j start (fx+ j 1)]) 
-          [(fx>=? j limit)]
-          (string-set! to i (string-ref from j)))
-        (do ([i (fx+ at (fx- (fx- end start) 1)) (fx- i 1)] [j (fx- limit 1) (fx- j 1)])
-          [(fx<? j start)]
-          (string-set! to i (string-ref from j))))))
+    (when (fx<? start limit)
+      (string-splice! to at (substring from start limit)))))
 
 (define string-copy!
   (case-lambda
@@ -916,7 +913,8 @@
      [(str start end) (substring str start end)]))
 
 (define (substring-fill! str c start end)
-  (do ([i start (fx+ i 1)]) [(fx>=? i end)] (string-set! str i c)))
+  (when (fx<? start end)
+    (string-splice! str start (make-string (fx- end start) c))))
 
 (define string-fill!
   (case-lambda
@@ -924,14 +922,8 @@
      [(str c start) (substring-fill! str c start (string-length str))]
      [(str c start end) (substring-fill! str c start end)]))
 
-(define (substring-vector-copy! to at from start end)
-  (let ([limit (fxmin end (fx+ start (fx- (vector-length to) at)))])
-    (do ([i at (fx+ i 1)] [j start (fx+ j 1)]) 
-      [(fx>=? j limit) to]
-      (vector-set! to i (string-ref from j)))))
-
 (define (substring->vector str start end)
-  (substring-vector-copy! (make-vector (fx- end start)) 0 str start end))
+  (list->vector (substring->list str start end)))
 
 (define string->vector
   (case-lambda
@@ -1020,14 +1012,8 @@
      [(vec x start) (subvector-fill! vec x start (vector-length vec))]
      [(vec x start end) (subvector-fill! vec x start end)]))
 
-(define (subvector-string-copy! to at from start end)
-  (let ([limit (fxmin end (fx+ start (fx- (string-length to) at)))])
-    (do ([i at (fx+ i 1)] [j start (fx+ j 1)]) 
-      [(fx>=? j limit) to]
-      (string-set! to i (vector-ref from j)))))
-
 (define (subvector->string vec start end)
-  (subvector-string-copy! (make-string (fx- end start)) 0 vec start end))
+  (list->string (subvector->list vec start end)))
 
 (define vector->string
   (case-lambda
@@ -1209,14 +1195,11 @@
 ; as of map, that if multiple returns occur from them the values returned by
 ; earlier returns are not mutated.  So the filled buffer may not BE the result:
 ; a continuation captured inside p re-enters the loop and writes over what the
-; first return already handed back.  substring and vector-append each copy in
-; one builtin, which is what makes the rule cheap to keep here; see
-; doc/internals/notes.md, note 20.
+; first return already handed back.  vector-append copies in one builtin, which
+; is what makes the rule cheap to keep here; see doc/internals/notes.md, note 20.
 (define (string-map p s . s*)
   (if (null? s*)
-      (let* ([len (string-length s)] [res (make-string len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (substring res 0 len)]
-           (string-set! res i (p (string-ref s i)))))
+      (list->string (%map1 p (%string->list1 s)))
       (list->string (apply map p (map string->list (cons s s*))))))
 
 (define (vector-map p v . v*)
@@ -1228,8 +1211,7 @@
 
 (define (string-for-each p s . s*)
   (if (null? s*) 
-      (let ([len (string-length s)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len)] (p (string-ref s i))))
+      (%for-each1 p (%string->list1 s))
       (apply for-each p (map string->list (cons s s*)))))
 
 (define (vector-for-each p v . v*)
@@ -1701,17 +1683,17 @@
 ; (%read-ahead fold-case? p) +
 
 (define (read-substring! str start end p)
-  (let loop ([i start])
-    (if (fx>=? i end) (fx- i start)
-        (let ([c (read-char p)])
-          (cond [(eof-object? c) (if (fx=? i start) c (fx- i start))]
-                [else (string-set! str i c) (loop (fx+ i 1))])))))
+  (let ([s (read-substring (fxmax 0 (fx- end start)) p)])
+    (if (eof-object? s) s
+        (begin (string-splice! str start s) (string-length s)))))
 
 (define (read-substring k p)
-  (let ([str (make-string k)])
-    (let ([r (read-substring! str 0 k p)])
-      (if (eof-object? r) r
-          (if (fx=? r k) str (substring str 0 r))))))
+  (let loop ([i 0] [l '()])
+    (if (fx>=? i k) (list->string (reverse! l))
+        (let ([c (read-char p)])
+          (cond [(not (eof-object? c)) (loop (fx+ i 1) (cons c l))]
+                [(fx=? i 0) c]
+                [else (list->string (reverse! l))])))))
 
 (define read-string!
   (case-lambda
@@ -2039,7 +2021,7 @@
 
   (define (sub-read-numerical-list p ts)
     (when (and (memq ts '(u32 s32 u64 s64 c64 c128)) (not opt-tower))
-      (r-error p "unsupported numerical vector type" name))
+      (r-error p "unsupported numerical vector type" ts))
     (unless (eq? (read-char p) #\()
       (r-error p (format "invalid ~avector syntax" ts)))
     ;; [cco] iterative for the reason sub-read-list above is
@@ -2155,7 +2137,7 @@
 ; (flush-output-port (p (current-output-port)))
 
 (define (write-substring from start end p)
-  (do ([i start (fx+ i 1)]) [(fx>=? i end)] (write-char (string-ref from i) p)))
+  (%write-string1 (substring from start end) p))
 
 (define write-string
   (case-lambda

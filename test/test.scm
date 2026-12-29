@@ -312,6 +312,29 @@
 
 (test 255.0 (string->number (number->string 255.0 16) 16))
 
+; the fewest digits that read back as the same number
+(test '("9.2" "9.95" "8.41" "0.07" "100.0" "1e21" "1e23" "-9.2" "0.3333333333333333")
+      (map number->string (list 9.2 9.95 8.41 0.07 100.0 1e21 1e23 -9.2 (/ 1.0 3))))
+(test '("5e-324" "1.234e-310" "2.2250738585072014e-308" "1.7976931348623157e308" "-0.0")
+      (map number->string (list 5e-324 1.234e-310 2.2250738585072014e-308 1.7976931348623157e308 -0.0)))
+
+; no number has a null character in it
+(test '(#f #f #f #f) (map string->number '("1\x0;" "1\x0;2" "1.5\x0;x" "\x0;")))
+
+; parity and parts of flonums
+(define (fails? th) (call/cc (lambda (k) (with-exception-handler (lambda (e) (k #t)) (lambda () (th) #f)))))
+(test '(#f #f #t #f) (map even? '(5e-324 -5e-324 1e300 3.0)))
+(test '(#f #f #t) (map odd? '(5e-324 -5e-324 3.0)))
+(test '(1.0 -3.0 3.0 0.0) (map numerator '(0.5 -0.75 3.0 0.0)))
+(test '(2.0 4.0 1.0 1.0) (map denominator '(0.5 -0.75 3.0 0.0)))
+(test '(#t #t) (map (lambda (f) (nan? (f +nan.0))) (list numerator denominator)))
+
+; only a character code makes a character, only characters make a string
+(test '(#t #t #t) (map (lambda (n) (fails? (lambda () (integer->char n)))) '(-1 1114112 536870911)))
+(test #t (fails? (lambda () (list->string (list #\a 5)))))
+(test "abc" (list->string (list #\a #\b #\c)))
+(test "" (list->string '()))
+
 (test #f (not 3))
 
 (test #f (not (list 3)))
@@ -2196,6 +2219,20 @@
 (test #t (eof-object? (read-line (open-input-string ""))))
 (test "abc" (read-line (open-input-string "abc")))
 (test "abc" (read-line (open-input-string "abc\ndef\n")))
+; a line ends with a linefeed, a return, or both
+(define (all-lines p)
+  (let loop ((r '()))
+    (let ((l (read-line p))) (if (eof-object? l) (reverse r) (loop (cons l r))))))
+(test '("ab" "cd" "ef" "" "g" "" "h") (all-lines (open-input-string "ab\rcd\r\nef\n\ng\r\r\nh\r")))
+(test '("ab" #\c "cd") 
+  (let* ((p (open-input-string "ab\r\ncd")) (l1 (read-line p)) (c (peek-char p))) (list l1 c (read-line p))))
+; a null is a character like any other
+(test '(3 0 1) 
+  (let* ((s (string #\a (integer->char 0) #\b)) (p (open-input-string (string-append s "\nc"))) (l (read-line p)))
+    (list (string-length l) (char->integer (string-ref l 1)) (string-length (read-line p)))))
+(test 6 
+  (let ((s (string #\a (integer->char 0) #\b)) (p (open-output-string)))
+    (write-string s p) (display s p) (string-length (get-output-string p))))
 
 (test #t (eof-object? (read-string 3 (open-input-string ""))))
 (test "abc" (read-string 3 (open-input-string "abcd")))
@@ -3329,6 +3366,23 @@
 ; completely static quasiquote - entire structure is literal
 (define (foo-8) `(1 2 (3 4) 5))
 (test #t (eq? (foo-8) (foo-8))) ; entire structure is shared
+
+; string mutators and converters
+(define (mutated s f) (let ((s (string-copy s))) (f s) s))
+(test "axyde" (mutated "abcde" (lambda (s) (string-copy! s 1 "wxyz" 1 3))))
+(test "aabcd" (mutated "abcde" (lambda (s) (string-copy! s 1 s 0 4))))
+(test "bcdee" (mutated "abcde" (lambda (s) (string-copy! s 0 s 1))))
+(test "ab--e" (mutated "abcde" (lambda (s) (string-fill! s #\- 2 4))))
+(test "abcde" (mutated "abcde" (lambda (s) (string-fill! s #\- 2 2))))
+(test '((#\b #\c) #(#\b #\c) "bc")
+  (list (string->list "abcd" 1 3) (string->vector "abcd" 1 3) (vector->string #(#\a #\b #\c #\d) 1 3)))
+(test '("ab" "c" #t) (let ((p (open-input-string "abc"))) (let* ((a (read-string 2 p)) (b (read-string 9 p))) (list a b (eof-object? (read-string 1 p))))))
+(test '("AB" (#\b #\a)) (let ((r '())) (string-for-each (lambda (c) (set! r (cons c r))) "ab") (list (string-map char-upcase "ab") r)))
+
+; an underscore is not a pattern variable, so it may be repeated under an ellipsis
+(define-syntax seconds-of (syntax-rules () ((_ (_ x) ...) (list x ...))))
+(test '(2 4) (seconds-of (1 2) (3 4)))
+(test '() (seconds-of))
 
 
 (test-end)

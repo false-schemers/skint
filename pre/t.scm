@@ -569,7 +569,7 @@
 (define (xpand-withcc tail env)
   (if (list2+? tail)
       (list 'withcc (xpand #f (car tail) env)
-        (xpand-body (cdr tail) env) #f)
+        (xpand-body (cdr tail) env #f))
       (x-error "improper withcc form" (cons 'withcc tail))))
 
 (define (preprocess-define head tail) ;=> (id sexp) or (sexp) for idless
@@ -824,8 +824,6 @@
 
   (define (pat-literal? id) (memq id pat-literals))
 
-  (define (not-pat-literal? id) (not (pat-literal? id)))
-
   (define (ellipsis-pair? x)
     (and (pair? x) (ellipsis? (car x))))
 
@@ -852,6 +850,9 @@
     (and (id? x) (not (pat-literal? x))
          (eq? (mac-env x 'peek) 
               (name-lookup *root-name-registry* s (lambda (n) (list 'ref s))))))
+
+  ; [cco] underscore matches anything and binds nothing, so it is not a variable
+  (define (pat-var? id) (not (or (pat-literal? id) (underscore? id))))
 
   ; List-ids returns a list of the non-ellipsis ids in a pattern or template for which 
   ; (pred? id) is true.  If include-scalars is false, we only include ids that are
@@ -910,7 +911,7 @@
                     [seq-len (fx- sexp-len tail-len)]
                     [sexp-tail (if (negative? seq-len) (fail) (list-tail sexp seq-len))]
                     [seq (list-head sexp seq-len)]
-                    [vars (list-ids (car pat) #t not-pat-literal?)])
+                    [vars (list-ids (car pat) #t pat-var?)])
                (define (match1 sexp)
                  (map cdr (match (car pat) sexp '() esc?)))
                (append
@@ -935,7 +936,7 @@
         nl))
 
     (define ellipsis-vars
-      (list-ids pat #f not-pat-literal?))
+      (list-ids pat #f pat-var?))
 
     (define (list-ellipsis-vars subtpl)
       (list-ids subtpl #t (lambda (id) (memq id ellipsis-vars))))
@@ -1875,7 +1876,7 @@
   (let ([l (string->list filename)])
     (cond [(null? l) #f]
           [(memv (car l) '(#\\ #\/)) #f]
-          [(and (> (length l) 3) (char-alphabetic? (car l)) (eqv? (cadr l) #\:) (eqv? (caddr l) #\\)) #f]
+          [(and (> (length l) 3) (char-alphabetic? (car l)) (eqv? (cadr l) #\:) (memv (caddr l) '(#\\ #\/))) #f]
           [else #t])))
 
 (define (file-resolve-relative-to-base-path filename basepath)
@@ -3135,7 +3136,7 @@
    [help           "-h" "--help" #f               "Display this help"]
 ))
 
-(define *skint-version* "0.8.6")
+(define *skint-version* "0.8.7")
 
 (define (implementation-version) *skint-version*)
 (define (implementation-name) "SKINT")

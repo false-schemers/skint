@@ -675,7 +675,10 @@ the re-entered pass writes into the buffer BEFORE it reaches the return, so by
 then the damage is done.  The copy has to happen on the way out, every time.
 
 The multi-sequence paths needed nothing: they already go through map, which
-note 16 fixed.  That is why vector-map over two vectors was right while
+note 16 fixed.  string-map over one string has since joined them: a string that
+is not ASCII has no constant-time string-ref or string-set!, so its loop took
+quadratic time, and on an ASCII string the list costs nothing measurable.  That
+is why vector-map over two vectors was right while
 vector-map over one was not.  The clib copy in clib/scheme/base.sld takes the
 same two expressions, where substring is a builtin and vector-append an
 ordinary definition, so the vector copy costs a pass there.
@@ -748,6 +751,11 @@ entry.  Rather than teach the back end to emit a variadic comparison wrapper,
 the twelve residuals chain pairwise in Scheme, which keeps every call to the
 builtin binary: it inlines as the primitive and no wrapper is synthesized at
 all.
+
+The `fx` and `fl` comparisons came later and do have such a wrapper,
+`ds-cmpfold-unit`.  A chain in Scheme takes its arguments as a list, and these
+take none or one as well, so every call through a variable would build it.  The
+wrapper walks the arguments where they are.
 
 ### [23] display has to label cycles too
 
@@ -1118,12 +1126,15 @@ about 1.6 times the size; the 5000-clause case is still 367 s, because its cost
 is ds-compile-program and not the dedup.  The default is untouched, so every
 module compiled before this is byte-identical after it.
 
-What was deliberately not done: indexing the two lookups in ds-canon-map.  That
-is the real fix and it would keep the dedup, but the keys are lowered trees
-rather than strings, so it needs a structural hash and a hash table this library
-does not have -- and the shapes that would benefit are generated, not written.
-The measurement is here so the decision can be made on numbers rather than
-again from scratch.
+Indexing the two lookups in ds-canon-map was first left undone, on the ground
+that the shapes that would benefit are generated, not written.  That was wrong:
+a program of fifty small tests spent more than half of its compile there.  Both
+lookups go through a vector of buckets now, by ds-tree-hash, a structural hash
+of the lowered tree.  The groups are still kept in a list as well, because their
+order decides the names, so the module is byte-identical to the one the plain
+lookups gave.  A cond of 1200 clauses takes 13.6 s where it took 24.4 s,
+measured together with skomp -S.  The passes are still seven, and stop at the
+same cap.
 
 ### [31] A closed port is both directions and both types
 
@@ -1247,6 +1258,16 @@ The other is that equal? now refuses depths between 4096 and the 60000 it used t
 That is a real narrowing, accepted because the limit must hold in every build and because
 the data in that range is generated or adversarial.  The named remedy is a heap-based
 comparer in Scheme over %equal, which is what these primitives are for.
+
+There were two gaps.  equal? keeps a table of the shared objects it has met, and an object below
+the cut is not in it.  Looking one up answered that the pair had been seen before and was equal, so
+two different structures compared as #t.  An object missing from the table now gives -1.
+
+The loader of code and data relied on the check of the VM stack, on which it keeps its work.  With
+the 8 MB reserve that check comes first for most shapes, at 20000 to 50000 levels, but not for all: an
+improper list of 50000 overflowed the C stack of an optimised Windows build, and lists nested 20000 deep
+that of an unoptimised one, which can read 16000.  `RDS_MAX_DEPTH` is 12000, and the instructions fail
+beyond it.
 
 ### [33] file-exists? asks whether a file is there, not whether it opens
 
@@ -1608,3 +1629,168 @@ nodes, but it is an error and ends the `read`.
 
 The compiled reader has the same procedure.  It imports its names one by one, and `=>` has to
 be among them: without it `cond` does not recognize the clause and answers the procedure.
+
+### [43] The top limb of a negated divisor
+
+`opt/n_tower.c`, `bnz_dmod`.
+
+The division shifts the divisor until its top bit is set, multiplies divisor and dividend by
+one factor so that the divisor comes close to a power of 2^32, and stores the divisor negated.
+The factor depends on the top limb.  If that limb is `ffffffff`, the factor is a plain power
+of 2^32, and the divisor only gets a zero limb below it before it is negated.
+
+Negation turns a top limb of `ffffffff` into 0 when some limb below it is not zero, and then
+the limb is dropped.  If all the limbs below are zero, it turns into 1 and has to be kept.  The
+branch dropped it in both cases, and the dividend was stored over it.  The estimate of the
+quotient was then far too small.  The loop that corrects the estimate by one at a time expects
+no more than three steps, so it stopped at its assertion, or without assertions ran for as long
+as the difference was large.
+
+The divisors concerned are the products of 2^32 - 1 and a power of two that take more than one
+limb, such as `#xFFFFFFFF00000000`.
+
+### [44] What rounding an operand leaves out
+
+`opt/n_tower.c`, `bnrresid`, `powdr`, `powrd`, `exprd`, `realmix`.
+
+A power magnifies the error of its operands.  If the base is rounded to a double first, its
+relative error is multiplied by the exponent.  If the exponent is rounded, the error is
+multiplied by the logarithm of the result, which can be as large as 700.  A result can then be
+several hundred units off in the last place although `pow` itself is accurate.
+
+`bnrresid` computes what the rounding left out.  For an exact x and the double m next to it,
+it returns r such that x = m * (1 + r).  The difference is taken in exact arithmetic, so r is
+accurate to a double's precision.  `pow(m, y)` is then multiplied by e^(y * r), which for a
+small argument is 1 + y * r.  `powdr` does this for an exact exponent, and `powrd` for an exact
+base and optionally the exponent as well.  `exprd` does it for `exp` of a ratio.
+
+`powrd` also takes a base outside the range of a double.  Such a base is split into a mantissa
+and a power of two, 2^e.  The product e * y has to be exact, because its fraction goes into the
+result.  It is computed in two parts, with y split at 24 bits.
+
+`realmix` handles an operation on a flonum and an exact number outside the range of a flonum.
+Converting the exact number first gives an infinity or a zero, and then `(* 1e-300 (expt 10
+400))` is an infinity instead of 1e100.  If the flonum is finite, the operation is done in
+exact arithmetic and the result is rounded.  If the flonum is an infinity, a NaN, or a zero
+that multiplies or divides, only the sign of the exact number matters.
+
+### [45] How many digits a flonum is written with
+
+`n.c`, `dntostr`, and its copy in `srt/scmrt.c`.
+
+`number->string` has to use the fewest digits that read back as the same number.  The digits
+come from the C library: a flonum is printed with `%.15g`, then with 16 and with 17 digits, until
+`strtod` returns the same number.  An algorithm that produces the shortest digits directly is
+large and needs bignums, which a towerless build does not have.
+
+The search used to start at 16 digits.  Between 8 and 10 the doubles are further apart than the
+decimals with 16 digits, so the decimal nearest to the double 9.2 is 9.199999999999999.  It reads
+back as 9.2, and the search ended there.  A decimal of up to 15 digits always survives the way
+to a normal double and back (`DBL_DIG`), so if there is one, `%.15g` finds it.  A subnormal has
+fewer bits, and for it the search starts at one digit.
+
+Some powers of two, such as 2^-24, are still written with 17 digits where 16 are enough.  Below a
+power of two the doubles are twice as close as above it.  The nearest decimal with 16 digits
+can fall below and not read back, while the next one above does.
+
+### [46] The root before the power
+
+`opt/n_tower.c`, `bnctrypow`, `bnrtrypow`.
+
+An exact power with a rational exponent b/a is computed as the a-th root and then the b-th power
+of it.  The other order gives a wrong answer for complex numbers.  The principal value of
+x^(b/a) has the angle b/a * arg(x).  If the power is taken first, its angle is reduced to
+(-pi, pi], and the root divides the reduced angle.  When b * arg(x) lies outside this range, the
+result is another one of the a roots.  For example, `(expt -7+24i 3/2)` is -117+44i, and the
+other order gave 117-44i.
+
+The root is also the smaller number, so this order is faster.  If there is no rational root,
+the power is not computed at all.
+
+### [47] A real has no imaginary part
+
+`opt/n_tower.c`, `gnumadd`, `gnumsub`, `gnummul`, `gnumdiv`.
+
+A real operand must not be turned into a complex number with the imaginary part 0.0.  The added
+zero has a sign, and it can change the sign of a zero in the result: -5 + (1.0-0.0i) became
+-4.0+0.0i, and 2.0 * (-2.0+0.0i) became -4.0-0.0i.  A negative real part with a zero imaginary part
+is on the branch cut of `sqrt` and `log`, where the sign of the zero selects the side.  So
+the square root of the product was -2.0i for one order of the operands and +2.0i for the other.
+
+The tower therefore applies the real to each part by itself.  This also lets `realmul` and the others
+handle an exact number beyond the range of a double.
+
+In the product of two complex numbers the full formula comes first.  The shortcuts for a zero part
+are used only if it gives a NaN, that is, if a zero met an infinity.
+
+### [48] The checks in compiled code
+
+`lib/skint/compile/srt/scmi.mvh`, `$fail` and the `ck` macros; `srt/scmi.c`, `ck_string` and the
+others; `cups-dsmarv.scm`, `$ds_argerr`.
+
+A compiled operation checks an argument if a wrong one could make it read or write memory it does
+not own, or make an object that is not one.  The program then prints the argument and exits with 1.
+The `fx` and `fl` operations check their arguments too, although a wrong one could only give them a
+wrong number.
+
+This is for the errors a program cannot catch.  Where R7RS says that an error is signaled, the
+library raises an object in Scheme, and must not reach a check on the way.  The reader did: at the
+end of the input it passed the eof object to `list->string`.
+
+A check has to cost little where it succeeds, which is always.  Four things keep it cheap.
+
+The failing branch is a tail call.  An ordinary call there would need a frame, and the C compiler
+saves and restores registers for the frame on every pass through the function, whether the call
+is made or not.  A tail call is a jump only if both functions have the same signature.  So the
+reporter, `$ds_argerr`, is a function of the generated module with the signature of its units, and
+receives the wrong object in the place of `$ac` and the code of the message in the place of
+`$nargs`.  `ds-stack-guard` in the generator has the measurements behind this.
+
+An index needs one comparison for its type and its range.  A fixnum v is stored as 4v + 3, with
+zeros in the high half.  Subtracting 3 and rotating right by 2 gives v for a fixnum that is not
+negative, and a number greater than any length for every other object.
+
+An operation that calls C is checked in C, after the call has been made.
+
+An operand of an `fx` or `fl` operation is not checked if its type is known.  These operations are a
+few instructions long, and it is not the instructions of the checks that cost.  With them the C
+compiler finds a function too large to inline into itself, and a loop that ran in registers goes
+through the frame: a loop over flonums took a third longer.  So the generator finds the types
+(`ds-infer-types!`).  A variable has a type if all that is ever bound to it has the type, and for the
+parameters of a procedure that is only called, never used as a value, all the calls are known.
+Variables that are assigned have no type.  In numeric loops this leaves almost no checks, and the
+times are the same as without any.
+
+The programs of the R7RS benchmarks became about one percent smaller with these checks, as the ordinary
+calls they replaced had taken more room.  Their times did not grow, except for a loop
+that copies a file by characters, where the tests of the port and the character add about a
+nanosecond for each.
+
+### [49] What the collector finds above the live part of the stack
+
+`lib/skint/compile/srt/scmrt.c`, `stack_mark`, `stack_more` and `collect`; `cups-dsmarv.scm`,
+`ds-stack-guard`, `ds-note-extent!` and `$ds_overflow`.
+
+Compiled code raises `$sp` over the slots of a call before it has written all of them, and a
+collection can happen in between.  The collector then takes a slot that has not been written for a
+live one.  A frame is cleared when it is made, but these slots are above it, and hold what an earlier
+and deeper call left there.  That can be a pointer to an object that has moved since, and following it
+damages whatever is there now.  It takes a deep call, two collections and then a call with
+several arguments, so ordinary programs seldom showed it.
+
+So `collect` clears the stack above the live part.  Clearing all of it would touch 64 MB each time.
+Stopping at the first long run of zeros is not safe: calls of decreasing depth can leave such a run
+with old pointers above it.  The collector has to know how high the stack has been.
+
+The guard at each transfer supplies that at no cost.  It compared `$sp` with a constant near the end of
+the stack, and now compares it with `stack_limit`, which starts low.  When `$sp` passes the limit, the
+guard transfers to `$ds_overflow`, which calls `stack_more`.  That either reports the overflow or raises
+the limit by a step, and `$ds_overflow` then makes the transfer that was wanted.  Nothing above the
+limit has been written, except by the frame that starts just below it.  `collect` clears from the live
+part to the limit plus one frame, and lowers the limit again.  The benchmarks run in the same
+time as before.
+
+One frame past the limit has to fit in the red zone of 1024 words.  Two things keep it so.  A call has
+at most 1000 arguments, `ds-max-args`.  And the generator records how far above its base each procedure
+writes; one that goes further than the red zone allows checks the stack on entry.  `apply` makes a
+check of its own.

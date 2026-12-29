@@ -31,6 +31,12 @@ static void enctab_ref(int i, obj *pword, const char **penc, int *petyp);
 static obj *rds_intgtab(obj *r, obj *sp, obj *hp);
 static obj *rds_stox(obj *r, obj *sp, obj *hp);
 static obj *rds_stoc(obj *r, obj *sp, obj *hp);
+/* [cco] how deep code and data may be nested when they are loaded: doc/internals/notes.md [32] */
+#ifndef RDS_MAX_DEPTH           /* lower it for a target with less stack than 8 MB */
+#define RDS_MAX_DEPTH 12000
+#endif
+/* how many elements and blocks are open, and whether the reading stopped at the limit */
+static int rds_depth = 0, rds_deep = 0;
 static obj *init_modules(obj *r, obj *sp, obj *hp);
 obj *close0(obj *r, obj *sp, obj *hp);
 
@@ -117,7 +123,7 @@ obj *close0(obj *r, obj *sp, obj *hp);
        while (n__-- > 0) *--dp__ = *--sp__; } while(0)
 #define objmove(dst, src, cnt) \
   do { int n__ = (cnt); obj *dp__ = (dst), *sp__ = (src); \
-       if (dp__ > sp__) { dp__ += n__, sp__ += n; while (n__-- > 0) *--dp__ = *--sp__; } \
+       if (dp__ > sp__) { dp__ += n__, sp__ += n__; while (n__-- > 0) *--dp__ = *--sp__; } \
        else if (dp__ < sp__) while (n__-- > 0) *dp__++ = *sp__++; } while(0)
 #endif
 
@@ -181,13 +187,13 @@ static void _sck(obj *s) {
  } while (0)
 /* reserving heap memory inside instructions */
 #define hp_reserve(n) do { \
- if (unlikely(hp < cxg_heap + (n))) { \
+ if (unlikely(hneedsgc(hp, n))) { \
    unload_ac(); unload_ip();   \
    hp = cxm_hgc(r, sp, hp, n); \
    reload_ac(); reload_ip();   \
  } } while (0)
 #define hp_reserve_inline(n) \
- ((hp < cxg_heap + (n)) \
+ (hneedsgc(hp, n) \
  ? (unload_ac(), unload_ip(), hp = cxm_hgc(r, sp, hp, (n)), reload_ac(), reload_ip(), hp) \
  : hp)
 #define hp_pushptr(p, pt) \
@@ -230,6 +236,8 @@ typedef obj* regcall (*ins_t)(IPARAMS);
 #define gonexti()     musttail return ((ins_from_obj(*ip))(IARGS1))
 #define unwindi(c)    return (unload_ac(), unload_ip(), rd = (c), hp)
 #define check_sp()    if (unlikely(sp > (obj*)rz)) fail("stack overflow")
+/* [cco] to use before n words, any number of them, are put at address p of the stack */
+#define check_room(p, n) if (unlikely((n) > (obj*)rz - (p))) fail("stack overflow")
 #ifdef VM_MUSTTAIL_GUARANTEE
   #define callsubi()  check_sp(); reload_ip(); gonexti()
   #define retfromi()  reload_ip(); gonexti()
@@ -603,8 +611,10 @@ define_instruction(gset) {
 }
 
 define_instruction(appl) {
-  int n, i; obj l = spop(), t = l;
-  for (n = 0; is_pair(t); t = pair_cdr(t)) ++n; sgrow(n);
+  int n, i; obj l = spop(), t = l; ptrdiff_t room = (obj*)rz - sp;
+  /* [cco] the count stops past the room there is, so a circular list ends here too */
+  for (n = 0; is_pair(t) && n <= room; t = pair_cdr(t)) ++n;
+  check_room(sp, n); sgrow(n);
   for (i = 0; i < n; ++i, l = pair_cdr(l)) sref(i) = pair_car(l);
   ckx(ac); rd = ac; rx = fixnum_obj(0);
   ac = fixnum_obj(n); /* argc */
@@ -645,7 +655,7 @@ define_instruction(rcmv) {
   if (is_unit(val)) { /* (values) in improper context */
     ac = fixnum_obj(0);
   } else if (is_tuple(val)) { /* (values a1 a2 ...) in improper context */
-    int n = tuple_len(val), i;
+    int n = tuple_len(val), i; check_room(sp, n);
     for (i = n-1; i >= 0; --i) spush(tuple_ref(val, i));
     ac = fixnum_obj(n);
   } else { /* regular single value */ 
@@ -783,9 +793,9 @@ define_instruction(rck) {
     obj *ks = &procedure_ref(rd, 2), *ke = ks + n;
     if (ke-ks > 3 && *--ke == fixnum_obj(0) && *--ke == cx_callmv_adapter_closure) {
       obj *sb = r + VM_REGC;
+      check_room(sb, (ke - ks) - 1 + c); 
       rd = *--ke; rx = fixnum_obj(0); n = (int)(ke - ks); /* cns */
       /* arrange stack as follows: [ks..ke] [arg ...] */
-      assert((cxg_rend - cxg_regs - VM_REGC) > n + c);
       if (c) objmove(sb+n, sp-c, c);
       objcpy(sb, ks, n);
       sp = sb+n+c; callsubi();
@@ -1264,6 +1274,18 @@ define_instruction(sput) {
   gonexti();
 }
 
+/* (string-splice! to at from): the characters of from replace as many of to [cco] */
+define_instruction(sspl) {
+  obj x = spop(), y = spop(); int *d;
+  cks(ac); ckk(x); cks(y);
+  if (get_fixnum(x) > string_len(ac)) failtype(x, "valid start string index");
+  if (string_len(y) > string_len(ac) - get_fixnum(x)) failtype(y, "string that fits");
+  d = sdatasplice((int *)string_data(ac), (int)get_fixnum(x), string_data(y));
+  if (unlikely(!d)) fail("combined string is too long");
+  set_native(ac, STRING_NTAG, d);
+  gonexti();
+}
+
 define_instruction(ssub) {
   obj x = spop(), y = spop(); int is, ie, *d; 
   cks(ac); ckk(x); ckk(y); 
@@ -1330,7 +1352,7 @@ define_instruction(sapp) {
   /* special arrangement for handcoded proc */
   if (!o) o = ac; n = get_fixnum(o);
   d = stringrcat(n, sp-n);
-  if (!d) { for (i = 0; i < n; ++i) cks(sref(i)); fail("non-string argument"); }
+  if (!d) { for (i = 0; i < n; ++i) cks(sref(i)); fail("combined string is too long"); }
   sdrop(n); ac = hp_string_obj(d);
   gonexti();
 }
@@ -1340,6 +1362,7 @@ define_instruction(sapp2) {
   obj x = spop(), y = spop(); int *d; 
   cks(x); cks(y);
   d = catsdata(string_data(x), string_data(y));
+  if (!d) fail("combined string is too long");
   ac = hp_string_obj(d);
   gonexti();
 }
@@ -1424,6 +1447,7 @@ define_instruction(bapp) {
   if (!o) o = ac; c = get_fixnum(o);
   for (n = 0, a = 0; a < c; ++a) {
     obj b = sref(a); ckb(b);
+    if (bytevector_len(b) > FIXNUM_MAX - n) fail("combined bytevector is too long");
     n += bytevector_len(b);
   }
   d = allocbytevector(n);
@@ -1455,25 +1479,27 @@ define_instruction(nvecp) {
 }
 
 define_instruction(nmk) {
-  int t, n, *v; obj x = spop(); cki(ac); ckk(x);
+  int t, n, z = 1, *v; obj x = spop(); cki(ac); ckk(x);
   t = get_fixnum(ac), n = get_fixnum(x);
   switch (t) {
     case 0: case 1: break; /* u8/s8 */
-    case 2: case 3: n *= 2; break; /* u16/s16 */
+    case 2: case 3: z = 2; break; /* u16/s16 */
 #ifdef OPT_TOWER    
-    case 4: case 5: n *= 4; break; /* u32/s32 */
-    case 6: case 7: n *= 8; break; /* u64/s64 */
+    case 4: case 5: z = 4; break; /* u32/s32 */
+    case 6: case 7: z = 8; break; /* u64/s64 */
 #endif    
-    case 10: n *= sizeof(float); break; /* f32 */
-    case 11: n *= sizeof(double); break; /* f64 */
+    case 10: z = sizeof(float); break; /* f32 */
+    case 11: z = sizeof(double); break; /* f64 */
 #ifdef OPT_TOWER    
-    case 14: n *= sizeof(float)*2; break; /* c64 */
-    case 15: n *= sizeof(double)*2; break; /* c128 */
+    case 14: z = sizeof(float)*2; break; /* c64 */
+    case 15: z = sizeof(double)*2; break; /* c128 */
 #endif    
     case 32: t += n % 8; n = (n+7)/8; break; /* bit */
     default: failtype(ac, "numerical vector type");
   }
-  v = makebytevector(n, 0); bvdatatype(v) = t;
+  /*[cco] the size in bytes has to fit an int, with room for the header */
+  if (n > (INT_MAX-64)/z) failtype(x, "valid numerical vector length");
+  v = makebytevector(n*z, 0); bvdatatype(v) = t;
   ac = hp_bytevector_obj(v); 
   gonexti();
 }
@@ -1515,34 +1541,34 @@ define_instruction(nget) {
       ac = fixnum_obj(*(int8_t*)&bytevector_ref(ac, i));
     } break;
     case 2: { /* u16 */
-      if (i*2 >= l) failtype(x, "valid u16vector index");
+      if (i >= l/2) failtype(x, "valid u16vector index");
       ac = fixnum_obj(*(uint16_t*)&bytevector_ref(ac, i*2));
     } break;
     case 3: { /* s16 */
-      if (i*2 >= l) failtype(x, "valid s16vector index");
+      if (i >= l/2) failtype(x, "valid s16vector index");
       ac = fixnum_obj(*(int16_t*)&bytevector_ref(ac, i*2));
     } break;
 #ifdef OPT_TOWER
     case 4: { uint32_t v; /* u32 */
-      if (i*4 >= l) failtype(x, "valid u32vector index");
+      if (i >= l/4) failtype(x, "valid u32vector index");
       v = *(uint32_t*)&bytevector_ref(ac, i*4);
       if (v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(ulltobn(v));
     } break;
     case 5: { int32_t v; /* s32 */
-      if (i*4 >= l) failtype(x, "valid s32vector index");
+      if (i >= l/4) failtype(x, "valid s32vector index");
       v = *(int32_t*)&bytevector_ref(ac, i*4);
       if (FIXNUM_MIN <= v && v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(lltobn(v));
     } break;
     case 6: { uint64_t v; /* u64 */
-      if (i*8 >= l) failtype(x, "valid u64vector index");
+      if (i >= l/8) failtype(x, "valid u64vector index");
       v = *(uint64_t*)&bytevector_ref(ac, i*8);
       if (v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(ulltobn(v));
     } break;
     case 7: { int64_t v; /* s64 */
-      if (i*8 >= l) failtype(x, "valid s64vector index");
+      if (i >= l/8) failtype(x, "valid s64vector index");
       v = *(int64_t*)&bytevector_ref(ac, i*8);
       if (FIXNUM_MIN <= v && v <= FIXNUM_MAX) ac = fixnum_obj((long)v);
       else ac = hp_bignum_obj(lltobn(v));
@@ -1550,14 +1576,14 @@ define_instruction(nget) {
 #endif
     case 10: { /* f32 */
       double f;
-      if (i*(int)sizeof(float) >= l) failtype(x, "valid f32vector index");
+      if (i >= l/(int)sizeof(float)) failtype(x, "valid f32vector index");
       f = *(float*)&bytevector_ref(ac, i*sizeof(float));
       if (f != f) f = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       ac = hp_flonum_obj(f); /* may trigger gc */
     } break;
     case 11: { /* f64 */
       double f;
-      if (i*(int)sizeof(double) >= l) failtype(x, "valid f64vector index");
+      if (i >= l/(int)sizeof(double)) failtype(x, "valid f64vector index");
       f = *(double*)&bytevector_ref(ac, i*sizeof(double));
       if (f != f) f = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       ac = hp_flonum_obj(f); /* may trigger gc */
@@ -1565,7 +1591,7 @@ define_instruction(nget) {
 #ifdef OPT_TOWER
     case 14: { /* c64 */
       float *p; double re, im; fatnum4_t f4;
-      if (i*(int)sizeof(float)*2 >= l) failtype(x, "valid c64vector index");
+      if (i >= l/((int)sizeof(float)*2)) failtype(x, "valid c64vector index");
       p = (float*)&bytevector_ref(ac, i*sizeof(float)*2); re = p[0], im = p[1]; 
       if (re != re) re = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       if (im != im) im = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
@@ -1574,7 +1600,7 @@ define_instruction(nget) {
     } break;
     case 15: { /* c128 */
       double *p, re, im; fatnum4_t f4;
-      if (i*(int)sizeof(double)*2 >= l) failtype(x, "valid c64vector index");
+      if (i >= l/((int)sizeof(double)*2)) failtype(x, "valid c128vector index");
       p = (double*)&bytevector_ref(ac, i*sizeof(double)*2); re = p[0], im = p[1]; 
       if (re != re) re = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
       if (im != im) im = HUGE_VAL + -HUGE_VAL; /* canonical NaN */
@@ -1610,12 +1636,12 @@ define_instruction(nput) {
     } break;
     case 2: { long v; cki(y); v = get_fixnum(y);
       if (v < 0 || v > 65535) failtype(y, "valid u16 value");
-      if (i*2 >= l) failtype(x, "valid u16vector index");
+      if (i >= l/2) failtype(x, "valid u16vector index");
       *(uint16_t*)&bytevector_ref(ac, i*2) = (uint16_t)v;
     } break;
     case 3: { long v; cki(y); v = get_fixnum(y);
       if (v < -32768 || v > 32767) failtype(y, "valid s16 value");
-      if (i*2 >= l) failtype(x, "valid s16vector index");
+      if (i >= l/2) failtype(x, "valid s16vector index");
       *(int16_t*)&bytevector_ref(ac, i*2) = (int16_t)v;
     } break;
 #ifdef OPT_TOWER
@@ -1623,37 +1649,37 @@ define_instruction(nput) {
       if (is_fixnum(y)) { v = get_fixnum(y); err = v < 0; ullv = (uint64_t)v; }
       else if (is_bignum(y)) { ullv = bntoull(get_bignum(y)); err = !ullv || ullv > UINT32_MAX; }
       if (err) { errno = 0; failtype(y, "valid u32 value"); }
-      if (i*4 >= l) failtype(x, "valid u32vector index");
+      if (i >= l/4) failtype(x, "valid u32vector index");
       *(uint32_t*)&bytevector_ref(ac, i*4) = (uint32_t)ullv;
     } break;
     case 5: { long v; int64_t llv; int err = 1;
       if (is_fixnum(y)) { v = get_fixnum(y); err = 0; llv = (int64_t)v; }
       else if (is_bignum(y)) { llv = bntoll(get_bignum(y)); err = !llv || llv < INT32_MIN || llv > INT32_MAX; }
       if (err) { errno = 0; failtype(y, "valid s32 value"); }
-      if (i*4 >= l) failtype(x, "valid s32vector index");
+      if (i >= l/4) failtype(x, "valid s32vector index");
       *(int32_t*)&bytevector_ref(ac, i*4) = (int32_t)llv;
     } break;
     case 6: { long v; uint64_t ullv; int err = 1;
       if (is_fixnum(y)) { v = get_fixnum(y); err = v < 0; ullv = (uint64_t)v; }
       else if (is_bignum(y)) { ullv = bntoull(get_bignum(y)); err = !ullv; }
       if (err) { errno = 0; failtype(y, "valid u64 value"); }
-      if (i*8 >= l) failtype(x, "valid u64vector index");
+      if (i >= l/8) failtype(x, "valid u64vector index");
       *(uint64_t*)&bytevector_ref(ac, i*8) = ullv;
     } break;
     case 7: { long v; int64_t llv; int err = 1;
       if (is_fixnum(y)) { v = get_fixnum(y); err = 0; llv = (int64_t)v; }
       else if (is_bignum(y)) { llv = bntoll(get_bignum(y)); err = !llv; }
       if (err) { errno = 0; failtype(y, "valid s64 value"); }
-      if (i*8 >= l) failtype(x, "valid s64vector index");
+      if (i >= l/8) failtype(x, "valid s64vector index");
       *(int64_t*)&bytevector_ref(ac, i*8) = llv;
     } break;
 #endif
     case 10: { double f; ckj(y); f = get_flonum(y); 
-      if (i*(int)sizeof(float) >= l) failtype(x, "valid f32vector index");
+      if (i >= l/(int)sizeof(float)) failtype(x, "valid f32vector index");
       *(float*)&bytevector_ref(ac, i*sizeof(float)) = (float)f;
     } break;
     case 11: { double d; ckj(y); d = get_flonum(y);
-      if (i*(int)sizeof(double) >= l) failtype(x, "valid f64vector index");
+      if (i >= l/(int)sizeof(double)) failtype(x, "valid f64vector index");
       *(double*)&bytevector_ref(ac, i*sizeof(double)) = d;
     } break;
 #ifdef OPT_TOWER
@@ -1667,12 +1693,12 @@ define_instruction(nput) {
       }
       if (t == 14) {
         float *pf; if (err) failtype(y, "valid c64 value");
-        if (i*(int)sizeof(float)*2 >= l) failtype(x, "valid c64vector index");
+        if (i >= l/((int)sizeof(float)*2)) failtype(x, "valid c64vector index");
         pf = (float*)&bytevector_ref(ac, i*sizeof(float)*2);
         pf[0] = (float)re; pf[1] = (float)im;
       } else {
         double *pf; if (err) failtype(y, "valid c128 value");
-        if (i*(int)sizeof(double)*2 >= l) failtype(x, "valid c128vector index");
+        if (i >= l/((int)sizeof(double)*2)) failtype(x, "valid c128vector index");
         pf = (double*)&bytevector_ref(ac, i*sizeof(double)*2);
         pf[0] = re; pf[1] = im;
       }
@@ -1697,6 +1723,8 @@ define_instruction(lton) {
   obj l = ac, x = spop(); int t, sz;
   int n = 0, i; cki(x); t = get_fixnum(x);
   while (is_pair(l)) { l = pair_cdr(l); ++n; } cku(l);
+  /*[cco] the size in bytes has to fit an int, with room for the header */
+  if (n > (INT_MAX-64)/16) fail("list is too long for a numerical vector");
   switch (t) {
     case 0: case 1: sz = n*1; break; /* u8/s8 */
     case 2: case 3: sz = n*2; break; /* u16/s16 */
@@ -1713,7 +1741,8 @@ define_instruction(lton) {
     case 32: sz = (n+7)/8; t += n%8; break; /* bit */
     default: failtype(x, "numerical vector type");
   }
-  l = ac; ac = hp_bytevector_obj(allocbytevector(sz));
+  /*[cco] the allocation may collect garbage: the list has to be on the stack */
+  spush(ac); ac = hp_bytevector_obj(allocbytevector(sz)); l = spop();
   bytevector_type(ac) = t;
   for (i = 0; i < n; ++i, l = pair_cdr(l)) {
     obj y = pair_car(l);
@@ -1909,6 +1938,7 @@ define_instruction(vapp) {
   if (!o) o = ac; c = get_fixnum(o);
   for (n = 0, a = 0; a < c; ++a) {
     obj v = sref(a); ckv(v);
+    if (vector_len(v) > FIXNUM_MAX - n) fail("combined vector is too long");
     n += vector_len(v);
   }
   hp_reserve(vector_bsz(n));
@@ -1925,8 +1955,10 @@ define_instruction(vapp2) {
   /* specialized version of vapp; both args on stack */
   obj x = sref(0), y = sref(1); int n1, n2, n;
   ckv(x); ckv(y);
-  n1 = vector_len(x), n2 = vector_len(y), n = n1 + n2;
-  hp_reserve(vector_bsz(n));
+  n1 = vector_len(x), n2 = vector_len(y);
+  if (n2 > FIXNUM_MAX - n1) fail("combined vector is too long");
+  n = n1 + n2;
+  hp_reserve(vector_bsz(n)); x = sref(0); y = sref(1); /* [cco] it may have moved them */
   /* NB: vector_ref fails to return pointer to empty vector's start */
   hp -= n2; if (n2) objcpy(hp, &vector_ref(y, 0), n2);
   hp -= n1; if (n1) objcpy(hp, &vector_ref(x, 0), n1);
@@ -1972,11 +2004,12 @@ define_instruction(ltob) {
 }
 
 define_instruction(stol) {
-  obj l = null_obj(); int n;
+  obj l = null_obj(); int n; const char *s;
   cks(ac); n = string_len(ac);
   hp_reserve(pair_bsz()*n);
+  s = string_chars(ac) + sdatacspan(string_data(ac));
   while (n > 0) {
-    *--hp = l; *--hp = char_obj(string_get(ac, n-1));
+    *--hp = l; *--hp = char_obj(unextc_back(s));
     l = hend_pair();
     --n;
   }
@@ -1985,16 +2018,13 @@ define_instruction(stol) {
 }
 
 define_instruction(ltos) {
-  obj l; int n, i, *d;
-  for (n = 0, l = ac; is_pair(l); l = pair_cdr(l)) {
-    obj x = pair_car(ac); ckc(x);
-    ++n; 
+  obj l; int *d;
+  for (l = ac; is_pair(l); l = pair_cdr(l)) {
+    obj x = pair_car(l); ckc(x);
   }
-  d = makesdata(n, ' ');
-  for (i = 0; i < n; ac = pair_cdr(ac), ++i) {
-    obj x = pair_car(ac);
-    d = sdataput(d, i, get_char(x));
-  }
+  cku(l);
+  d = listsdata(ac);
+  if (unlikely(!d)) fail("list is too long for a string");
   ac = hp_string_obj(d);
   gonexti();
 }
@@ -2037,7 +2067,7 @@ define_instruction(stoi) {
   else if (s[0] == '#' && (s[1] == 'd' || s[1] == 'D')) s += 2, radix = 10;
   else if (s[0] == '#' && (s[1] == 'x' || s[1] == 'X')) s += 2, radix = 16;
   l = (errno = 0, strtol(s, &e, radix));
-  if (errno || l < FIXNUM_MIN || l > FIXNUM_MAX || e == s || *e) ac = bool_obj(0);
+  if (errno || l < FIXNUM_MIN || l > FIXNUM_MAX || e == s || *e || string_has_nul(x)) ac = bool_obj(0);
   else ac = fixnum_obj(l);
   gonexti();
 }
@@ -2048,9 +2078,17 @@ define_instruction(ctoi) {
   gonexti();
 }
 
+#ifdef OPT_UNICODE
+#define CHAR_CODE_MAX 0x10FFFF
+#else
+#define CHAR_CODE_MAX 0xFF
+#endif
+
 define_instruction(itoc) {
-  cki(ac); /* TODO: range check? */
-  ac = char_obj(get_fixnum(ac));
+  long c; cki(ac); c = get_fixnum(ac);
+  /*[cco] the character tables are not made for other codes */
+  if (unlikely(c < 0 || c > CHAR_CODE_MAX)) failactype("valid character code");
+  ac = char_obj(c);
   gonexti();
 }
 
@@ -2070,11 +2108,11 @@ define_instruction(jtos) {
 define_instruction(stoj) {
   char *e = ""; const char *s; double d; cks(ac);
   s = string_chars(ac); errno = 0;
-  if (*s != '+' && *s != '-') d = strtod(s, &e);
+  if (*s != '+' && *s != '-') d = strtodec(s, &e);
   else if (strcmp_ci(s+1, "inf.0") == 0) d = (*s == '-' ? -HUGE_VAL : HUGE_VAL); 
   else if (strcmp_ci(s+1, "nan.0") == 0) d = HUGE_VAL - HUGE_VAL; 
-  else d = strtod(s, &e);
-  if (errno || e == s || *e) ac = bool_obj(0);
+  else d = strtodec(s, &e);
+  if (errno || e == s || *e || string_has_nul(ac)) ac = bool_obj(0);
   else ac = hp_flonum_obj(d);
   gonexti();
 }
@@ -2363,6 +2401,7 @@ define_instruction(imulc) {
 define_instruction(ifmar) {
   obj x = ac, y = spop(), z = spop(), m = spop(); 
   int64_t mr; cki(x); cki(y); cki(z); cki(m);
+  if (m == fixnum_obj(0)) fail("division by zero");
   mr = (((int64_t)get_fixnum(x) * (int64_t)get_fixnum(y)) + (int64_t)get_fixnum(z))
        % (int64_t)get_fixnum(m);
   ac = fixnum_obj((int)mr);
@@ -2426,14 +2465,14 @@ define_instruction(jnegp) {
 define_instruction(jevnp) {
   double f; ckj(ac);
   f = get_flonum(ac);
-  ac = bool_obj(flisint(f / 2.0));
+  ac = bool_obj(flisint(f) && fmod(f, 2.0) == 0.0);
   gonexti(); 
 }
 
 define_instruction(joddp) {
   double f; ckj(ac);
   f = get_flonum(ac);
-  ac = bool_obj(flisint((f + 1.0) / 2.0));
+  ac = bool_obj(flisint(f) && fmod(f, 2.0) != 0.0);
   gonexti(); 
 }
 
@@ -2604,7 +2643,11 @@ define_instruction(jsubnormp) { ckj(ac); ac = bool_obj(fpclassify(get_flonum(ac)
 
 define_instruction(jlogb) { ckj(ac); ac = hp_flonum_obj(logb(get_flonum(ac))); gonexti(); }
 
-define_instruction(jilogb) { ckj(ac); ac = fixnum_obj(ilogb(get_flonum(ac))); gonexti(); }
+define_instruction(jilogb) { 
+  int e; ckj(ac); e = ilogb(get_flonum(ac));
+  /*[cco] for 0, an infinity, and a NaN C gives an int that need not be a fixnum */
+  ac = fixnum_obj(e > FIXNUM_MAX ? FIXNUM_MAX : e < FIXNUM_MIN ? FIXNUM_MIN : e); gonexti(); 
+}
 
 define_instruction(jfma) { 
   ckj(ac); ckj(sref(0)); ckj(sref(1));  
@@ -2760,7 +2803,7 @@ define_instruction(evnp) {
     ac = bool_obj((get_fixnum(ac) & 1) == 0);
   } else if (likely(is_flonum(ac))) {
     double f = get_flonum(ac);
-    ac = bool_obj(flisint(f / 2.0));
+    ac = bool_obj(flisint(f) && fmod(f, 2.0) == 0.0);
   } else failactype("number");
   gonexti(); 
 }
@@ -2770,7 +2813,7 @@ define_instruction(oddp) {
     ac = bool_obj((get_fixnum(ac) & 1) != 0);
   } else if (likely(is_flonum(ac))) {
     double f = get_flonum(ac);
-    ac = bool_obj(flisint((f + 1.0) / 2.0));
+    ac = bool_obj(flisint(f) && fmod(f, 2.0) != 0.0);
   } else failactype("number");
   gonexti(); 
 }
@@ -3316,8 +3359,26 @@ define_instruction(conp) { ac = bool_obj(0); gonexti(); }
 define_instruction(renp) { ac = bool_obj(0); gonexti(); }
 
 /* trivial definitions in standard build */
-define_instruction(numer) { cki(ac); gonexti(); }
-define_instruction(denom) { cki(ac); ac = fixnum_obj(1); gonexti(); }
+/*[cco] a finite flonum is n/2^k: double it until it is an integer; */
+/* an infinity and a NaN are returned as they are, as the tower does */
+define_instruction(numer) { 
+  if (likely(is_flonum(ac))) {
+    double x = get_flonum(ac);
+    if (x == x && fabs(x) < HUGE_VAL) while (x != floor(x)) x *= 2.0;
+    ac = hp_flonum_obj(x);
+  } else if (unlikely(!is_fixnum(ac))) failactype("number");
+  gonexti(); 
+}
+define_instruction(denom) { 
+  if (likely(is_flonum(ac))) {
+    double x = get_flonum(ac), d = 1.0;
+    if (!(x == x && fabs(x) < HUGE_VAL)) d = x;
+    else while (x != floor(x)) x *= 2.0, d *= 2.0;
+    ac = hp_flonum_obj(d);
+  } else if (unlikely(!is_fixnum(ac))) failactype("number");
+  else ac = fixnum_obj(1);
+  gonexti(); 
+}
 define_instruction(rpart) { ckn(ac); gonexti(); }
 define_instruction(ipart) { ckn(ac); ac = fixnum_obj(0); gonexti(); }
 
@@ -3383,7 +3444,7 @@ define_instruction(intos) {
   double x; int radix, mode = 0, prc = -1;
   obj n = ac, y = spop(), m = spop(), p = spop(); 
   ckj(n); ckk(y); x = get_flonum(n); 
-  radix = get_fixnum(y); mode = get_char(m); 
+  radix = get_fixnum(y);
   if (m != bool_obj(0)) { ckc(m); mode = get_char(m); }
   if (p != bool_obj(0)) { ckk(p); prc = get_fixnum(p); }
   s = dntostr(buffer, DN_MAX_BUFSIZE, x, radix, mode, prc);
@@ -3411,6 +3472,7 @@ define_instruction(ston) {
   obj x = ac, y = spop(); cks(x); ckk(y);
   s = string_chars(x); radix = get_fixnum(y);
   if (radix < 2 || radix > 10 + 'z' - 'a') failtype(y, "valid radix");
+  if (string_has_nul(x)) s = ""; /* no number has a null in it, and strtonum4 would stop there */
   switch (strtonum4(&f4, s, NULL, radix)) {
     case NUMT_FIX: ac = fixnum_obj(f4.p[0].fix); break;
     case NUMT_FLO: ac = hp_flonum_obj(f4.p[0].flo); break;
@@ -3465,8 +3527,9 @@ define_instruction(lcat) {
 define_instruction(lcpy) {
   obj t, l, *p, *d; int c;
   for (l = ac, c = 0; is_pair(l); l = pair_cdr(l)) ++c;
+  spush(l); /* [cco] the reserve may move it */
   hp_reserve(pair_bsz()*c);
-  p = sp; *p = t = l; /* tail of last pair */
+  p = --sp; t = *p; /* tail of last pair */
   for (l = ac; is_pair(l); l = pair_cdr(l)) {
     *--hp = t; d = hp; *--hp = pair_car(l);
     *p = hend_pair(); p = d;
@@ -4018,6 +4081,11 @@ define_instruction(spfc) {
   gonexti();
 }
 
+/* [cco] what stands above the caret for c: white space is kept, so that tabs line up */
+static int caretblank(int c) {
+  return (c == ' ' || (c >= '\t' && c <= '\r')) ? c : ' ';
+}
+
 define_instruction(ploc) {
   cxtype_iport_t *vt; obj tmp;
   obj fb = sref(0), nb = sref(1);
@@ -4037,9 +4105,9 @@ define_instruction(ploc) {
       box_ref(lb) = tmp;
     } 
     if (pb) { 
-      char *s; int *d, n = (int)(pf->next - pf->cb.buf); ckz(pb);
-      d = newsdatan(pf->cb.buf, n);
-      for (s = sdatachars(d); n > 0; --n, ++s) if (!isspace(*s)) *s = ' ';
+      int *d0, *d, n = (int)(pf->next - pf->cb.buf); ckz(pb);
+      /* [cco] by characters: n counts bytes, and a bad byte takes three in d0 */
+      d0 = newsdatan(pf->cb.buf, n); d = mapsdata(d0, caretblank); free(d0);
       tmp = hp_string_obj(d); /* possible gc */
       pb = sref(3); /* reload after possible gc */
       box_ref(pb) = tmp;
@@ -4072,11 +4140,13 @@ define_instruction(gos) {
   vt = ckoportvt(ac);
   if (vt == (cxtype_oport_t *)OPORT_BYTEVECTOR_NTAG) {
     bvofile_t *bp = oportdata(ac);
+    if (bvolen(bp) > FIXNUM_MAX) fail("output is too long for a string");
     ac = hp_string_obj(newsdatan(bp->cb.buf, (int)bvolen(bp)));
   } else if (vt != (cxtype_oport_t *)OPORT_STRING_NTAG) {
     ac = eof_obj();
   } else {
     cbuf_t *pcb = oportdata(ac);
+    if (cblen(pcb) > FIXNUM_MAX) fail("output is too long for a string");
     ac = hp_string_obj(newsdatan(cbdata(pcb), (int)cblen(pcb)));
   }
   gonexti();
@@ -4087,12 +4157,14 @@ define_instruction(gob) {
   vt = ckoportvt(ac);
   if (vt == (cxtype_oport_t *)OPORT_BYTEVECTOR_NTAG) {
     bvofile_t *bp = oportdata(ac);
+    if (bvolen(bp) > FIXNUM_MAX) fail("output is too long for a bytevector");
     ac = hp_bytevector_obj(newbytevector((unsigned char *)bp->cb.buf, (int)bvolen(bp)));
   } else if (vt != (cxtype_oport_t *)OPORT_STRING_NTAG) {
     ac = eof_obj();
   } else {
-    cbuf_t *pcb = oportdata(ac);
-    int len = (int)cblen(pcb);
+    cbuf_t *pcb = oportdata(ac); int len;
+    if (cblen(pcb) > FIXNUM_MAX) fail("output is too long for a bytevector");
+    len = (int)cblen(pcb);
     ac = hp_bytevector_obj(newbytevector((unsigned char *)pcb->buf, len));
   }
   gonexti();
@@ -4153,8 +4225,8 @@ define_instruction(rdln) {
 define_instruction(rdah) {
   cxtype_iport_t *vt; int fold = (ac != bool_obj(0));
   obj o = bool_obj(0); fatnum4_t f4; int *p; void *d;
-  ac = spop(); d = iportdata(ac);
-  ckr(ac); vt = iportvt(ac); assert(vt);
+  ac = spop(); ckr(ac);
+  d = iportdata(ac); vt = iportvt(ac); assert(vt);
   switch (rdah(fold, vt->getch, vt->ungetch, d, &o, &f4, &p)) {
     case 'o': ac = o; break;
     case 'e': ac = fixnum_obj(f4.p[0].fix); break;
@@ -4190,8 +4262,9 @@ define_instruction(wrc) {
 }
 
 define_instruction(wrs) {
-  obj x = ac, y = spop(); cks(x); ckw(y);
-  oportputs(string_chars(x), y);
+  obj x = ac, y = spop(); const int *d; cks(x); ckw(y);
+  d = string_data(x);
+  oportputs(sdatachars(d), sdatacspan(d), y);
   ac = void_obj();
   gonexti();
 }
@@ -4413,6 +4486,7 @@ define_instruction(rdsx) {
   hp = rds_stox(r, sp, hp);
   reload_ac(); /* ra->ac (sexp or eof) */
   reload_ip(); /* rx->ip */
+  if (ac == eof_obj() && rds_deep) fail("datum is nested too deeply to load");
   if (ac == eof_obj()) fail("failed to read serialized s-expression");
   gonexti(); 
 }
@@ -4424,6 +4498,7 @@ define_instruction(rdsc) {
   hp = rds_stoc(r, sp, hp);
   reload_ac(); /* ra->ac (codevec or eof) */
   reload_ip(); /* rx->ip */
+  if (ac == eof_obj() && rds_deep) fail("code is nested too deeply to load");
   if (ac == eof_obj()) fail("failed to read serialized code");
   gonexti(); 
 }
@@ -5086,10 +5161,10 @@ static double rds_real(obj port)
   } 
   *p = 0;
   errno = 0; s = buf; e = "";
-  if (*s != '+' && *s != '-') d = strtod(s, &e);
+  if (*s != '+' && *s != '-') d = strtodec(s, &e);
   else if (strcmp_ci(s+1, "inf.0") == 0) d = (*s == '-' ? -HUGE_VAL : HUGE_VAL); 
   else if (strcmp_ci(s+1, "nan.0") == 0) d = HUGE_VAL - HUGE_VAL; 
-  else d = strtod(s, &e);
+  else d = strtodec(s, &e);
   /* NB: strtod sets ERANGE whenever the result is subnormal, and returns the
    * correct value anyway, so ERANGE alone is not an error -- every subnormal
    * literal would trip it. Overflow sets it too, and that one IS corruption:
@@ -5112,9 +5187,10 @@ static obj *rds_sexp(obj *r, obj *sp, obj *hp);
 static obj *rds_elt(obj *r, obj *sp, obj *hp)
 {
   obj port = ra;
-  spush(port);
+  if (rds_depth >= RDS_MAX_DEPTH) { rds_deep = 1; ra = eof_obj(); return hp; }
+  spush(port); ++rds_depth;
   hp = rds_sexp(r, sp, hp);
-  port = spop();
+  port = spop(); --rds_depth;
   if (!is_eof(ra) && iportgetc(port) != ';') ra = eof_obj();
   return hp;
 }
@@ -5249,6 +5325,7 @@ static obj *rds_sexp(obj *r, obj *sp, obj *hp)
         case 39: esz = 1; break; /* bit, read as bytes */
         default: ra = eof_obj(); return hp; 
       }
+      if (n > (INT_MAX-64)/esz) { ra = eof_obj(); return hp; }
       d = allocbytevector((int)(n*esz)); bvdatatype(d) = (int)t;
       for (i = 0, p = bvdatabytes(d); i < n; i += 1, p += esz) {
         switch (t) {
@@ -5297,6 +5374,7 @@ static obj *rds_stox(obj *r, obj *sp, obj *hp)
 {
   int *d = dupsdata(string_data(ra));
   ra = hiport_string_obj(sp-r, sialloc(sdatachars(d), sdatacspan(d), d));
+  rds_deep = 0;
   hp = rds_sexp(r, sp, hp);  /* ra=port => ra=sexp/eof */
   return hp;
 }
@@ -5474,9 +5552,11 @@ static obj *rds_seq(obj *r, obj *sp, obj *hp);
 static obj *rds_block(obj *r, obj *sp, obj *hp)
 {
   obj port = ra; int c = iportgetc(port);
-  if (c != '{') ra = eof_obj(); else {
-    spush(port);
-    ra = sref(0); hp = rds_seq(r, sp, hp); 
+  if (c != '{') ra = eof_obj();
+  else if (rds_depth >= RDS_MAX_DEPTH) { rds_deep = 1; ra = eof_obj(); }
+  else {
+    spush(port); ++rds_depth;
+    ra = sref(0); hp = rds_seq(r, sp, hp); --rds_depth;
     port = sref(0);
     if (!is_eof(ra) && iportgetc(port) != '}') ra = eof_obj();
     sdrop(1); 
@@ -5662,6 +5742,7 @@ static obj *rds_stoc(obj *r, obj *sp, obj *hp)
   int *d = dupsdata(string_data(ra));
   /* fprintf(stderr, "** rds_stoc(%s)\n", sdatachars(d)); */
   ra = hiport_string_obj(sp-r, sialloc(sdatachars(d), sdatacspan(d), d));
+  rds_deep = 0;
   hp = rds_seq(r, sp, hp);  /* ra=port => ra=revcodelist/eof */
   if (!is_eof(ra)) hp = revlist2vec(r, sp, hp); /* ra => ra */
   return hp;

@@ -13469,4 +13469,104 @@
 (test "ff/10" (number->string 255/16 16))
 (test 255/16 (string->number (number->string 255/16 16) 16))
 
+; an exact power with a rational exponent is the power of the principal root
+(test -117+44i (expt -7+24i 3/2))
+(test -38+41i (expt 3+4i 5/2))
+(test -11/125+2/125i (expt -3+4i -3/2))
+(test -38+41i (expt (expt 2+i 3) 5/3))
+(test -2+2i (expt -4 3/4))
+(test #t (= (expt 2 1000001) (expt 8 1000001/3)))
+(test #t (inexact? (expt (expt 1+2i 1009) 1/1009)))
+
+; integer square roots: large ones, and flonums
+(define (isqrt-ok? n)
+  (let-values ([(s r) (exact-integer-sqrt n)])
+    (and (= n (+ (* s s) r)) (<= 0 r (* 2 s)))))
+(test #t
+  (let loop ([i 1])
+    (or (= i 600)
+        (let ([n (expt 7 i)])
+          (and (isqrt-ok? n) (isqrt-ok? (* n n)) (isqrt-ok? (- (* n n) 1)) (isqrt-ok? (+ (* n n) n n))
+               (loop (+ i 1)))))))
+(test #t ; the box of the remainder moves when an allocation collects
+  (let loop ([i 0])
+    (or (= i 30000) (and (isqrt-ok? (+ (expt 10 40) i)) (loop (+ i 1))))))
+(test '(1e20 1.860284270036646e20) (call-with-values (lambda () (exact-integer-sqrt 1e40)) list))
+(test 'error (guard (e [#t 'error]) (exact-integer-sqrt +inf.0)))
+
+; reading: many digits, zero denominators, an exponent of zero
+(test #t
+  (let loop ([r 2])
+    (or (= r 19)
+        (and (let try ([i 0])
+               (or (= i 60)
+                   (let ([n (- (expt 7 (* i 3)) (expt r i))])
+                     (and (eqv? n (string->number (number->string n r) r))
+                          (eqv? (- n) (string->number (number->string (- n) r) r))
+                          (try (+ i 1))))))
+             (loop (+ r 1))))))
+(test '(#f #f #f #f #f #f #f)
+      (map string->number '("1/0+i" "1+1/0i" "1.5+1/0i" "1/0+1.5i" "1/0@1" "1@1/0" "-1/00")))
+(test '(+inf.0 1/10 1) (map string->number '("#i1/0" "1/10" "1/01")))
+(test '(0 0 0) (map string->number '("#e0e99999999999" "#e0.0e-99999999999" "#e-0e99999999999")))
+
+; inexact complex functions: large imaginary and real parts, division by zero
+(define (near? x y) (<= (abs (- x y)) (* 1e-14 (abs y))))
+(define (cnear? z x y) (and (near? (real-part z) x) (near? (imag-part z) y)))
+(test #t (cnear? (tan 1.0+25.0i) 3.507614547488031e-22 1.0))
+(test #t (near? (real-part (exp 710.0+1.0i)) 1.2070325234545281e308))
+(test #t (cnear? (sin 1.0+710.5i) 1.5496675607696623e308 9.95030097923166e307))
+(test #t (cnear? (cos 1.0-710.5i) 9.95030097923166e307 1.5496675607696623e308))
+(test +inf.0+inf.0i (/ 1.0+2.0i 0.0))
+
+; a decimal logarithm of an exact ratio near 1
+(test #t (near? (log 1000000000001/1000000000000 10) 4.3429448190303463e-13))
+(test #t (near? (log (/ (+ (expt 10 30) 1) (expt 10 30)) 10) 4.342944819032518e-31))
+
+; a real has no imaginary part: the sign of a zero, and with it the branch, stays
+(test '(0.0+2.0i 0.0+2.0i 0.0-2.0i 0.0-2.0i)
+      (list (sqrt (* 2.0 -2.0+0.0i)) (sqrt (* -2.0+0.0i 2)) (sqrt (* 2 -2.0-0.0i)) (sqrt (* -2.0-0.0i 2.0))))
+(test 0.0+3.141592653589793i (log (* 1/2 -2.0+0.0i)))
+(test '(-4.0-0.0i -4.0-0.0i -4.0-0.0i -4.0+0.0i)
+      (list (+ -5 1.0-0.0i) (+ 1.0-0.0i -5.0) (- 5 9.0+0.0i) (- -3.0+0.0i 1)))
+(test '(0.5-0.0i 0.5+0.0i -0.5+0.0i 0.0-0.5i) 
+      (list (/ 1.0 2.0+0.0i) (/ 1 2.0-0.0i) (/ 1.0 -2.0-0.0i) (/ 1 0.0+2.0i)))
+(test 0.1-0.2i (/ 1 2.0+4.0i))
+(test 0.2-0.1i (/ 1.0 4.0+2.0i))
+(test +inf.0+0.0i (* 2 +inf.0+0.0i))
+; an exact number past the range of a double
+(test #t (cnear? (* (expt 2 1024) 1e-310+1e-320i) 1.7976931348623104e-2 1.7976731214730535e-12))
+(test 5.562684646268003e-309+1.1125369292536007e-308i (/ 1.0+2.0i (expt 2 1024)))
+(test -1e-100-1e-100i (* (/ -1 (expt 10 400)) 1e300+1e300i))
+(test 5e99-5e99i (/ (expt 10 400) 1e300+1e300i))
+
+; powers with huge exponents, functions of exact complex numbers
+(test 1.0 (expt 1.0 (/ (expt 10 400) 3)))
+(define (fails? th) (guard (e [#t #t]) (th) #f))
+(test '(#t #t #t) 
+      (map (lambda (z) (fails? (lambda () (expt z (expt 10 12))))) '(1+i 1/2+i -3-2i)))
+(test '(#t #t) (map (lambda (n) (fails? (lambda () (expt 7+i n)))) (list -1000000000000 (expt 10 30))))
+(test '(1 +i -1 -i -i 1 +i) 
+      (map (lambda (z n) (expt z n)) '(+i +i +i +i -i -i -i) 
+           (list (expt 10 30) (+ (expt 10 30) 1) -2 -1 (+ (expt 10 30) 1) 4 -1)))
+(test 0+32i (expt 1+i 10))
+(test '(0.0 +inf.0 +inf.0 #t) 
+      (let ([s (sin +800i)] [c (cos +800i)])
+        (list (real-part s) (imag-part s) (real-part c) (zero? (imag-part c)))))
+(test #t (near? (real-part (sin (make-rectangular (/ 1 (expt 10 100)) 720))) 2.4603504651319078e212))
+(test #t (cnear? (exp 2101/3+1i) (* (exp 2101/3) (cos 1.0)) (* (exp 2101/3) (sin 1.0))))
+(test '(+inf.0 +inf.0) (map magnitude '(+inf.0+nan.0i +nan.0-inf.0i)))
+
+; logarithms of zero and to base one
+(test '(#t #t #t #t #t #t #t #t) 
+      (map (lambda (x b) (fails? (lambda () (log x b)))) '(0 0 0 0 2 2 1 1/2) '(2 10 0 1 0 1 1 1)))
+(test '(-inf.0 0.0 0) (list (log 0.0 2) (log 1 2) (log 1 10)))
+
+; exact, but not an integer
+(test '(#t #t #t #t) (map exact-integer? (list 0 -7 (expt 2 100) (- (expt 2 100)))))
+(test '(#f #f #f #f) (map exact-integer? (list 1/3 -7/2 (/ (expt 2 100) 3) (/ 1 (expt 2 100)))))
+(test '(#f #f #f #f) (map exact-integer? (list 1+2i +i 1/2+1/3i (make-rectangular (expt 2 100) 1))))
+(test '(#f #f #f #f) (map exact-integer? (list 2.0 1.5 1.0+2.0i +inf.0)))
+
+
 (test-end)

@@ -74,7 +74,7 @@
 ;@
 (define (rotate-bit-field n count start end)
   (define width (- end start))
-  (set! count (modulo count width))
+  (set! count (if (> width 0) (modulo count width) 0)) ; [cco] the field may be empty
   (let ((mask (bitwise-not (arithmetic-shift -1 width))))
     (define zn (bitwise-and mask (arithmetic-shift n (- start))))
     (bitwise-ior 

@@ -136,7 +136,8 @@
   (fxand (fxnot (fxsll -1 (fx- end start))) (fxsra n start)))
 
 (define (fxbit-field-rotate n count start end)
-  (let* ([width (fx- end start)] [count (fxmodulo count width)])
+  (let* ([width (fx- end start)] ; [cco] the field may be empty
+         [count (if (fxpositive? width) (fxmodulo count width) 0)])
     (let* ([mask (fxnot (fxsll -1 width))] [zn (fxand mask (fxsra n start))])
       (fxior (fxsll (fxior (fxand mask (fxsll zn count)) (fxsra zn (fx- width count))) start)
              (fxand (fxnot (fxsll mask start)) n)))))

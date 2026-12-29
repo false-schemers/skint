@@ -48,6 +48,7 @@
           (rename (only (skint) make-record record?)
             (make-record %builtin-make-record)
             (record? %builtin-record?))
+          (rename (only (skint) write) (write %builtin-write)) ; for the report below
           (only (scheme cxr) caar cadr cdar cddr)
           (rename (only (skint) zero? write-char display read-line vector string vector? vector-set! vector-ref vector-length truncate-remainder truncate-quotient truncate symbol? symbol->string substring string? string-append string=? string-set! string-ref string-length string->symbol string->number set-cdr! set-car! round reverse remainder read-char quotient procedure? positive? peek-char pair? output-port? output-port-open? open-output-string open-output-bytevector open-input-string open-input-bytevector number? number->string null? not newline negative? modulo min memv memq max make-vector make-string make-list make-bytevector list? list-tail list-ref list->string length integer? integer->char input-port? input-port-open? inexact? inexact get-output-string get-output-bytevector flush-output-port floor-remainder floor-quotient floor expt exact? exact-integer? exact eqv? equal? eq? eof-object? eof-object cons close-output-port close-input-port char? char>? char>=? char=? char<? char<=? char->integer ceiling cdr car bytevector? bytevector-u8-set! bytevector-u8-ref bytevector-length boolean? boolean=? assv assq abs >= > = <= < / - + * values call-with-values)
             (zero? %builtin-zero?)
@@ -843,24 +844,31 @@
     [_ %list*]))
 
     ;; case-lambda, spelled without lambda* (Skint's multi-arity
-    ;; core form, which the compiled backend does not have): the
-    ;; expansion dispatches on the shape of the argument list.
-    (define-syntax %cl-try
+    ;; core form, which the back end does not have as a value).  The
+    ;; shape of the argument list is tested first, and a clause's
+    ;; parameters are bound only once it has been chosen, all together:
+    ;; a clause is expanded once, and outside of the bindings of the
+    ;; others. [cco]
+    (define-syntax %cl-match?
       (syntax-rules ()
-        [(_ () a (body ...) fb)
-         (if (null? a) (let () body ...) fb)]
-        [(_ (p . rest) a (body ...) fb)
-         (if (pair? a)
-             (let ([p (car a)]) (%cl-try rest (cdr a) (body ...) fb))
-             fb)]
-        [(_ p a (body ...) fb)
-         (let ([p a]) body ...)]))
+        [(_ () a) (null? a)]
+        [(_ (p . rest) a) (if (pair? a) (%cl-match? rest (cdr a)) #f)]
+        [(_ p a) #t]))
+
+    (define-syntax %cl-bind
+      (syntax-rules ()
+        [(_ () a (b ...) body) (let (b ...) . body)]
+        [(_ (p . rest) a (b ...) body)
+         (%cl-bind rest (cdr a) (b ... [p (car a)]) body)]
+        [(_ p a (b ...) body) (let (b ... [p a]) . body)]))
 
     (define-syntax %cl-chain
       (syntax-rules ()
         [(_ a) (error "case-lambda: no matching clause" a)]
         [(_ a (fmls . body) . rest)
-         (%cl-try fmls a body (%cl-chain a . rest))]))
+         (if (%cl-match? fmls a)
+             (%cl-bind fmls a () body)
+             (%cl-chain a . rest))]))
 
     (define-syntax case-lambda
       (syntax-rules ()
@@ -934,7 +942,9 @@
 (define (square x) (* x x))
 
 (define (exact-integer-sqrt x)
-  (cond [(< x 2) (values x 0)]
+  (cond [(not (and (integer? x) (>= x 0)))
+         (error "exact-integer-sqrt: domain error" x)]
+        [(< x 2) (values x 0)]
         [else
          ;; Newton from x/2, not from x.  The first iterate from s = x is
          ;; (quotient (+ x 1) 2), and x+1 is not a fixnum when x is the largest
@@ -1381,7 +1391,9 @@
           (unless (eq? l tail)
             (loop (cdr l))
             ((car (car l)))
-            (set! *winders* (cons (car l) *winders*))))))
+            ;; [cco] this very cell, as %common-tail compares cells: a copy would
+            ;; make a later jump inside the extent leave it and enter it again
+            (set! *winders* l)))))
 
     ;; [cco] R7RS 6.14 of exit: "Runs all outstanding dynamic-wind after
     ;; procedures", and its Note says that is exactly why exit is not just
@@ -1456,15 +1468,24 @@
         (letrec ([default-handler
                   (case-lambda
                     [() default-handler]
-                    [(obj)
-                     (when (and (error-object? obj)
-                                (string? (error-object-message obj)))
-                       (let ([p (current-error-port)])
-                         (write-string "Error: " p)
-                         (write-string (error-object-message obj) p)
-                         (newline p)))
-                     (%exit #f)])])
+                    [(obj) (%report-error obj (current-error-port)) (%exit #f)])])
           default-handler)))
+
+    ;; the line Skint's print-error-message writes; any object can be raised
+    (define (%report-error obj p)
+      (define (rest l)
+        (when (pair? l)
+          (write-char #\space p) (%builtin-write (car l) p) (rest (cdr l))))
+      (write-string "Error" p)
+      (cond [(error-object? obj)
+             (when (symbol? (error-object-kind obj))
+               (write-string " in " p) (%builtin-write (error-object-kind obj) p))
+             (write-string ": " p)
+             (let ([msg (error-object-message obj)])
+               (if (string? msg) (write-string msg p) (%builtin-write msg p)))
+             (rest (error-object-irritants obj))]
+            [else (write-string ": unhandled exception" p) (rest (list obj))])
+      (newline p))
 
     (define (with-exception-handler handler thunk)
       (let ([eh (current-exception-handler)])
@@ -1495,12 +1516,17 @@
     ;; the inner loop stops at a zero y and hands back x, which dropped an inexact
     ;; zero: (gcd 0.0 5) was 5 where the host gives 5.0.  modulo carries exactness
     ;; everywhere else, so the one place to take it is that stop.
+    ;; an argument that is no integer is refused: the remainder of an infinity
+    ;; is a NaN, and that never comes to zero.  the step is remainder and not
+    ;; modulo, which adds y back where the signs differ and may round. [cco]
+    (define (%gcd2 x y)
+      (if (zero? y) (if (exact? y) x (inexact x)) (%gcd2 y (remainder x y))))
     (define (gcd . args)
       (let loop ([a 0] [args args])
         (if (null? args) (abs a)
-            (loop (let loop2 ([x a] [y (car args)])
-                    (if (zero? y) (if (exact? y) x (inexact x)) (loop2 y (modulo x y))))
-                  (cdr args)))))
+            (let ([b (car args)])
+              (if (not (integer? b)) (error "gcd: not an integer" b))
+              (loop (%gcd2 a b) (cdr args))))))
 
     (define (%string-cmp a b)
       ;; -1, 0 or 1 by lexicographic char order; a proper prefix
@@ -1604,7 +1630,7 @@
       (set-car! (list-tail l k) obj))
 
     (define (even? n) (zero? (modulo n 2)))
-    (define (odd? n) (not (zero? (modulo n 2))))
+    (define (odd? n) (= (modulo n 2) 1))
 
     ;; this runtime has no non-real numbers: every number is
     ;; complex and real; a number is rational iff it is finite
@@ -1624,7 +1650,9 @@
     ;; reaches an integer-valued flonum in at most ~1100 steps
     (define (%num-den q)
       (let loop ([x q] [d 1.0])
-        (if (= x (truncate x)) (cons x d) (loop (* x 2.0) (* d 2.0)))))
+        (cond [(not (= (- x x) 0)) (cons x x)] ; [cco] NaN, infinities
+              [(= x (truncate x)) (cons x d)]
+              [else (loop (* x 2.0) (* d 2.0))])))
     (define (numerator q)
       (if (exact? q) q (car (%num-den q))))
     (define (denominator q)
