@@ -148,6 +148,82 @@
       pp-decorate (deco/atoms (deco) (cdr x) '("; x")))))
 (test-error (printed '(a) pp-decorate (cons (deco) 1)))
 
+; same for all objects printed by hooks as atoms, unless they can be labeled
+(define-record-type <thing> (make-thing name) thing? (name thing-name))
+(define (thing-hooks sh?)
+  (add-pp-hook (pp-hooks) thing?
+    (atom-pp-hook sh? (lambda (x) (string-length (thing-name x)))
+      (lambda (x radix) (list 'number (thing-name x))))))
+(let* ((t (make-thing "<t>")) (x (list 'a t 'b)))
+  (define (no-things x) (if (thing? x) (error "atom" x) #f))
+  (test "(a <t> ; x\n   b)\n"
+    (printed x pp-hooks (thing-hooks #f)
+      pp-decorate (cons no-things (deco (cdr x) '("; x")))))
+  (test "(a <t> ; x\n   b)\n"
+    (printed x pp-hooks (thing-hooks #t)
+      pp-decorate (cons (deco t '("; x")) (lambda (x) #f)))))
+
+; read macros defined by hooks do not change the way their elements are printed
+(let* ((mac (lambda (x) (make-thing x)))
+       (hs (add-pp-hook (pp-hooks) thing? (rmac-pp-hook "#;" thing-name mac)))
+       (x (mac '(if (aaaa) (bbbb) (cccc)))))
+  (test "(f #;(if (aaaa) (bbbb) (cccc)))\n" (printed (list 'f x) pp-hooks hs pp-code #t))
+  (test "#;(if (aaaa)\n      (bbbb)\n      (cccc))\n"
+    (printed x pp-hooks hs pp-code #t pp-width 20 pp-miser-width #f))
+  (test "'(#;a `(b ,#;c))\n"
+    (printed (list 'quote (list (mac 'a) (list 'quasiquote (list 'b (list 'unquote (mac 'c))))))
+      pp-hooks hs pp-code #t)))
+
+; registry of hooks: hook objects, #t for tests that return hooks, #f to remove
+(let* ((t (make-thing "abc")) (hs0 (pp-hooks))
+       (hook (lambda (s) (atom-pp-hook #f (lambda (x) (string-length s)) (lambda (x r) (list s)))))
+       (h1 (hook "<1>")) (h2 (hook "<2>"))
+       (test2 (lambda (x) (and (thing? x) h2)))
+       (hs1 (add-pp-hook hs0 thing? h1)) (hs2 (add-pp-hook hs1 test2 #t)))
+  (define (show hs) (printed t pp-hooks hs))
+  (test "<1>\n" (show hs1))
+  (test "<2>\n" (show hs2)) ; new ones are tested first
+  (test #t (eq? h1 (lookup-pp-hook hs2 thing?)))
+  (test #t (lookup-pp-hook hs2 test2))
+  (test #f (lookup-pp-hook hs1 test2)) ; not modified
+  (test "<1>\n" (show (add-pp-hook hs2 test2 #f)))
+  (test #f (lookup-pp-hook (add-pp-hook hs2 test2 #f) test2))
+  (test "<2>\n" (show (add-pp-hook hs2 thing? h2)))
+  (test "<2>\n" (show (add-pp-hook (add-pp-hook hs2 thing? #f) test2 #t)))
+  (test #t (equal? hs1 (add-pp-hook hs1 test2 #f))) ; nothing to remove
+  (test-error (add-pp-hook hs0 thing? 42))
+  ; the global one
+  (pretty-hook thing? h1)
+  (test #t (eq? h1 (pretty-hook thing?)))
+  (test "<1>\n" (printed t))
+  (pretty-hook test2 #t)
+  (test #t (pretty-hook test2))
+  (test "<2>\n" (printed t))
+  (pretty-hook test2 #f)
+  (test #f (pretty-hook test2))
+  (test "<1>\n" (printed t))
+  (pretty-hook thing? #f)
+  (test #f (pretty-hook thing?))
+  (test #t (equal? hs0 (pp-hooks))))
+; same for styles
+(let ((ss (add-pp-style (pp-styles) 'foo '(_ e . body))))
+  (test #t (equal? ss (add-pp-style ss 'no-such-style #f)))
+  (test #f (lookup-pp-style (add-pp-style (add-pp-style ss 'no-such-style #f) 'foo #f) 'foo)))
+
+; colors that come from hooks are used outside of colored regions only
+(define (tags sc start?)
+  (if start? (string-append "<" (symbol->string sc) ">") "</>"))
+(let ((t (make-thing "42")))
+  (test "(f <number>42</> <number>1</>)\n"
+    (printed (list 'f t 1) pp-code #t pp-color tags pp-hooks (thing-hooks #f)))
+  (test "<literal>'(42</> <literal>1</> <literal>a)</>\n"
+    (printed (list 'quote (list t 1 'a)) pp-code #t pp-color tags pp-hooks (thing-hooks #f))))
+
+; there is no notation to keep here
+(test "(255 1.5)\n" (printed '(255 1.5) pp-radix #t))
+(test "255\n" (parameterize ((pp-radix #t)) (printed 255)))
+(test-error (printed 255 pp-radix 'hex))
+
 ; what fits without comments stays on the same line
 (let* ((hd (list 'f 'a 'b)) (x (list 'define hd 'b)))
   (test "(define (f a ; x\n          b)\n  b)\n"

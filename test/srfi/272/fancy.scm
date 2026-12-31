@@ -131,6 +131,115 @@
 (pprint-file in-name out-name)
 (test commented-atoms (contents out-name))
 
-(for-each delete-file (list in-name out-name html-name))
+; original notation of numbers is kept, even if the host does not support them
+(define (reprinted s . kv)
+  (when (file-exists? in-name) (delete-file in-name))
+  (when (file-exists? out-name) (delete-file out-name))
+  (call-with-output-file in-name (lambda (p) (display s p)))
+  (apply pprint-file in-name out-name kv)
+  (contents out-name))
+(define numbers
+  (string-append
+    "(f #xFF #b-101 #o17 #d10 #e1.5 #i1/2 #x#e10 007 +5 1. .5 -.5)\n"
+    "(f 1/2 2/4 +i -i 1-2.50i 1@2 +inf.0 -NaN.0 +inf.0-nan.0i)\n"
+    "(f 123456789012345678901234567890 1e999 #x1.8p3 1E3 1.50)\n"
+    "'(#x10 #(#x20) . #x30)\n"
+    "(define v #u8(#x00 #xff 10))\n"
+    "(define w #f32(1.50 -0.0))\n"
+    "(f - + ... -x +x .x #f #t #\\1)\n"))
+(test numbers (reprinted numbers))
+(test numbers (reprinted numbers pp-radix #t))
+(test numbers (parameterize ((pp-radix #t)) (reprinted numbers)))
+(define some-numbers "(f #xFF #b101 1.50 #u8(#x10))\n")
+(test "(f 255 5 1.5 #u8(16))\n" (reprinted some-numbers pp-radix 10))
+(test "(f #xff #x5 1.5 #u8(#x10))\n" (reprinted some-numbers pp-radix 16))
+; comments and notation are independent
+(test "(f 255 5 1.5 #u8(16))\n\n" (reprinted some-numbers pp-decorate #f))
+(test (string-append some-numbers "\n")
+  (reprinted some-numbers pp-decorate #f pp-radix #t))
+; they can have comments as other atoms do
+(define commented-numbers "(f #x10 ; one\n   ; two\n   1.50)\n")
+(test commented-numbers (reprinted commented-numbers))
+
+; datum comments are kept as elements of lists, with their own comments
+(define datum-comments
+  (string-append
+    "#;(define (old-way x) ; not used\n"
+    "    (if (null? x)\n"
+    "        (begin (display \"a long string\") (newline))\n"
+    "        (old-way (cdr x))))\n"
+    "\n"
+    "(define (f x)\n"
+    "  #;(display x)\n"
+    "  (g x #;#xFF 2) ; two\n"
+    "  ; about it\n"
+    "  #;(h x) ; note\n"
+    "  #;foo)\n"
+    "(a #;b . c)\n"
+    "`#(1 #;2 #u8(3 #;4) ,(c #;(d e)))\n"
+    "#;42 ; last\n"))
+(test datum-comments (reprinted datum-comments pp-width 60))
+(test "(a #;b #u8(1 #;2))\n" (reprinted "(a #;b #u8(#x1 #;2))" pp-radix 10))
+(test "(a #u8(1))\n\n" (reprinted "(a #;b #u8(1 #;2))" pp-decorate #f))
+; there is no place for these
+(test "('b (a . b) (c . d))\n" (reprinted "('#;a b (a . #;x b) (c . d #;y))"))
+
+; numerical vectors are not built, so the host does not have to support them
+(define vectors
+  "(f #u8(#xFF 1) #S16(-1) #u64(18446744073709551615))\n(f #f32(1.50) #c128(1+2i) #*0101 #*)\n")
+(test vectors (reprinted vectors))
+(test "(f #u8(#xff #x1) #u8() #f32(1.5) #*0101)\n"
+  (reprinted "(f #u8(255 1) #u8() #f32(1.50) #*0101)" pp-radix 16))
+
+; comments of atoms inside of vectors are kept as in lists
+(define commented-vectors
+  (string-append
+    "(define v\n"
+    "  #(a ; first\n"
+    "    b c ; third\n"
+    "    ; about d\n"
+    "    d #;e f))\n"
+    "(define t\n"
+    "  #u8(1 2 3 4 ; row one\n"
+    "      5 6 7 8 ; row two\n"
+    "      ; row three\n"
+    "      #xFF 10 #;11 12))\n"
+    "'(#(x ; one\n"
+    "    y)\n"
+    "  z)\n"
+    "#(top ; two\n"
+    "  x)\n"))
+(test commented-vectors (reprinted commented-vectors))
+(test "#(a ; one\n  #x10)\n" (reprinted "#(a ; one\n16)" pp-radix 16))
+(test "#(a b)\n\n" (reprinted "#(a ; one\nb)" pp-decorate #f))
+
+; all of the token should be used; input file is left open after an error, and
+; some systems cannot delete it until the port is collected
+(define bad-name "272-fancy-bad.tmp")
+(define (reprint-bad s)
+  (define (delete-bad n)
+    (when (file-exists? bad-name)
+      (guard (ex ((> n 0) (make-vector 100000 0) (delete-bad (- n 1))))
+        (delete-file bad-name))))
+  (delete-bad 1000)
+  (when s
+    (call-with-output-file bad-name (lambda (p) (display s p)))
+    (pprint-file bad-name out-name)))
+(test-error (reprint-bad "(a{b c)"))
+(test-error (reprint-bad "(#\\a{b c)"))
+(reprint-bad #f)
+(test "(#\\{ #\\( #\\A #\\space)\n" (reprinted "(#\\{ #\\( #\\A #\\space)"))
+
+; comments of top-level atoms are kept, too
+(define top-atoms "#xFF ; one\n; two\nfoo\n\"bar\" ; three\n\n'baz ; four\n")
+(test top-atoms (reprinted top-atoms))
+(test "255\n\nfoo\n\n" (reprinted "255 ; one\n; two\nfoo" pp-decorate #f))
+
+; there can be no space before quotes
+(test "(a ,b 'c 1 ,d #x10 'e #\\a `f #t ,@g)\n"
+  (reprinted "(a,b'c 1,d #x10'e #\\a`f #t,@g)"))
+
+(for-each (lambda (f) (when (file-exists? f) (delete-file f)))
+          (list in-name out-name html-name))
 
 (test-end)

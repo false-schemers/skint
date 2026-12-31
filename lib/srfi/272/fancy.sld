@@ -44,13 +44,75 @@
     (define rpar #\))
     (define rbrk #\])
 
-    (define (list->bytevector l)
-      (define bv (make-bytevector (length l)))
-      (do ((l l (cdr l)) (i 0 (+ i 1))) ((null? l) bv)
-        (bytevector-u8-set! bv i (car l))))
 
+    ; numbers in their original notation: if the reader is asked to keep it, it
+    ; does not convert numbers at all, so the host does not have to support them;
+    ; bytevectors and other numerical vectors are always returned this way, as there
+    ; is no need to build them: their elements are either numbers or lexemes
+    (define-record-type <lexeme>
+      (make-lexeme text elements)
+      lexeme?
+      (text lexeme-text) ; as found in the source; "#u8(" and such for vectors
+      (elements lexeme-elements)) ; #f or vector
 
-    (define (read-decorated port)
+    ; this is how they are printed
+    (define number-hook
+      (atom-pp-hook #f (lambda (x) (string-length (lexeme-text x)))
+        (lambda (x radix) (list 'number (lexeme-text x)))))
+    (define (lexeme-hook x)
+      (cond ((not (lexeme? x)) #f)
+            ((not (lexeme-elements x)) number-hook)
+            (else
+             (bvec-pp-hook (lexeme-text x)
+               (lambda (x) (vector-length (lexeme-elements x)))
+               (lambda (x i) (vector-ref (lexeme-elements x) i)) ")"))))
+
+    ; #;datum comments are also printed as if they were regular elements
+    (define-record-type <datum-comment>
+      (make-datum-comment datum)
+      datum-comment?
+      (datum datum-comment-datum))
+    (define datum-comment-hook
+      (rmac-pp-hook "#;" datum-comment-datum make-datum-comment))
+
+    ; vectors that have comments inside are listed as (vector prefix . list): when they
+    ; are converted to lists, pairs should be the ones known to be keys for comments;
+    ; commented numerical vectors are also here, as regular vectors with other prefix
+    (define (commented-vector-hook vecs)
+      (lambda (x)
+        (and (vector? x)
+             (let ((p (assq x vecs)))
+               (and p
+                    (glst-pp-hook (cadr p) (lambda (x) (cddr p)) list->vector ")"))))))
+
+    ; does this token look like a decimal number? It should not reject numbers;
+    ; accepting a malformed one is ok, as it is going to be printed as is
+    (define (numeric-token? s)
+      (define n (string-length s))
+      (define (at i) (if (< i n) (string-ref s i) #\space))
+      (define (digit? c) (char<=? #\0 c #\9))
+      (define (rest? i)
+        (cond ((>= i n) (not (memv (at (- n 1)) '(#\+ #\-)))) ; 1+ is not a number
+              ((or (digit? (at i))
+                   (memv (char-downcase (at i))
+                     '(#\. #\e #\- #\+ #\/ #\@ #\i #\n #\f #\a)))
+               (rest? (+ i 1)))
+              (else #f)))
+      (define i (if (memv (at 0) '(#\+ #\-)) 1 0))
+      (cond ((digit? (at i)) (rest? i))
+            ((char=? (at i) #\.) (and (digit? (at (+ i 1))) (rest? i)))
+            ((= i 0) #f)
+            ((= n 2) (char-ci=? (at 1) #\i))
+            (else
+             (and (>= n 6)
+                  (member (string-downcase (substring s 1 6)) '("inf.0" "nan.0"))
+                  (rest? 6)))))
+
+    ; returns an object, comments of its parts, comments of atoms, comments of the
+    ; object itself if it is an atom, or #f, and a list of commented vectors; if lexical?
+    ; is true, numbers are returned as lexemes; if comments? is true, #; comments are
+    ; returned as elements of lists
+    (define (read-decorated port lexical? comments?)
       (define (r-error p msg . args)
         (apply error "decorated reader:" msg args))
 
@@ -60,10 +122,10 @@
         (cond ((pair? form) #f)
               ((string? form) (= (string-length form) 0))
               ((vector? form) (= (vector-length form) 0))
-              ((bytevector? form) (= (bytevector-length form) 0))
               (else
                (or (null? form) (symbol? form) (number? form) (boolean? form)
-                   (char? form)))))
+                   (char? form)
+                   (and (lexeme? form) (not (lexeme-elements form)))))))
 
       (define (comment? hc) (not (string=? hc "")))
       (define (any-comment? hc*)
@@ -74,6 +136,7 @@
       (define decorations '())
       (define atom-decorations '())
       (define last-atom-decoration #f) ; waits for its pair
+      (define commented-vectors '())
       (define (decorate! form hc* tc)
         (cond ((not (atomic? form))
                (when (or tc (pair? hc*))
@@ -102,8 +165,13 @@
       ; left alone, so tail comment goes to the whole form
       (define (sub-read-prefixed p) (sub-read-carefully p #f))
 
-      (define (sub-read-carefully p . opt)
+      ; for places where only one object is expected: #; comments are ignored there
+      (define (sub-read-datum p . opt)
         (let ((form (apply sub-read p opt)))
+          (if (datum-comment? form) (apply sub-read-datum p opt) form)))
+
+      (define (sub-read-carefully p . opt)
+        (let ((form (apply sub-read-datum p opt)))
           (cond ((eof-object? form) (r-error p "unexpected end of file"))
                 ((reader-token? form)
                  (r-error p "unexpected token" (cdr form)))
@@ -112,7 +180,8 @@
       (define (char-delimiter? c)
         (or (char-whitespace? c) (char=? c lpar) (char=? c rpar)
             (char=? c lbrk) (char=? c rbrk) (char=? c #\")
-            (char=? c #\|) (char=? c #\;)))
+            (char=? c #\|) (char=? c #\;)
+            (memv c '(#\' #\` #\,)))) ; (a,b) is the same as (a ,b)
 
       (define (char-symbolic? c)
         (or (char-alphabetic? c) (char-numeric? c)
@@ -143,12 +212,38 @@
                    (list->string (reverse l)))
                   (else (loop (cons (read-char p) l)))))))
 
+      ; s should be a single token: if the host stops early, the rest would be lost
+      (define (read-token s pfx)
+        (let* ((sp (open-input-string (string-append pfx s))) (x (read sp)))
+          (if (or (eof-object? x) (char? (peek-char sp)))
+              (r-error port "invalid token" s)
+              x)))
+      (define (host-read s)
+        (read-token s (if *fold-case* "#!fold-case " "")))
+
       (define (sub-read-to-delimiter c p)
         (let ((s (sub-scan-to-delimiter c p)))
-          (if (string=? s ".")
-              dot
-              (read (open-input-string
-                      (if *fold-case* (string-append "#!fold-case " s) s))))))
+          (cond ((string=? s ".") dot)
+                ((or (not lexical?) (char-alphabetic? c)) (host-read s))
+                ((numeric-token? s) (make-lexeme s #f))
+                (else ; the host may support more formats
+                 (let ((x (host-read s)))
+                   (if (number? x) (make-lexeme s #f) x))))))
+
+      ; c is the char after #, not yet read
+      (define (sub-read-hash-token c p)
+        (let* ((s (sub-scan-to-delimiter #\# p)) (n (string-length s)))
+          (cond ((char=? c #\*) (make-lexeme s #f)) ; bitvector
+                ((and lexical? (> n 2)
+                      (memv (char-downcase c) '(#\b #\o #\d #\x #\i #\e)))
+                 (make-lexeme s #f))
+                ; numerical vector
+                ((and (> n 2) (char<=? #\0 (string-ref s (- n 1)) #\9)
+                      (eqv? (peek-char p) lpar))
+                 (read-char p)
+                 (sub-read-vector p (string-append s "(")
+                   (lambda (l) (make-lexeme (string-append s "(") (list->vector l)))))
+                (else (host-read s)))))
 
       (define (sub-read-char p)
         (let ((c (read-char p)))
@@ -158,7 +253,7 @@
                 (if (or (eof-object? nc) (char-delimiter? nc))
                     c
                     (let ((s (sub-scan-to-delimiter c p)))
-                      (read (open-input-string (string-append "#\\" s)))))))))
+                      (read-token s "#\\")))))))
 
       (define (sub-read p . opt)
         (define tail? (or (null? opt) (car opt)))
@@ -212,12 +307,16 @@
                             (loop (peek-char p)))
                            ((or (char-ci=? c #\t) (char-ci=? c #\f) (char-ci=? c #\b)
                                 (char-ci=? c #\o) (char-ci=? c #\d) (char-ci=? c #\x)
-                                (char-ci=? c #\i) (char-ci=? c #\e))
-                            (sub-read-to-delimiter #\# p))
-                           ((char=? c #\;) ; not used as a decoration
+                                (char-ci=? c #\i) (char-ci=? c #\e)
+                                (char-ci=? c #\u) (char-ci=? c #\s) (char-ci=? c #\c)
+                                (char=? c #\*))
+                            (sub-read-hash-token c p))
+                           ((char=? c #\;)
                             (read-char p)
-                            (sub-read-carefully p)
-                            (loop (peek-char p)))
+                            (let ((form (sub-read-prefixed p)))
+                              (if comments?
+                                  (make-datum-comment form)
+                                  (loop (peek-char p)))))
                            ((char=? c #\|) ; not used as a decoration
                             (read-char p)
                             (let recur ()
@@ -243,22 +342,12 @@
                             (loop (peek-char p)))
                            ((char=? c lpar)
                             (read-char p)
-                            (list->vector (sub-read-list p close-paren #f)))
-                           ((char=? c #\u)
-                            (read-char p)
-                            (if (and (eq? (read-char p) #\8) (eq? (read-char p) lpar))
-                                (list->bytevector (sub-read-list p close-paren #f))
-                                (r-error p "invalid bytevector syntax")))
+                            (sub-read-vector p "#(" list->vector))
                            ((char=? c #\&)
                             (read-char p)
                             (cond-expand
                               (skint (box (sub-read-prefixed p)))
                               (else (r-error p "unexpected box syntax"))))
-                           ((char=? c #\u)
-                            (read-char p)
-                            (if (and (eq? (read-char p) #\8) (eq? (read-char p) lpar))
-                                (list->bytevector (sub-read-list p close-paren #f)) ; fixme?
-                                (r-error p "invalid bytevector syntax")))
                            ((char=? c #\\) (read-char p) (sub-read-char p))
                            ((char-numeric? c)
                             (r-error p "#N=/#N# notation not supported"))
@@ -271,6 +360,18 @@
           (decorate! form (reverse hc*) tc))
         form)
 
+      ; vectors are built by make unless there are comments inside
+      (define (sub-read-vector p pfx make)
+        (let*
+          ((decs decorations)
+           (adecs atom-decorations)
+           (l (sub-read-list p close-paren #f)))
+          (cond ((and (eq? decs decorations) (eq? adecs atom-decorations)) (make l))
+                (else
+                 (let ((v (list->vector l)))
+                   (set! commented-vectors (cons (cons v (cons pfx l)) commented-vectors))
+                   v)))))
+
       (define (sub-read-list p close-token dot?)
         (let ((form (sub-read p)))
           (if (eq? form dot)
@@ -282,7 +383,7 @@
                       ((eq? form dot)
                        (if dot?
                            (let* ((last-form (sub-read-carefully p))
-                                  (another-form (sub-read p)))
+                                  (another-form (sub-read-datum p)))
                              (if (eq? another-form close-token)
                                  last-form
                                  (r-error p "randomness after form after dot" another-form)))
@@ -305,7 +406,9 @@
       ; body of read-decorated
       (let ((form (sub-read port)))
         (if (not (reader-token? form))
-            (values form decorations atom-decorations)
+            (values form decorations atom-decorations
+              (and (atomic? form) last-atom-decoration)
+              commented-vectors)
             (r-error port "unexpected token:" (cdr form)))))
 
 
@@ -314,6 +417,29 @@
       (define (finder alist)
         (lambda (x) (cond ((assq x alist) => cdr) (else #f))))
       (cons (finder decs) (finder adecs)))
+
+    ; reads an object, ignoring comments
+    (define (read-plain ip keep?)
+      (if keep?
+          (let-values (((obj decs adecs odec vecs) (read-decorated ip #t #f))) obj)
+          (read ip)))
+
+    ; pprint-file keeps numbers in their original notation if pp-radix is #t; if it is
+    ; #f (the default), this is done if comments are kept, i.e. the reader above is used
+    (define (keep-notation? radix decorate?)
+      (or (eq? radix #t) (and (not radix) decorate? #t)))
+    ; hooks for the objects made by the reader above
+    (define (reader-kvs used? hooks)
+      (if used?
+          (list pp-hooks
+            (add-pp-hook (add-pp-hook hooks lexeme-hook #t)
+              datum-comment? datum-comment-hook))
+          '()))
+    (define (add-reader-kvs vecs kvs)
+      (if (null? vecs)
+          kvs
+          (cons pp-hooks
+            (cons (add-pp-hook (cadr kvs) (commented-vector-hook vecs) #t) kvs))))
 
     ; helpers for comment string parsing
 
@@ -399,6 +525,8 @@
             color
             default-semantic-color-mapper))
       (define decorate? (getpar pp-decorate))
+      (define keep? (keep-notation? (getpar pp-radix) decorate?))
+      (define nkv* (reader-kvs (or keep? decorate?) (getpar pp-hooks)))
       (define emit write-string) ; ignore overrides
       (define tint write-string) ; ignore overrides
       (define (copy-whitespace ip op)
@@ -427,19 +555,25 @@
             (copy-top-line-comments ip op in-header?))))
       (define (plain-pf ip op)
         (let loop ()
-          (let ((obj (read ip)))
+          (let ((obj (read-plain ip keep?)))
             (unless (eof-object? obj)
-              (pp* obj op pp-code #t pp-newline #t kv*)
+              (pp* obj op pp-code #t pp-newline #t (append nkv* kv*))
               (newline op)
               (loop)))))
       (define (decorated-pf ip op)
         (let loop ((in-header? #t))
           (copy-top-line-comments ip op in-header?)
-          (let-values (((obj decs adecs) (read-decorated ip)))
+          (let-values (((obj decs adecs odec vecs) (read-decorated ip keep? #t)))
             (unless (eof-object? obj)
-              (pp* obj op pp-code #t pp-newline #t pp-decorate
+              (when odec ; atoms: pp has no place for these
+                (for-each (lambda (c) (copy-comment c op)) (cdr odec)))
+              (pp* obj op pp-code #t pp-newline (not (and odec (car odec))) pp-decorate
                    (decorator decs adecs)
-                   (if changed-styles? (cons pp-styles (cons styles kv*)) kv*))
+                   (append (add-reader-kvs vecs nkv*)
+                     (if changed-styles? (cons pp-styles (cons styles kv*)) kv*)))
+              (when (and odec (car odec))
+                (emit " " op)
+                (copy-comment (car odec) op))
               (loop #f)))))
       (define pf (if decorate? decorated-pf plain-pf))
       (call-with-input-file ifn
@@ -594,6 +728,8 @@
             default-semantic-color-mapper))
       (define cm html-color-mapper)
       (define decorate? (getpar pp-decorate))
+      (define keep? (keep-notation? (getpar pp-radix) decorate?))
+      (define nkv* (reader-kvs (or keep? decorate?) (getpar pp-hooks)))
       (define emit html-emit)
       (define tint write-string)
       (define (copy-whitespace ip op)
@@ -623,10 +759,10 @@
       (define (plain-pf ip op)
         (display-html-header ccm op)
         (let loop ()
-          (let ((obj (read ip)))
+          (let ((obj (read-plain ip keep?)))
             (unless (eof-object? obj)
               (pp* obj op pp-code #t pp-newline #t pp-emit html-emit pp-color
-                   html-color-mapper kv*)
+                   html-color-mapper (append nkv* kv*))
               (newline op)
               (loop))))
         (display-html-footer op))
@@ -634,12 +770,18 @@
         (display-html-header ccm op)
         (let loop ((in-header? #t))
           (copy-top-line-comments ip op in-header?)
-          (let-values (((obj decs adecs) (read-decorated ip)))
+          (let-values (((obj decs adecs odec vecs) (read-decorated ip keep? #t)))
             (unless (eof-object? obj)
-              (pp* obj op pp-code #t pp-newline #t pp-decorate
+              (when odec ; atoms: pp has no place for these
+                (for-each (lambda (c) (copy-comment c op)) (cdr odec)))
+              (pp* obj op pp-code #t pp-newline (not (and odec (car odec))) pp-decorate
                    (decorator decs adecs) pp-emit
                    html-emit pp-color html-color-mapper
-                   (if changed-styles? (cons pp-styles (cons styles kv*)) kv*))
+                   (append (add-reader-kvs vecs nkv*)
+                     (if changed-styles? (cons pp-styles (cons styles kv*)) kv*)))
+              (when (and odec (car odec))
+                (emit " " op)
+                (copy-comment (car odec) op))
               (loop #f))))
         (display-html-footer op))
       (define pf (if decorate? decorated-pf plain-pf))

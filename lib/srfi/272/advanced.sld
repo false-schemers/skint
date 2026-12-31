@@ -60,9 +60,11 @@
     ; if not 10, prefix is printed when needed to keep numbers readable
     ; inexact numbers printed in a system-dependent machine-readable way
     ; #f value allows implementation to use different radices as it sees fit
+    ; #t asks for the original notation of numbers read from a file if it is known;
+    ; it is up to the reader to keep it, so there is no difference from #f here
     (define (cv-radix x)
       (case x
-        ((2 8 10 16 #f) x)
+        ((2 8 10 16 #f #t) x)
         (else (error "invalid value for pp-radix" x))))
     (define pp-radix (make-parameter #f cv-radix))
 
@@ -231,12 +233,16 @@
     (define (lookup-pp-hook hooks test)
       (cond ((assv test hooks) => cdr) (else #f)))
 
-    ; adding a hook to the explicit hook registry
+    ; adding a hook to the explicit hook registry; #t (the default) means that test
+    ; is a procedure that returns a hook, #f removes the association
     (define (add-pp-hook hooks test . opt-hook)
-      (define hook (if (null? opt-hook) #f (car opt-hook)))
-      (if (assv test hooks)
-          (alist-addv test hook hooks) ; replaces at its original pos
-          (cons (cons test hook) hooks))) ; adds to front
+      (define hook (if (null? opt-hook) #t (car opt-hook)))
+      (cond ((not hook) (alist-remv test hooks))
+            ((not (or (eq? hook #t) (pair? hook)))
+             (error "invalid hook object" hook))
+            ((assv test hooks)
+             (alist-addv test hook hooks)) ; replaces at its original pos
+            (else (cons (cons test hook) hooks)))) ; adds to front
 
     ; generalized list hook constructor
     (define (glst-pp-hook pfx tolf toxf sfx)
@@ -258,10 +264,8 @@
     (define (pretty-hook pred . args)
       (let ((hooks (pp-hooks)))
         (if (null? args)
-            (cond ((assv pred hooks) => cdr) (else #f))
-            (cond ((eq? (car args) #t) (pp-hooks (add-pp-hook hooks pred)))
-                  ((eq? (car args) #f) (pp-hooks (alist-remv hooks pred)))
-                  (else (pp-hooks (add-pp-hook hooks pred (car args))))))))
+            (lookup-pp-hook hooks pred)
+            (pp-hooks (add-pp-hook hooks pred (car args))))))
 
 
     ; portable eq table, similar to R6RS(?) eq-hashtable
@@ -292,7 +296,7 @@
 
     (define (alist-remv key alist)
       (let loop ((l alist))
-        (cond ((null? l) alist)
+        (cond ((null? l) l)
               ((eqv? key (caar l)) (cdr l))
               (else
                (let ((rest (loop (cdr l))))
@@ -326,6 +330,8 @@
              (and (> (string-length s) 0) (char=? (string-ref s 0) #\@)))))
 
     ; this list should contain rmacs supported by the reader by default
+    ; dde is a change of quasiquotation depth inside; #f for macros defined by hooks
+    ; means that the element is printed the same way as what is around the macro
     ; NB: last boolean param is hsv, "has splicing variant"
     (define builtin-read-macros
       '((quote "'" 0 #f)
@@ -358,7 +364,8 @@
       (define *width* (kval kv* pp-width cv-width))
       (define *circle* (kval kv* pp-circle cv-boolean))
       (define *graph* (kval kv* pp-graph cv-boolean))
-      (define *radix* (or (kval kv* pp-radix cv-radix) 10))
+      (define *radix*
+        (let ((r (kval kv* pp-radix cv-radix))) (if (number? r) r 10)))
       (define *length* (kval kv* pp-length cv-length))
       (define *level* (kval kv* pp-level cv-level))
       (define *lines* (kval kv* pp-lines cv-lines))
@@ -470,7 +477,12 @@
               ((string? x) (= (string-length x) 0))
               ((vector? x) (= (vector-length x) 0))
               ((bytevector? x) (= (bytevector-length x) 0))
-              (else (or (null? x) (not-shareable? x)))))
+              ((or (null? x) (not-shareable? x)) #t)
+              (else ; hooks know the answer
+               (dispatch-on-type x (lambda (pfx reff tomf dde hsv) #f)
+                 (lambda (pfx tolf toxf sfx) #f)
+                 (lambda (pfx lenf reff sfx) #f)
+                 (lambda (sh? widf wrtf) (not sh?))))))
       ; copies made by mark-shared, paired with the original objects
       (define origins '())
       (define (add-origin! copy x)
@@ -677,13 +689,23 @@
                  (loop (cdr px)))
                 ((and (pair? px) (symbol? (car px)) (pair? (cdr px))
                       (string? (cadr px)))
-                 (emit/sc-start (car px))
-                 (emit (cadr px))
-                 (emit/sc-end (car px))
+                 (cond (current-sc (emit (cadr px))) ; e.g. in quoted data
+                       (else
+                        (emit/sc-start (car px))
+                        (emit (cadr px))
+                        (emit/sc-end (car px))))
                  (loop (cddr px))))))
       (define (emit/wrtf wrtf x)
         (define px (wrtf x *radix*))
         (if (pair? px) (emit-px px) (emit-atom x)))
+      ; same, but uses sc if x does not come with its own colors; sc can be #f
+      (define (emit/wrtf/sc wrtf x sc)
+        (define px (wrtf x *radix*))
+        (cond ((and (pair? px) (symbol? (car px))) (emit-px px))
+              (else
+               (when sc (emit/sc-start sc))
+               (if (pair? px) (emit-px px) (emit-atom x))
+               (when sc (emit/sc-end sc)))))
 
       ; locating hooks and calling handlers
       ; 'normalizes' input objects to simplify and sync all phases
@@ -705,10 +727,11 @@
                        (else (reta #f atom-width (lambda (x radix) x)))))
                 (((caar al) x) =>
                  (lambda (res)
-                   (let ((hk (or (cdar al) res)))
+                   (let ((hk (if (eq? (cdar al) #t) res (cdar al))))
                      (unless (pair? hk) (error "invalid hook!"))
                      (case (car hk)
-                       ((rm) (apply retm (cdr hk)))
+                       ; read macro: rmac-pp-hook pfx reff tomf
+                       ((rm) (apply retm (append (cdr hk) '(#f #f))))
                        ; list-like: glst-pp-hook pfx tolf toxf sfx
                        ((gl) (apply retl (cdr hk)))
                        ; binary vector: bvec-pp-hook pfx lenf reff sfx
@@ -1125,9 +1148,7 @@
                  (lambda (pfx lenf reff sfx)
                    (print-vector-like x ind v pfx lenf reff sfx print-datum))
                  (lambda (sh? widf wrtf)
-                   (define sc (atom-semantic-color x #t))
-                   (cond (sc (emit/sc-start sc) (emit/wrtf wrtf x) (emit/sc-end sc))
-                         (else (emit/wrtf wrtf x))))))))
+                   (emit/wrtf/sc wrtf x (atom-semantic-color x #t)))))))
 
       (define (print-template x ind v de)
         (define (subprt de)
@@ -1144,7 +1165,7 @@
                (dispatch-on-type x
                  (lambda (pfx reff tomf dde hsv)
                    (print-read-macro x ind v pfx hsv (reff x)
-                     (subprt (+ de dde))))
+                     (subprt (+ de (or dde 0)))))
                  (lambda (pfx tolf toxf sfx)
                    (print-list-like x ind v pfx (tolf x) sfx (subprt de)))
                  (lambda (pfx lenf reff sfx)
@@ -1254,7 +1275,9 @@
               (else
                (dispatch-on-type x
                  (lambda (pfx reff tomf dde hsv)
-                   (cond ((<= dde 0)
+                   (cond ((not dde)
+                          (print-read-macro x ind v pfx hsv (reff x) print-exp))
+                         ((<= dde 0)
                           (let ((sc (if (= dde 0) 'literal 'warning)))
                             (emit/sc-start sc)
                             (print-read-macro x ind v pfx hsv (reff x) print-datum)
@@ -1272,9 +1295,7 @@
                  (lambda (pfx lenf reff sfx)
                    (print-vector-like x ind v pfx lenf reff sfx print-datum))
                  (lambda (sh? widf wrtf)
-                   (define sc (atom-semantic-color x #f))
-                   (cond (sc (emit/sc-start sc) (emit/wrtf wrtf x) (emit/sc-end sc))
-                         (else (emit/wrtf wrtf x))))))))
+                   (emit/wrtf/sc wrtf x (atom-semantic-color x #f)))))))
 
       (define (print-list-exp x ind v)
         (cond ((not (symbol? (car x))) (print-app x ind v #f))
