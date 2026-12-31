@@ -14,13 +14,16 @@ for arg in "$@"; do
        --use-enhanced-tty)
            USE_ENHTTY=1
            ;;
-       --use-all)
+       --use-threads)
+           USE_THREADS=1
+           ;;
+       --use-all) # all but --use-threads, which slows down calls
            USE_TOWER=1
            USE_UNICODE=1
            USE_ENHTTY=1
            ;;
        *)
-           echo "Usage: $0 [--prefix=PATH] [--use-tower] [--use-unicode] [--use-enhanced-tty] [--use-all]" >&2
+           echo "Usage: $0 [--prefix=PATH] [--use-tower] [--use-unicode] [--use-enhanced-tty] [--use-threads] [--use-all]" >&2
            exit 1
            ;;
    esac
@@ -30,3 +33,4 @@ echo PREFIX="${PREFIX:-/usr/local}" > config.mk
 echo USE_TOWER="${USE_TOWER:-0}" >> config.mk
 echo USE_UNICODE="${USE_UNICODE:-0}" >> config.mk 
 echo USE_ENHTTY="${USE_ENHTTY:-0}" >> config.mk 
+echo USE_THREADS="${USE_THREADS:-0}" >> config.mk 

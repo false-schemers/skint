@@ -3163,6 +3163,7 @@
     (if opt-tower (format #t "t"))
     (if opt-unicode (format #t "u"))
     (if opt-enhtty (format #t "e"))
+    (if opt-threads (format #t "g"))
     (format #t "~%")
     (format #t "usage: skint [OPTION]... [FILE] [ARG]...~%")
     (format #t "~%")
@@ -3200,6 +3201,7 @@
     (if opt-tower (format #t "t"))
     (if opt-unicode (format #t "u"))
     (if opt-enhtty (format #t "e"))
+    (if opt-threads (format #t "g"))
     (format #t "~%")
     (format #t "Copyright (c) 2024-2026 False Schemers~%"))
   #t) ; exited normally

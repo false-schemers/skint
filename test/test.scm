@@ -1719,6 +1719,28 @@
          (error "invalid radix")))))
 (define (f n) (number->string n (radix)))
 (test "12" (f 12))
+; any procedure that follows the protocol of parameters can be bound; if its
+; value cannot be set, the bindings around it are still undone properly
+(test '(1 0 10 11 1)
+  (let* ((gets 0) (x 10) (p (make-parameter 0))
+         (q (case-lambda
+              (() (set! gets (+ gets 1)) x)
+              ((v) (set! x v))
+              ((v set?) (cond ((not set?) v) ((eq? v 'bad) (error "bad value")) (else (set! x v)))))))
+    (let* ((r1 (parameterize ((p 1))
+                 (guard (e (#t #f)) (parameterize ((q 'bad)) #f))
+                 (p)))
+           (r2 (p)) (r3 x) (n gets)
+           (r4 (parameterize ((q 11)) x)))
+      (list r1 r2 r3 r4 (- gets n)))))
+
+(test '() ; if its value cannot be found, nothing is set back
+  (let* ((sets '())
+         (q (case-lambda (() (error "no value")) ((v) v)
+              ((v set?) (if set? (set! sets (cons v sets)) v)))))
+    (guard (e (#t #f)) (parameterize ((q 1)) #f))
+    sets))
+
 (test "1100" (parameterize ((radix 2))
   (f 12)))
 (test "12" (f 12))

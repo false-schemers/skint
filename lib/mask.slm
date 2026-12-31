@@ -1,4 +1,13 @@
 (cond-expand
+  ((and (not full-numeric-tower) (not threads))
+   (hide-libraries 
+     (srfi 18)
+     (srfi 160 s32) 
+     (srfi 160 u32) 
+     (srfi 160 s64) 
+     (srfi 160 u64)
+     (srfi 160 c64)
+     (srfi 160 c128)))
   ((not full-numeric-tower)
    (hide-libraries 
      (srfi 160 s32) 
@@ -7,4 +16,7 @@
      (srfi 160 u64)
      (srfi 160 c64)
      (srfi 160 c128)))
+  ((not threads)
+   (hide-libraries
+     (srfi 18)))
   (else))

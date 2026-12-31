@@ -40,6 +40,7 @@ Fine-tuning the manual build
 - `-DOPT_TOWER` enables full numerical tower support (otherwise, only 30-bit fixnums and double-precision flonums are supported).
 - `-DOPT_UNICODE` enables full Unicode support (otherwise, strings are 8-bit clean and use the system locale).
 - `-DOPT_ENHTTY` enables built-in REPL console line editing. Note that on Linux, this option requires linking against the dynamic linking library via `-ldl`. 
+- `-DOPT_THREADS` enables threads and the `(srfi 18)` library. Calls become somewhat slower.
 
 Traditional build (Un*x & MacOS)
 ---------------------------------

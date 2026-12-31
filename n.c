@@ -2461,7 +2461,12 @@ extern char* host_sig(void)
 #else
   sig[13] = '0';
 #endif
-  /* 14..15 are reserved */
+#ifdef OPT_THREADS
+  sig[14] = 'g';
+#else
+  sig[14] = '0';
+#endif
+  /* 15 is reserved */
   loc = setlocale(LC_ALL, NULL); if (!loc) loc = "en_US";
   sig[16] = loc[0] ? loc[0] : '?';
   sig[17] = (loc[0] && loc[1]) ? loc[1] : '?';

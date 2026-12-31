@@ -205,20 +205,38 @@ char *s_code[] = {
   "?{.0:!0]2}.0]2}%x,.1,&1{%1.0:!0]1}%x,.2,&1{%0:0^]0}%x,&3{|00|11|22%%}]"
   "1}%x,&2{|10|21%%}@!(y14:make-parameter)",
 
+  "C", 0,
+  "n@!(y16:*param-bindings*)",
+
+  "P", "%param-bindings",
+  "%0@(y16:*param-bindings*)]0",
+
+  "P", "%set-param-bindings!",
+  "%1.0@!(y16:*param-bindings*)]1",
+
+  "P", "%bind-param!",
+  "%2.0a,${.2[00},.2sd${t,.5,.4[02}@(y16:*param-bindings*),.2c@!(y16:*par"
+  "am-bindings*)]3",
+
+  "P", "%unbind-param!",
+  "%1.0a,.1dq~?{${t,.3d,.4a[02}@(y16:*param-bindings*),.1A0,.0?{.0d@!(y16"
+  ":*param-bindings*)]2}]2}]1",
+
   "S", "%parameterize-loop",
-  "l4:y12:syntax-rules;n;l2:l4:y1:_;l2:l5:y5:param;y5:value;y1:p;y3:old;y"
-  "3:new;;y3:...;;n;y4:body;;l3:y3:let;l2:l2:y1:p;y5:param;;y3:...;;l3:y3"
-  ":let;l4:l2:y3:old;l1:y1:p;;;y3:...;l2:y3:new;l3:y1:p;y5:value;f;;;y3:."
-  "..;;l4:y12:dynamic-wind;l4:y6:lambda;n;l3:y1:p;y3:new;t;;y3:...;;py6:l"
-  "ambda;pn;y4:body;;;l4:y6:lambda;n;l3:y1:p;y3:old;t;;y3:...;;;;;;l2:l4:"
-  "y1:_;y4:args;pl2:y5:param;y5:value;;y4:rest;;y4:body;;l4:y18:%25parame"
-  "terize-loop;pl5:y5:param;y5:value;y1:p;y3:old;y3:new;;y4:args;;y4:rest"
-  ";y4:body;;;",
+  "l4:y12:syntax-rules;n;l2:l5:y1:_;l2:l4:y1:b;y3:new;y5:param;y5:value;;"
+  "y3:...;;l2:y6:last-b;y3:...;;n;y4:body;;l3:y3:let;l2:l2:y1:b;l3:y3:let"
+  ";l1:l2:y1:p;y5:param;;;l3:y4:cons;y1:p;y1:p;;;;y3:...;;l3:y3:let;l2:l2"
+  ":y3:new;l3:l2:y3:car;y1:b;;y5:value;f;;;y3:...;;l4:y12:dynamic-wind;l4"
+  ":y6:lambda;n;l3:y12:%25bind-param!;y1:b;y3:new;;y3:...;;py6:lambda;pn;"
+  "y4:body;;;l4:y6:lambda;n;l2:y14:%25unbind-param!;y6:last-b;;y3:...;;;;"
+  ";;l2:l5:y1:_;l2:y3:arg;y3:...;;y2:bs;pl2:y5:param;y5:value;;y4:rest;;y"
+  "4:body;;l5:y18:%25parameterize-loop;l3:y3:arg;y3:...;l4:y1:b;y3:new;y5"
+  ":param;y5:value;;;py1:b;y2:bs;;y4:rest;y4:body;;;",
 
   "S", "parameterize",
   "l3:y12:syntax-rules;n;l2:py1:_;pl2:l2:y5:param;y5:value;;y3:...;;y4:bo"
-  "dy;;;l4:y18:%25parameterize-loop;n;l2:l2:y5:param;y5:value;;y3:...;;y4"
-  ":body;;;",
+  "dy;;;l5:y18:%25parameterize-loop;n;n;l2:l2:y5:param;y5:value;;y3:...;;"
+  "y4:body;;;",
 
   "C", 0,
   "'0@!(y11:*rtd-count*)",
@@ -258,16 +276,17 @@ char *s_code[] = {
   "e;y1:a;l3:y6:lambda;l1:y3:obj;;l3:y10:record-ref;y3:obj;y2:ia;;;;y3:.."
   ".;l3:y6:define;y1:m;l3:y6:lambda;l2:y3:obj;y3:val;;l4:y11:record-set!;"
   "y3:obj;y2:im;y3:val;;;;y3:...;;;l2:l8:y1:_;y3:rtn;y3:cf*;y5:predn;l3:l"
-  "2:y2:fn;y4:accn;;y3:fam;y3:...;;l2:y2:fi;y3:...;;l2:y2:ai;y3:...;;l2:y"
-  "2:mi;y3:...;;;l8:y11:%25drt-unroll;y3:rtn;y3:cf*;y5:predn;l2:y3:fam;y3"
-  ":...;;l3:y2:fi;y3:...;l2:y2:fn;l2:y13:syntax-length;l2:y2:fi;y3:...;;;"
-  ";;l3:y2:ai;y3:...;l2:y4:accn;l2:y13:syntax-length;l2:y2:fi;y3:...;;;;;"
-  "l2:y2:mi;y3:...;;;;l2:l8:y1:_;y3:rtn;y3:cf*;y5:predn;l3:l3:y2:fn;y4:ac"
-  "cn;y4:modn;;y3:fam;y3:...;;l2:y2:fi;y3:...;;l2:y2:ai;y3:...;;l2:y2:mi;"
-  "y3:...;;;l8:y11:%25drt-unroll;y3:rtn;y3:cf*;y5:predn;l2:y3:fam;y3:...;"
-  ";l3:y2:fi;y3:...;l2:y2:fn;l2:y13:syntax-length;l2:y2:fi;y3:...;;;;;l3:"
-  "y2:ai;y3:...;l2:y4:accn;l2:y13:syntax-length;l2:y2:fi;y3:...;;;;;l3:y2"
-  ":mi;y3:...;l2:y4:modn;l2:y13:syntax-length;l2:y2:fi;y3:...;;;;;;;",
+  "2:y2:fn;y4:accn;;y3:fam;y3:...;;l2:l2:y1:f;y1:i;;y3:...;;l2:y2:ai;y3:."
+  "..;;l2:y2:mi;y3:...;;;l8:y11:%25drt-unroll;y3:rtn;y3:cf*;y5:predn;l2:y"
+  "3:fam;y3:...;;l3:l2:y1:f;y1:i;;y3:...;l2:y2:fn;l2:y13:syntax-length;l2"
+  ":y1:f;y3:...;;;;;l3:y2:ai;y3:...;l2:y4:accn;l2:y13:syntax-length;l2:y1"
+  ":f;y3:...;;;;;l2:y2:mi;y3:...;;;;l2:l8:y1:_;y3:rtn;y3:cf*;y5:predn;l3:"
+  "l3:y2:fn;y4:accn;y4:modn;;y3:fam;y3:...;;l2:l2:y1:f;y1:i;;y3:...;;l2:y"
+  "2:ai;y3:...;;l2:y2:mi;y3:...;;;l8:y11:%25drt-unroll;y3:rtn;y3:cf*;y5:p"
+  "redn;l2:y3:fam;y3:...;;l3:l2:y1:f;y1:i;;y3:...;l2:y2:fn;l2:y13:syntax-"
+  "length;l2:y1:f;y3:...;;;;;l3:y2:ai;y3:...;l2:y4:accn;l2:y13:syntax-len"
+  "gth;l2:y1:f;y3:...;;;;;l3:y2:mi;y3:...;l2:y4:modn;l2:y13:syntax-length"
+  ";l2:y1:f;y3:...;;;;;;;",
 
   "S", "define-record-type",
   "l3:y12:syntax-rules;n;l2:l6:y1:_;y3:rtn;l3:y5:consn;y2:id;y3:...;;y5:p"
@@ -706,16 +725,16 @@ char *s_code[] = {
 
   "P", "with-exception-handler",
   "%2${@(y25:current-exception-handler)[00},@(y25:current-exception-handl"
-  "er),${f,.5,&1{%1.0,:0[11}%x,.5,&1{%0:0]0}%x,&2{|00|11%%},.4[02},${.3[0"
-  "0},.0,.3,&2{%0t,:1,:0[02},.6,&1{%0:0[00},.3,.5,&2{%0t,:1,:0[02},@(y12:"
-  "dynamic-wind)[63",
+  "er),.0,.1c_1,${f,.5,&1{%1.0,:0[11}%x,.5,&1{%0:0]0}%x,&2{|00|11%%},.4a["
+  "02},.1,&1{%0:0,@(y14:%25unbind-param!)[01},.5,&1{%0:0[00},.2,.4,&2{%0:"
+  "1,:0,@(y12:%25bind-param!)[02},@(y12:dynamic-wind)[53",
 
   "P", "raise",
   "%1${@(y25:current-exception-handler)[00},@(y25:current-exception-handl"
-  "er),${f,${.6[00},.4[02},${.3[00},.0,.3,&2{%0t,:1,:0[02},.4,.6,&2{%0${:"
-  "0,:1[01}${:0,:1,l2,'(s26:exception handler returned),'(y5:raise),@(y12"
-  ":error-object)[03},@(y5:raise)[01},.3,.5,&2{%0t,:1,:0[02},@(y12:dynami"
-  "c-wind)[53",
+  "er),.0,.1c_1,${f,${.6[00},.4a[02},.1,&1{%0:0,@(y14:%25unbind-param!)[0"
+  "1},.3,.5,&2{%0${:0,:1[01}${:0,:1,l2,'(s26:exception handler returned),"
+  "'(y5:raise),@(y12:error-object)[03},@(y5:raise)[01},.2,.4,&2{%0:1,:0,@"
+  "(y12:%25bind-param!)[02},@(y12:dynamic-wind)[43",
 
   "P", "%default-failure-handler",
   "%1&0{%0@(y24:%25default-failure-handler)Zv]0},.1,&1{%0:0,@(y5:raise)[0"
@@ -726,8 +745,9 @@ char *s_code[] = {
 
   "P", "raise-continuable",
   "%1${@(y25:current-exception-handler)[00},@(y25:current-exception-handl"
-  "er),${f,${.6[00},.4[02},${.3[00},.0,.3,&2{%0t,:1,:0[02},.5,.5,&2{%0:1,"
-  ":0[01},.3,.5,&2{%0t,:1,:0[02},@(y12:dynamic-wind)[53",
+  "er),.0,.1c_1,${f,${.6[00},.4a[02},.1,&1{%0:0,@(y14:%25unbind-param!)[0"
+  "1},.4,.4,&2{%0:1,:0[01},.2,.4,&2{%0:1,:0,@(y12:%25bind-param!)[02},@(y"
+  "12:dynamic-wind)[43",
 
   "S", "%guard-aux",
   "l9:y12:syntax-rules;l2:y4:else;y2:=>;;l2:l3:y1:_;y7:reraise;l4:y4:else"
@@ -853,14 +873,14 @@ char *s_code[] = {
   "%2.1,${.3,@(y16:open-output-file)[01},@(y14:call-with-port)[22",
 
   "P", "with-input-from-port",
-  "%2@(y29:%25current-input-port-parameter),${f,.4,.4[02},${.3[00},.0,.3,"
-  "&2{%0t,:1,:0[02},.5,&1{%0:0[00},.3,.5,&2{%0t,:1,:0[02},@(y12:dynamic-w"
-  "ind)[53",
+  "%2@(y29:%25current-input-port-parameter),.0,.1c_1,${f,.4,.4a[02},.1,&1"
+  "{%0:0,@(y14:%25unbind-param!)[01},.4,&1{%0:0[00},.2,.4,&2{%0:1,:0,@(y1"
+  "2:%25bind-param!)[02},@(y12:dynamic-wind)[43",
 
   "P", "with-output-to-port",
-  "%2@(y30:%25current-output-port-parameter),${f,.4,.4[02},${.3[00},.0,.3"
-  ",&2{%0t,:1,:0[02},.5,&1{%0:0[00},.3,.5,&2{%0t,:1,:0[02},@(y12:dynamic-"
-  "wind)[53",
+  "%2@(y30:%25current-output-port-parameter),.0,.1c_1,${f,.4,.4a[02},.1,&"
+  "1{%0:0,@(y14:%25unbind-param!)[01},.4,&1{%0:0[00},.2,.4,&2{%0:1,:0,@(y"
+  "12:%25bind-param!)[02},@(y12:dynamic-wind)[43",
 
   "P", "with-input-from-file",
   "%2.1,&1{%1:0,.1,@(y20:with-input-from-port)[12},.1,@(y20:call-with-inp"
@@ -1106,6 +1126,10 @@ char *s_code[] = {
   "!(y9:opt-tower)",
 
   "C", 0,
+  "'(i14),@(y10:*host-sig*)S4,'(cg),.1v?{'(y7:threads)}{f}_1@!(y11:opt-th"
+  "reads)",
+
+  "C", 0,
   "${'(i18),'(i16),@(y10:*host-sig*)S7X5,@(y14:make-parameter)[01}@!(y16:"
   "current-language)",
 
@@ -1177,6 +1201,10 @@ char *s_code[] = {
   "s*)}",
 
   "C", 0,
+  "@(y11:opt-threads)?{@(y10:*features*),@(y11:opt-threads)c@!(y10:*featu"
+  "res*)}",
+
+  "C", 0,
   "@(y10:*features*)A8@!(y10:*features*)",
 
   "C", 0,
@@ -1203,6 +1231,9 @@ char *s_code[] = {
 
   "P", "%make-exit",
   "%1.0,&1{%!0.0u?{t,:0[11}.0a,:0[11}]1",
+
+  "P", "%set-exit!",
+  "%1.0@!(y4:exit)]1",
 
   "C", 0,
   "${k0,${.2,@(y10:%25make-exit)[01}@!(y4:exit)'(y8:continue)_3},'(y8:con"

@@ -677,6 +677,15 @@ declare_instruction(cfh,        "Zr",           0,  "%failure-handler",         
 declare_instruction(setcfh,     "Zv",           0,  "%set-failure-handler!",    '1', AUTOGL)
 declare_instruction(hshim,      "Zi\0f",        0,  "immediate-hash",           'b', AUTOGL)
 
+#ifdef OPT_THREADS
+declare_instruction(preret,     "K7",           0,  NULL,                        0,  NULL)
+declare_instruction(setpre,     "Zx",           0,  "%set-preempt-handler!",    '1', AUTOGL)
+declare_instruction(setqtm,     "Zy",           0,  "%set-quantum!",            '1', AUTOGL)
+declare_instruction(thrres,     "Zu",           0,  "%thread-resume",           '1', AUTOGL)
+declare_instruction(thrlch,     "Zw",           0,  "%thread-launch",           '1', AUTOGL)
+declare_instruction(slpms,      "Zl",           0,  "%sleep-ms",                '1', AUTOGL)
+#endif
+
 /* serialization, deserialization, compilation-related instructions */             
 declare_instruction(igp,        "U0",           0,  "integrable?",              '1', AUTOGL)
 declare_instruction(itrs,       "U1",           0,  "initial-transformers",     '0', AUTOGL)

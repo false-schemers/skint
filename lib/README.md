@@ -13,6 +13,7 @@ This directory contains additional external libraries in a form of .sld files. T
 14
 16
 17
+18!
 19+
 22
 23
@@ -118,7 +119,7 @@ This directory contains additional external libraries in a form of .sld files. T
 Note: SRFIs marked with an asterisk are implemented in abridged form: parts that require support for either full Unicode or a full numerical
 tower (both features are not required by R7RS Small) are omitted. SRFIs marked with a plus are implemented in abridged form in basic 
 configuration, but automatically provide full functionality if the corresponding option (`OPT_TOWER` / `OPT_UNICODE`) was configured
-or selected at SKINT build time. SRFI-19 is exact-integer-closed under OPT_TOWER configurations, falling back to inexact integers in tower-less ones. 
+or selected at SKINT build time. SRFI 18, marked with an exclamation mark, is available only with the `OPT_THREADS` option. SRFI-19 is exact-integer-closed under OPT_TOWER configurations, falling back to inexact integers in tower-less ones. 
 
 The `skint` subtree contains SKINT-specific libraries:
 

@@ -73,6 +73,8 @@ SKINT supports optional features that can be configured prior to compilation. Wh
 *   `--use-tower`: Enables full numerical tower support by defining `OPT_TOWER`.
 *   `--use-unicode`: Enables full Unicode support by defining `OPT_UNICODE`.
 *   `--use-enhanced-tty`: Enables built-in REPL console line editing by defining `OPT_ENHTTY`.
+*   `--use-threads`: Enables threads and the `(srfi 18)` library by defining `OPT_THREADS`. Calls 
+    become somewhat slower, so `--use-all` does not include it.
 
 For example, to configure and install SKINT with the first two features enabled to a custom directory:
 
@@ -240,7 +242,7 @@ the `lib/README.md` file for details.
 `t.c`: Bytecode definitions for the internal expander, compiler, library, and REPL procedures    
 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Generated from `pre/t.scm`
 
-`opt`: Sources for optional features (Numerical Tower, Unicode, Enhanced TTY)
+`opt`: Sources for optional features (Numerical Tower, Unicode, Enhanced TTY, Threads)
 
 `pre`: Sources for generated files, with scripts to generate them
 

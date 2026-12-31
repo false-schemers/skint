@@ -1597,3 +1597,56 @@ About `(skint compile)`, which this branch does not have. The text is in the bra
 ### [50] What a character is, in one module of the compiled runtime
 
 About `(skint compile)`, which this branch does not have. The text is in the branches that do.
+
+### [51] Threads
+
+`opt/i_threads.c`, `lib/srfi/18.sld`; `%bind-param!` and `%unbind-param!` in `pre/s.scm`.
+
+With `OPT_THREADS`, threads take turns inside one vm. The vm knows nothing about threads. It
+counts calls, and when the count given by `%set-quantum!` is reached, it calls the handler set by
+`%set-preempt-handler!` before the procedure that was to be called. The scheduler in
+`(srfi 18)` decides there which thread goes on.
+
+**Interruption.** `callsubi()` is the place where a call is made, and every loop makes calls, so
+the count is kept there. At that point `rd` is the procedure, `ac` is the argument count, and the
+arguments are on the stack. `cxi_preempt` pushes `ac` and `rd` and a return frame, and enters
+the handler. The return frame leads to `preret`, which pops the two and enters the procedure. The
+four words fit in the red zone. The handler is not called while a vm failure is being handled.
+A primitive that runs for a long time, such as a product of large numbers or a read from a
+terminal, makes no calls, so it holds up all threads.
+
+**Switching.** A suspended thread is a continuation. Calling it would run the winders between the two
+dynamic states, and SRFI 18 says that a switch runs none. `%thread-resume` makes the state saved
+in the continuation current and restores the stack. `%thread-launch` starts a thunk on an
+empty stack with a new root for its dynamic state. The states of two threads are therefore in
+separate trees. A path from one tree to the other does not exist, so going to a continuation
+of another thread is an error. `i_threads.c` installs a version of `%dynamic-state-reroot!` that
+detects this. A switch copies the stack of the thread that stops and of the thread that goes on,
+so its cost grows with the depth of recursion.
+
+**Parameters.** A parameter object holds its current value. `parameterize` used to keep the old
+value in a closure, where a scheduler cannot find it. Now it also records the bindings in effect in
+a list. A thread that stops exchanges the values in its list with those in the parameters,
+the innermost binding first, and the exchange is undone when it goes on. A
+value set without `parameterize` is shared by all threads.
+
+This is done only for true parameters: those made by `make-parameter`, and the current ports and the
+failure handler, which are registers of the vm. The box with the value of a parameter is reached
+with `closure-ref`: all procedures made by one lambda expression share a code vector, and
+`make-parameter` has two such expressions. If `make-parameter` is changed, `parameter-box` has to be changed too.
+
+Any other procedure that follows the protocol of parameters can be bound by `parameterize` as well;
+`current-directory` and `features` are the ones that Skint has. SRFI 18 does not count them as parts
+of the dynamic environment. Their state belongs to the process, and setting it can fail, wait,
+or make a system call. The scheduler treats their bindings as it treats `dynamic-wind`: it leaves them alone.
+
+No weak references are needed. There is no table of parameters or threads. A binding is held by the list while
+it is in effect, and otherwise by the thread or the continuation it belongs to.
+
+**The lock.** The scheduler sets `locked` while it changes its queues, and the handler does nothing
+if it is set. It must be cleared by the last action before a thread goes on. If a call follows,
+a thread can be interrupted at that call each time it is resumed, and its stack grows until it overflows.
+
+**The end of the program.** `exit` goes to a continuation of the primordial thread. In another
+thread it first goes to the start of the thread, which runs the winders of the thread, and then makes the
+primordial thread call `exit`. If all threads are blocked, the primordial thread raises an error.

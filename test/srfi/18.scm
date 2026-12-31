@@ -1,0 +1,331 @@
+; SRFI 18 tests; the library is there only if Skint is built with OPT_THREADS
+
+(cond-expand
+  (threads
+   (import (scheme base) (scheme write) (srfi 18) 
+           (only (skint hidden) %set-quantum!))
+   (include "test.scm"))
+  (else
+   (import (scheme base) (scheme write) (scheme process-context))
+   (display "SRFI 18 is not available: Skint is built without OPT_THREADS\n")
+   (exit 0)))
+
+(define (spawn thunk) (thread-start! (make-thread thunk)))
+(define (spin n) (let loop ([i 0]) (if (< i n) (loop (+ i 1)) i)))
+(define-syntax caught ; the object raised by an expression, or its value in a list
+  (syntax-rules () [(_ x) (guard (e [#t e]) (list x))]))
+
+; mailboxes from the SRFI
+(define (make-empty-mailbox)
+  (let ([put-mutex (make-mutex)] [get-mutex (make-mutex)] [cell #f])
+    (define (put! obj)
+      (mutex-lock! put-mutex #f #f)
+      (set! cell obj)
+      (mutex-unlock! get-mutex))
+    (define (get!)
+      (mutex-lock! get-mutex #f #f)
+      (let ([result cell])
+        (set! cell #f)
+        (mutex-unlock! put-mutex)
+        result))
+    (mutex-lock! get-mutex #f #f)
+    (lambda (msg) (case msg [(put!) put!] [(get!) get!]))))
+
+(define (make-empty-mailbox/cv)
+  (let ([mutex (make-mutex)] [put-condvar (make-condition-variable)]
+        [get-condvar (make-condition-variable)] [full? #f] [cell #f])
+    (define (put! obj)
+      (mutex-lock! mutex)
+      (if full?
+          (begin (mutex-unlock! mutex put-condvar) (put! obj))
+          (begin (set! cell obj) (set! full? #t)
+                 (condition-variable-signal! get-condvar)
+                 (mutex-unlock! mutex))))
+    (define (get!)
+      (mutex-lock! mutex)
+      (if (not full?)
+          (begin (mutex-unlock! mutex get-condvar) (get!))
+          (let ([result cell])
+            (set! cell #f) (set! full? #f)
+            (condition-variable-signal! put-condvar)
+            (mutex-unlock! mutex)
+            result)))
+    (lambda (msg) (case msg [(put!) put!] [(get!) get!]))))
+
+(define (transfer m n)
+  (let ([t (spawn (lambda ()
+                    (let loop ([i 0] [l '()])
+                      (if (< i n) (loop (+ i 1) (cons ((m 'get!)) l)) (reverse l)))))])
+    (do ([i 0 (+ i 1)]) [(= i n)] ((m 'put!) i))
+    (thread-join! t)))
+
+(define (amb thunk1 thunk2)
+  (let ([result #f] [result-mutex (make-mutex)] [done-mutex (make-mutex)])
+    (letrec ([child1 (make-thread (lambda ()
+                (let ([x (thunk1)])
+                  (mutex-lock! result-mutex #f #f)
+                  (set! result x)
+                  (thread-terminate! child2)
+                  (mutex-unlock! done-mutex))))]
+             [child2 (make-thread (lambda ()
+                (let ([x (thunk2)])
+                  (mutex-lock! result-mutex #f #f)
+                  (set! result x)
+                  (thread-terminate! child1)
+                  (mutex-unlock! done-mutex))))])
+      (mutex-lock! done-mutex #f #f)
+      (thread-start! child1)
+      (thread-start! child2)
+      (mutex-lock! done-mutex #f #f)
+      result)))
+
+(define (lock-one-of! mutex1 mutex2)
+  (let ([ct (current-thread)] [done-mutex (make-mutex)])
+    (mutex-lock! done-mutex #f #f)
+    (let ([t1 (spawn (lambda () (mutex-lock! mutex1 #f ct) (mutex-unlock! done-mutex)))]
+          [t2 (spawn (lambda () (mutex-lock! mutex2 #f ct) (mutex-unlock! done-mutex)))])
+      (mutex-lock! done-mutex #f #f)
+      (thread-terminate! t1)
+      (thread-terminate! t2)
+      (if (eq? (mutex-state mutex1) ct)
+          (begin (if (eq? (mutex-state mutex2) ct) (mutex-unlock! mutex2)) mutex1)
+          mutex2))))
+
+(define (run-tests)
+
+  (test-group "threads"
+    (test-assert (eq? (current-thread) (current-thread)))
+    (test-assert (thread? (current-thread)))
+    (test #f (thread? 'foo))
+    (test 'foo (thread-name (make-thread (lambda () #f) 'foo)))
+    (thread-specific-set! (current-thread) "hello")
+    (test "hello" (thread-specific (current-thread)))
+    (test 100 (thread-join! (spawn (lambda () (* 10 10)))))
+    (let ([t (make-thread (lambda () (current-thread)))])
+      (test-assert (eq? t (thread-start! t)))
+      (test-assert (eq? t (thread-join! t)))
+      (test-assert (eq? t (thread-join! t))) ; it can be joined again
+      (test-assert (error-object? (caught (thread-start! t)))))
+    (test 1231
+      (let ([t (spawn (lambda () (raise 123)))])
+        (call/cc
+          (lambda (k)
+            (with-exception-handler
+              (lambda (exc)
+                (k (+ 1 (if (uncaught-exception? exc)
+                            (* 10 (uncaught-exception-reason exc))
+                            99999))))
+              (lambda () (thread-join! t)))))))
+    (test-assert (uncaught-exception? (caught (thread-join! (spawn (lambda () (car 1)))))))
+    (test 55 ; many threads, each waiting for another
+      (let loop ([n 10])
+        (if (= n 0) 0 (+ n (thread-join! (spawn (lambda () (loop (- n 1)))))))))
+    (test '(1 2 3)
+      (let ([l '()])
+        (for-each thread-join!
+          (map (lambda (i) (spawn (lambda () (set! l (append l (list i)))))) '(1 2 3)))
+        (list-sort < l))))
+
+  (test-group "taking turns"
+    (test #t ; threads that only compute are interrupted
+      (let* ([stop #f]
+             [t (spawn (lambda () (let loop ([i 0]) (if stop #t (loop (+ i 1))))))])
+        (spin 1000)
+        (set! stop #t)
+        (thread-join! t)))
+    (test '(a b a b a b)
+      (let ([l '()] [m (make-mutex)])
+        (define (go x) ; the turns are strict: the queue is first in, first out
+          (lambda () (do ([i 0 (+ i 1)]) [(= i 3)]
+                       (mutex-lock! m) (set! l (cons x l)) (thread-yield!) (mutex-unlock! m))))
+        (mutex-lock! m)
+        (let ([ta (spawn (go 'a))])
+          (thread-sleep! 0.01)
+          (let ([tb (spawn (go 'b))])
+            (thread-sleep! 0.01)
+            (mutex-unlock! m)
+            (thread-join! ta) (thread-join! tb)
+            (reverse l))))))
+
+  (test-group "termination"
+    (let ([t (spawn (lambda () (let loop () (loop))))])
+      (thread-terminate! t)
+      (test-assert (terminated-thread-exception? (caught (thread-join! t))))
+      (thread-terminate! t))
+    (let ([t (make-thread (lambda () 1))])
+      (thread-terminate! t)
+      (test-assert (terminated-thread-exception? (caught (thread-join! t)))))
+    (let ([t (spawn (lambda () (thread-terminate! (current-thread)) 'no))])
+      (test-assert (terminated-thread-exception? (caught (thread-join! t)))))
+    (test 'fast (amb (lambda () (thread-sleep! 5) 'slow) (lambda () (spin 100) 'fast)))
+    (test 'fast (amb (lambda () (spin 100) 'fast) (lambda () (let loop () (loop))))))
+
+  (test-group "timeouts"
+    (let ([t (spawn (lambda () (thread-sleep! 5)))])
+      (test 'late (thread-join! t 0 'late))
+      (test 'late (thread-join! t 0.01 'late))
+      (test-assert (join-timeout-exception? (caught (thread-join! t 0.01))))
+      (thread-terminate! t))
+    (let ([m (make-mutex)] [cv (make-condition-variable)])
+      (test #t (mutex-lock! m 0))
+      (test #f (mutex-lock! m 0))
+      (test #f (mutex-lock! m 0.01))
+      (test #f (mutex-lock! m (seconds->time 0)))
+      (test #f (mutex-unlock! m cv 0.01))
+      (test 'not-abandoned (mutex-state m))
+      (test #f (mutex-unlock! m cv 0)))
+    (test-assert (error-object? (caught (thread-sleep! #f))))
+    (test-assert (error-object? (caught (thread-sleep! 'x))))
+    (test '(1 2 3) ; sleepers wake in the order of their times
+      (let* ([l '()]
+             [ts (map (lambda (i) (spawn (lambda ()
+                        (thread-sleep! (* i 0.04)) (set! l (cons i l))))) '(3 1 2))])
+        (for-each thread-join! ts)
+        (reverse l)))
+    (let ([start (time->seconds (current-time))])
+      (thread-sleep! (seconds->time (+ start 0.05)))
+      (test-assert (>= (time->seconds (current-time)) (+ start 0.05))))
+    (test #t (time? (current-time)))
+    (test #f (time? 123)))
+
+  (test-group "mutexes"
+    (test #t (mutex? (make-mutex)))
+    (test #f (mutex? 'foo))
+    (test 'foo (mutex-name (make-mutex 'foo)))
+    (test 'not-abandoned (mutex-state (make-mutex)))
+    (let ([m (make-mutex)])
+      (mutex-specific-set! m "hello")
+      (test "hello" (mutex-specific m))
+      (mutex-lock! m)
+      (test-assert (eq? (mutex-state m) (current-thread)))
+      (test #t (mutex-unlock! m))
+      (test #t (mutex-unlock! m))
+      (mutex-lock! m #f #f)
+      (test 'not-owned (mutex-state m))
+      (mutex-unlock! m))
+    (test 2000 ; no update is lost
+      (let ([m (make-mutex)] [n 0])
+        (for-each thread-join!
+          (map (lambda (i)
+                 (spawn (lambda () (do ([i 0 (+ i 1)]) [(= i 500)]
+                          (mutex-lock! m) (let ([x n]) (spin 3) (set! n (+ x 1))) (mutex-unlock! m)))))
+               '(1 2 3 4)))
+        n))
+    (let ([m (make-mutex)])
+      (thread-join! (spawn (lambda () (mutex-lock! m))))
+      (test 'abandoned (mutex-state m))
+      (test-assert (abandoned-mutex-exception? (caught (mutex-lock! m))))
+      (test-assert (eq? (mutex-state m) (current-thread))) ; locked all the same
+      (mutex-unlock! m)
+      (test #t (mutex-lock! m)))
+    (let* ([m (make-mutex)] ; abandoned while another thread waits for it
+           [t (spawn (lambda () (mutex-lock! m) (thread-sleep! 0.02)))])
+      (thread-sleep! 0.005)
+      (test-assert (abandoned-mutex-exception? (caught (mutex-lock! m)))))
+    (let ([m (make-mutex)] [dead (spawn (lambda () #f))])
+      (thread-join! dead)
+      (test #t (mutex-lock! m #f dead))
+      (test 'abandoned (mutex-state m)))
+    (let* ([m (make-mutex)] [dead (make-thread (lambda () #f))]) ; the next waiter gets it
+      (mutex-lock! m)
+      (let ([t1 (spawn (lambda () (mutex-lock! m #f dead)))])
+        (thread-sleep! 0.005)
+        (let ([t2 (spawn (lambda () (caught (mutex-lock! m))))])
+          (thread-sleep! 0.005)
+          (thread-terminate! dead)
+          (mutex-unlock! m)
+          (test #t (thread-join! t1))
+          (test-assert (abandoned-mutex-exception? (thread-join! t2))))))
+    (let ([m1 (make-mutex 1)] [m2 (make-mutex 2)])
+      (mutex-lock! m1 #f #f)
+      (test 2 (mutex-name (lock-one-of! m1 m2)))
+      (test 'not-owned (mutex-state m1))))
+
+  (test-group "condition variables"
+    (test #t (condition-variable? (make-condition-variable)))
+    (test #f (condition-variable? 'foo))
+    (test 'foo (condition-variable-name (make-condition-variable 'foo)))
+    (let ([cv (make-condition-variable)])
+      (condition-variable-specific-set! cv "hello")
+      (test "hello" (condition-variable-specific cv))
+      (condition-variable-signal! cv)
+      (condition-variable-broadcast! cv))
+    (test (iota 50) (transfer (make-empty-mailbox) 50))
+    (test (iota 50) (transfer (make-empty-mailbox/cv) 50))
+    (test '(1 5)
+      (let ([m (make-mutex)] [cv (make-condition-variable)] [n 0] [in 0])
+        (define (waiter)
+          (mutex-lock! m)
+          (set! in (+ in 1))
+          (mutex-unlock! m cv)
+          (mutex-lock! m)
+          (set! n (+ n 1))
+          (mutex-unlock! m))
+        (let ([ts (map (lambda (i) (spawn waiter)) '(1 2 3 4 5))])
+          (let loop () (when (< in 5) (thread-yield!) (loop)))
+          (condition-variable-signal! cv)
+          (let loop () (when (< n 1) (thread-yield!) (loop)))
+          (let ([n1 n])
+            (condition-variable-broadcast! cv)
+            (for-each thread-join! ts)
+            (list n1 n))))))
+
+  (test-group "dynamic environment"
+    (let ([p (make-parameter 0)])
+      (test '(1 2 0) ; each thread sees its own binding
+        (let* ([f (lambda (x) (lambda () (parameterize ([p x]) (spin 100) (thread-yield!) (spin 100) (p))))]
+               [t1 (spawn (f 1))] [t2 (spawn (f 2))] [x1 (thread-join! t1)])
+          (list x1 (thread-join! t2) (p))))
+      (test '(5 0) ; and starts with those of its creator
+        (let* ([t (parameterize ([p 5]) (make-thread (lambda () (spin 50) (p))))])
+          (thread-start! t)
+          (let ([x (thread-join! t)]) (list x (p)))))
+      (test 7
+        (parameterize ([p 6])
+          (let ([t (spawn (lambda () (p 7) (thread-yield!) (p)))]) ; its own binding is set
+            (let ([x (thread-join! t)]) (if (= (p) 6) x (p)))))))
+    (let ([out (lambda (x) (let ([o (open-output-string)])
+                 (lambda () (parameterize ([current-output-port o])
+                   (do ([i 0 (+ i 1)]) [(= i 5)] (write x) (thread-yield!)))
+                   (get-output-string o))))])
+      (test '("11111" "22222")
+        (map thread-join! (map (lambda (x) (spawn (out x))) '(1 2)))))
+    (test '(in out) ; switching runs no winders
+      (let ([l '()])
+        (thread-join! (spawn (lambda ()
+          (dynamic-wind (lambda () (set! l (cons 'in l)))
+                        (lambda () (spin 100) (thread-yield!) (thread-sleep! 0.001))
+                        (lambda () (set! l (cons 'out l)))))))
+        (reverse l)))
+    (test '(caught 1 2)
+      (map thread-join!
+        (map (lambda (x) (spawn (lambda ()
+               (guard (e [(symbol? e) e]) (spin 50) (thread-yield!) (if (symbol? x) (raise x) x)))))
+             '(caught 1 2))))
+    (test '(0 1 2 3) ; continuations inside a thread
+      (thread-join! (spawn (lambda ()
+        (let ([k #f] [n 0] [l '()])
+          (call/cc (lambda (c) (set! k c)))
+          (thread-yield!)
+          (set! l (cons n l))
+          (set! n (+ n 1))
+          (if (< n 4) (k #f) (reverse l)))))))
+    (test-assert ; there is no going to a continuation of another thread
+      (let ([e (call/cc (lambda (k) (caught (thread-join! (spawn (lambda () (k 1)))))))])
+        (and (uncaught-exception? e) (error-object? (uncaught-exception-reason e)))))
+    (test-assert (error-object? ; nobody is left to unlock it
+      (let ([m (make-mutex)]) (mutex-lock! m) (caught (mutex-lock! m)))))
+    (test 3 (thread-join! (spawn (lambda () 3))))))
+
+(define (list-sort lt l)
+  (if (null? l) l
+      (let insert ([x (car l)] [l (list-sort lt (cdr l))])
+        (if (or (null? l) (lt x (car l))) (cons x l) (cons (car l) (insert x (cdr l)))))))
+
+(define (iota n) (let loop ([i n] [l '()]) (if (= i 0) l (loop (- i 1) (cons (- i 1) l)))))
+
+; the smaller the quantum, the more places threads are interrupted at
+(test-begin "srfi-18")
+(for-each (lambda (quantum) (%set-quantum! quantum) (run-tests)) '(10000 101 7 1))
+(%set-quantum! 10000)
+(test-end "srfi-18")

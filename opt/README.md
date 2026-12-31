@@ -1,5 +1,5 @@
 This directory contains option-specific implementations of parts of `i.c`, `n.h` and `n.c` source files to be used when the
-`OPT_TOWER`, `OPT_UNICODE` and/or `OPT_ENHTTY` options are set.
+`OPT_TOWER`, `OPT_UNICODE`, `OPT_ENHTTY` and/or `OPT_THREADS` options are set.
 
 When compiled with the `OPT_TOWER` option, SKINT supports the full R7RS numerical tower. The following types of numbers are added: bignums (unlimited-precision exact integers), ratnums (exact rationals), rectnums (exact complex numbers), and compnums (inexact complex numbers). These types are disjoint; numbers are always kept in the simplest
 form possible, and the results of all generic arithmetic procedures are normalized automatically. General complex numbers 
@@ -53,4 +53,20 @@ and append operations of REPL command lines in a designated history file (`~/.sk
 Additionally, it maps completion hooks to support filename generation and 
 custom symbol matching based on identifiers loaded from `~/.skint_completion`, improving interactive REPL navigation.
 
+When compiled with the `OPT_THREADS` option, SKINT supports threads as specified by SRFI 18, and `threads` is added
+to the list of features. Threads take turns inside a single operating system thread. A thread runs until it
+blocks, calls `thread-yield!`, or has made 10000 calls. Runnable threads take turns in the order they became runnable,
+and threads waiting for the same object get it in the order they came. The option makes calls somewhat slower.
 
+Programs that use threads should take the following into account:
+
+* reading from a terminal or a pipe, and any other long operation of a single primitive, stops all threads until it is done
+* a continuation cannot be used in another thread; an attempt to do so is an error
+* each primitive operation is atomic, but procedures written in Scheme are not: data that several threads change, or a port that several 
+  threads read with `read`, needs a mutex
+* a value that is given to a parameter by `parameterize` belongs to the thread, and any other is shared by all threads
+* `current-directory` and `features` can be used with `parameterize`, but they are not true parameters, and neither is a procedure that a 
+  program writes to work like one. Binding them works like `dynamic-wind`: the value is set and set back when the thread enters and leaves the 
+  binding, not when threads are switched. All threads see the change in the meantime
+* `exit` ends the program when called by any thread; `dynamic-wind` *after* thunks are called for that thread and for the primordial thread
+* if all threads are blocked, the primordial thread gets an error

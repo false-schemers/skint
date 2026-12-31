@@ -4,6 +4,7 @@
 (define *options* '(
   (unicode . full-unicode)
   (tower . full-numeric-tower)
+  (threads . threads)
 ))
 
 (define *tests* 

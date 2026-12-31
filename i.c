@@ -238,12 +238,17 @@ typedef obj* regcall (*ins_t)(IPARAMS);
 #define check_sp()    if (unlikely(sp > (obj*)rz)) fail("stack overflow")
 /* [cco] to use before n words, any number of them, are put at address p of the stack */
 #define check_room(p, n) if (unlikely((n) > (obj*)rz - (p))) fail("stack overflow")
+#ifdef OPT_THREADS /* counts calls and lets the scheduler interrupt: opt/i_threads.c */
+#define check_fuel()  if (unlikely(--vm_fuel <= 0)) musttail return cxi_preempt(IARGS)
+#else
+#define check_fuel()
+#endif
 #ifdef VM_MUSTTAIL_GUARANTEE
-  #define callsubi()  check_sp(); reload_ip(); gonexti()
+  #define callsubi()  check_sp(); check_fuel(); reload_ip(); gonexti()
   #define retfromi()  reload_ip(); gonexti()
   #define trampcnd()  (0)
 #else
-  #define callsubi()  check_sp(); unload_sp(); return hp
+  #define callsubi()  check_sp(); check_fuel(); unload_sp(); return hp
   #define retfromi()  unload_sp(); return hp
   #define trampcnd()  (rd)
 #endif
@@ -279,6 +284,11 @@ typedef obj* regcall (*ins_t)(IPARAMS);
 static int in_failure_handler = 0;
 declare_instrhelper(cxi_fail);
 declare_instrhelper(cxi_failactype);
+#ifdef OPT_THREADS
+#define VM_NO_PREEMPT 0x7fffffff
+static int vm_quantum = VM_NO_PREEMPT, vm_fuel = VM_NO_PREEMPT; /* in calls */
+declare_instrhelper(cxi_preempt);
+#endif
 
 obj *vm_execute_thunk_closure(obj *r, obj *sp, obj *hp)
 {
@@ -3509,6 +3519,10 @@ define_instruction(pushsub) {
 #include "opt/i_tower.c"
 #endif
 
+#ifdef OPT_THREADS
+#include "opt/i_threads.c"
+#endif
+
 /* pair/list instructions */
 
 define_instruction(lcat) {
@@ -6057,6 +6071,9 @@ static obj *init_modules(obj *r, obj *sp, obj *hp)
   extern char* s_code[]; /* s.c */
   extern char* t_code[]; /* t.c */
   hp = init_module(r, sp, hp, (const char **)i_code);
+#ifdef OPT_THREADS
+  hp = init_threads(r, sp, hp);
+#endif
   hp = init_module(r, sp, hp, (const char **)s_code);
   hp = init_module(r, sp, hp, (const char **)t_code);
   return hp;

@@ -258,22 +258,46 @@
          [(x) (set! value (converter x))]
          [(x s) (if s (set! value x) (converter x))]))]))
 
+; bindings in effect in the running thread, innermost first, for the scheduler of
+; (srfi 18); see doc/internals/notes.md [51]. A binding is a pair of a parameter
+; and the value it hides. Any procedure that follows the protocol of parameters
+; can be bound, so (p) and (p v #t) can run any code, and can fail. A binding is on the
+; list only after its value is set, and leaves it together with those above it,
+; which are there if setting something back has failed. It holds the parameter
+; itself until the hidden value is known: if (p) fails, there is nothing to set
+; back when the winder is left [cco]
+(define *param-bindings* '())
+(define (%param-bindings) *param-bindings*)
+(define (%set-param-bindings! l) (set! *param-bindings* l))
+
+(define (%bind-param! b new)
+  (let ([p (car b)])
+    (set-cdr! b (p))
+    (p new #t)
+    (set! *param-bindings* (cons b *param-bindings*))))
+
+(define (%unbind-param! b)
+  (unless (eq? (cdr b) (car b))
+    ((car b) (cdr b) #t)
+    (let ([l (memq b *param-bindings*)])
+      (if l (set! *param-bindings* (cdr l))))))
+
 (define-syntax %parameterize-loop
   (syntax-rules ()
-    [(_ ([param value p old new] ...) () body)
-     (let ([p param] ...)
-       (let ([old (p)] ... [new (p value #f)] ...)
+    [(_ ([b new param value] ...) (last-b ...) () body)
+     (let ([b (let ([p param]) (cons p p))] ...)
+       (let ([new ((car b) value #f)] ...)
          (dynamic-wind
-           (lambda () (p new #t) ...)
+           (lambda () (%bind-param! b new) ...)
            (lambda () . body)
-           (lambda () (p old #t) ...))))]
-    [(_ args ([param value] . rest) body)
-     (%parameterize-loop ([param value p old new] . args) rest body)]))
+           (lambda () (%unbind-param! last-b) ...))))]
+    [(_ (arg ...) bs ([param value] . rest) body)
+     (%parameterize-loop (arg ... [b new param value]) (b . bs) rest body)]))
 
 (define-syntax parameterize
   (syntax-rules ()
     [(_ ([param value] ...) . body)
-     (%parameterize-loop () ([param value] ...) body)]))
+     (%parameterize-loop () () ([param value] ...) body)]))
 
 
 ;---------------------------------------------------------------------------------------------
@@ -339,16 +363,18 @@
        (define m 
          (lambda (obj val) (record-set! obj im val)))
        ...)]
-    [(_ rtn cf* predn ([fn accn] fam ...) (fi ...) (ai ...) (mi ...))
+    ; an index is the count of the names before it; counting the [f i] pairs
+    ; would put copies of all the earlier indices into every new one [cco]
+    [(_ rtn cf* predn ([fn accn] fam ...) ([f i] ...) (ai ...) (mi ...))
      (%drt-unroll rtn cf* predn (fam ...) 
-       (fi ... [fn (syntax-length (fi ...))]) 
-       (ai ... [accn (syntax-length (fi ...))]) 
+       ([f i] ... [fn (syntax-length (f ...))]) 
+       (ai ... [accn (syntax-length (f ...))]) 
        (mi ...))]
-    [(_  rtn cf* predn ([fn accn modn] fam ...) (fi ...) (ai ...) (mi ...))
+    [(_  rtn cf* predn ([fn accn modn] fam ...) ([f i] ...) (ai ...) (mi ...))
      (%drt-unroll rtn cf* predn (fam ...) 
-       (fi ... [fn (syntax-length (fi ...))]) 
-       (ai ... [accn (syntax-length (fi ...))]) 
-       (mi ... [modn (syntax-length (fi ...))]))]))
+       ([f i] ... [fn (syntax-length (f ...))]) 
+       (ai ... [accn (syntax-length (f ...))]) 
+       (mi ... [modn (syntax-length (f ...))]))]))
 
 (define-syntax define-record-type
   (syntax-rules ()
@@ -2189,6 +2215,7 @@
 (define opt-unicode (case (string-ref *host-sig* 11) [(#\u) 'full-unicode] [else #f]))
 (define opt-enhtty (case (string-ref *host-sig* 12) [(#\e) 'enhanced-tty] [else #f]))
 (define opt-tower (case (string-ref *host-sig* 13) [(#\t) 'full-numeric-tower] [else #f]))
+(define opt-threads (case (string-ref *host-sig* 14) [(#\g) 'threads] [else #f]))
 (define current-language (make-parameter (string->symbol (substring *host-sig* 16 18))))
 (define current-country (make-parameter (string->symbol (substring *host-sig* 18 20))))
 (define current-locale-details (make-parameter (cond [(%host-facet 1) => (lambda (s) (list (string->symbol s)))] [else '()])))
@@ -2221,6 +2248,7 @@
 (if opt-tower (set! *features* (cons opt-tower *features*)))
 (if opt-unicode (set! *features* (cons opt-unicode *features*)))
 (if opt-enhtty (set! *features* (cons opt-enhtty *features*)))
+(if opt-threads (set! *features* (cons opt-threads *features*)))
 (set! *features* (reverse *features*))
 
 (define features
@@ -2258,6 +2286,9 @@
 
 (define (%make-exit k)
   (lambda ?obj (if (null? ?obj) (k #t) (k (car ?obj)))))
+
+; for (srfi 18): a thread cannot use the continuation exit goes to [cco]
+(define (%set-exit! p) (set! exit p))
 
 (let ([status (call/cc (lambda (k) (set! exit (%make-exit k)) 'continue))])
   (unless (eq? status 'continue) (emergency-exit status)))

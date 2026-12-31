@@ -53,7 +53,7 @@ intermediate language, converted to threaded code once by a routine inside the V
 | `s.h` | platform and toolchain conditionals | hand-written |
 | `s.c` | the standard library, as bytecode strings | `pre/s.scm` |
 | `t.c` | expander, compiler, library system and REPL, as bytecode strings | `pre/t.scm` |
-| `opt/` | tower, Unicode and enhanced-tty subsystems | mixed |
+| `opt/` | tower, Unicode, enhanced-tty and threads subsystems | mixed |
 
 `s.c` and `t.c` are build artifacts and are committed only because regenerating
 them needs a working `skint`. Edit the `pre/` sources for those two.
@@ -93,6 +93,7 @@ SKINT, and it is kept as it came, with those patches folded in. See [memory.md](
 | `OPT_TOWER` | bignums, rationals and complex numbers; adds native types and a second instruction file |
 | `OPT_UNICODE` | multi-byte string representation |
 | `OPT_ENHTTY` | two more port types |
+| `OPT_THREADS` | calls are counted, and a handler can switch to another thread; see [notes.md](notes.md) [51] |
 
 Two more are chosen by the compiler rather than by the builder, and both change the
 VM's calling convention: `VM_MUSTTAIL_GUARANTEE`, when guaranteed tail calls are

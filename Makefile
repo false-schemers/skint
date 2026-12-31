@@ -3,6 +3,7 @@ PREFIX      ?= /usr/local
 USE_TOWER   ?= 0
 USE_UNICODE ?= 0
 USE_ENHTTY  ?= 0
+USE_THREADS ?= 0
 LIBROOT   = $(PREFIX)/share/skint
 CFLAGS    = -O3 -DNDEBUG
 LDFLAGS   =
@@ -25,6 +26,7 @@ $(info prefix is set to $(PREFIX))
 $(info use-tower is set to $(USE_TOWER))
 $(info use-unicode is set to $(USE_UNICODE))
 $(info use-enhanced-tty is set to $(USE_ENHTTY))
+$(info use-threads is set to $(USE_THREADS))
 
 ifneq ($(wildcard lib/.),)
   CFLAGS += -DLIBDIR=$(LIBROOT)/lib
@@ -36,6 +38,10 @@ endif
 
 ifeq ($(USE_UNICODE),1)
   CFLAGS += -DOPT_UNICODE
+endif
+
+ifeq ($(USE_THREADS),1)
+  CFLAGS += -DOPT_THREADS
 endif
 
 ifeq ($(USE_ENHTTY),1)
@@ -121,6 +127,7 @@ includes = i.h \
            k.h \
            n.h \
            s.h \
+           opt/i_threads.c \
            opt/i_tower.c \
            opt/n_tower.c \
            opt/n_tower.h \

@@ -153,6 +153,9 @@ indirection that resets the C stack. `VM_MUSTTAIL_GUARANTEE` decides which:
 #endif
 ```
 
+With `OPT_THREADS`, `callsubi()` also counts the calls, and after `check_sp()` it may go to the handler
+that switches threads. See [notes.md](notes.md) [51].
+
 and the entry point in `vmhost` runs both cases with the same loop:
 
 ```c
