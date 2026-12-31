@@ -82,4 +82,81 @@
   (test #t (roundtrips? 14))
   (test #t (roundtrips? 15)))
 
+;; ------------------------------------------------------- internal comments
+
+(define l1 '(b 1))
+(define l2 '(c 2))
+(define (deco . l) ; object, its comments, ...
+  (lambda (x)
+    (let loop ((l l))
+      (cond ((null? l) #f) ((eq? (car l) x) (cadr l)) (else (loop (cddr l)))))))
+
+; a line is broken around a comment, even if everything fits
+(test "(a (b 1) ; x\n   (c 2))\n"
+  (printed (list 'a l1 l2) pp-decorate (deco l1 '("; x"))))
+(test "(a (b 1)\n   ; y\n   (c 2))\n"
+  (printed (list 'a l1 l2) pp-decorate (deco l2 '(#f "; y"))))
+(test "(a\n  ; y\n  (b 1) (c 2))\n"
+  (printed (list 'a l1 l2) pp-decorate (deco l1 '(#f "; y"))))
+(test "(define x\n  ; y\n  (b 1)\n  (c 2))\n"
+  (printed (list 'define 'x l1 l2) pp-decorate (deco l1 '(#f "; y"))))
+(test "(cond\n  ((b 1) ; x\n   (c 2)))\n"
+  (printed `(cond (,l1 ,l2)) pp-decorate (deco l1 '("; x"))))
+(test "#((b 1) ; x\n  (c 2))\n"
+  (printed (vector l1 l2) pp-decorate (deco l1 '("; x"))))
+(test "((b 1) ; x\n . a)\n"
+  (printed (cons l1 'a) pp-decorate (deco l1 '("; x"))))
+
+; comment on the line of an operator does not move its arguments
+(test "(if ; x\n    (b 1)\n    (c 2))\n"
+  (printed (list 'if l1 l2) pp-decorate (deco 'if '("; x"))))
+(test "(or ; x\n    (b 1) (c 2))\n"
+  (printed (list 'or l1 l2) pp-decorate (deco 'or '("; x"))))
+(test "(if\n  ; x\n  (b 1)\n  (c 2))\n"
+  (printed (list 'if l1 l2) pp-decorate (deco l1 '(#f "; x"))))
+
+; closing parens go before the comment of the last element
+(test "(a (d (c 2))) ; y\n"
+  (printed (list 'a (list 'd l2)) pp-decorate (deco l2 '("; y"))))
+(test "(a (d (c 2)) ; y\n   (b 1))\n"
+  (printed (list 'a (list 'd l2) l1) pp-decorate (deco l2 '("; y"))))
+(let ((l3 (list 'd l2)))
+  (test "(a (d (c 2)) ; y\n   ; z\n   (b 1))\n"
+    (printed (list 'a l3 l1) pp-decorate (deco l2 '("; y") l3 '("; z")))))
+
+; comments of a quoted datum belong to the whole
+(test "(a\n  ; y\n  '(b 1) ; x\n  (c 2))\n"
+  (printed `(a ',l1 ,l2) pp-decorate (deco l1 '("; x" "; y"))))
+
+; shared parts keep their comments, and show them once
+(test "(a #0=(b 1) ; x\n   #0# (c 2))\n"
+  (printed (list 'a l1 l1 l2) pp-graph #t pp-decorate (deco l1 '("; x"))))
+
+; no place for comments
+(test "(a (b 1) (c 2))"
+  (printed (list 'a l1 l2) pp-pretty #f pp-decorate (deco l1 '("; x"))))
+(test "(a (b 1))"
+  (printed (list 'a l1) pp-newline #f pp-decorate (deco l1 '("; x"))))
+
+;; -------------------------------------------------------------- odd shapes
+
+; an atom where the style of the form expects a list
+(test "(guard \"x\")\n" (printed '(guard "x")))
+(test "(guard #(1 2) y)\n" (printed '(guard #(1 2) y)))
+(test "(guard () y)\n" (printed '(guard () y)))
+
+; empty vector next to shared parts and cycles
+(test "(#0=(b 1) #0# #())\n" (printed (list l1 l1 (vector)) pp-graph #t))
+(test "#0=(1 #() . #0#)\n"
+  (printed (let ((x (list 1 (vector)))) (set-cdr! (cdr x) x) x)))
+
+; long lists of formals are aligned after the paren, and definition heads
+; use standard indent, like applications
+(test "(lambda\n  (alpha beta gamma\n   delta epsilon)\n  (bar))\n"
+  (printed '(lambda (alpha beta gamma delta epsilon) (bar)) pp-width 24))
+(test "(define\n  (foo alpha beta gamma\n    delta epsilon)\n  (bar))\n"
+  (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 24))
+(test "(define\n   (foo alpha beta gamma\n      delta epsilon)\n   (bar))\n"
+  (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 26 pp-tab 2))
+
 (test-end)

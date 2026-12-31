@@ -87,6 +87,29 @@
 (test #t (contains? html-text "<pre"))
 (test #t (contains? html-text "define"))
 
+; comments inside of forms are kept as well, and closing parens stay together
+(define commented-text
+  (string-append
+    "(define (f x) ; tail of head\n"
+    "  ; before if\n"
+    "  (if (null? x) ; tested\n"
+    "      (begin\n"
+    "        (foo x) ; one\n"
+    "        (bar x)) ; last one\n"
+    "      ; else part\n"
+    "      (baz x)))\n"
+    "(define y '(1 2)) ; about y\n"
+    "(foo 'x ; after x\n"
+    "     (bar) '(y z)\n"
+    "     ; on its own line\n"
+    "     (baz) 'x\n"
+    "     ; on its own line, too\n"
+    "     (baz))\n"))
+
+(call-with-output-file in-name (lambda (p) (display commented-text p)))
+(pprint-file in-name out-name)
+(test commented-text (contents out-name))
+
 (for-each delete-file (list in-name out-name html-name))
 
 (test-end)

@@ -1235,6 +1235,15 @@
 ;; every type, which is what the oracle above asks of it.
 (test-error (print 1 (open-output-string) print-hooks 5))
 
+; an atom where the style of the form expects a list
+(test "(guard \"x\")\n" (pp 40 "(guard \"x\")"))
+(test "(guard g ...)\n" (pp 40 "(guard g ...)"))
+(test "(guard () y)\n" (pp 40 "(guard () y)"))
+
+; empty vector next to shared parts and cycles
+(test "(#0=(a) #0# #())\n" (pp 40 "(#0=(a) #0# #())" print-graph #t))
+(test "#0=(1 #() . #0#)\n" (pp 40 "#0=(1 #() . #0#)"))
+
 (display "\n--- All tests complete. ---\n")
 
 (test-end)

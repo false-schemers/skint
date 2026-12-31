@@ -54,8 +54,11 @@
       (define (r-error p msg . args)
         (apply error "decorated reader:" msg args))
 
+      (define (boxed? form)
+        (cond-expand (skint (box? form)) (else #f)))
+
       (define (atomic? form)
-        (not (or (pair? form) (and (vector? form) (> (vector-length form) 0))
+        (not (or (pair? form) (boxed? form) (and (vector? form) (> (vector-length form) 0))
                  (and (string? form) (> (string-length form) 0)))))
 
       (define decorations '())
@@ -80,8 +83,12 @@
                 ((eqv? c #\;) (read-line p))
                 (else #f))))
 
-      (define (sub-read-carefully p)
-        (let ((form (sub-read p)))
+      ; reads the element after a prefix such as quote: the rest of the line is
+      ; left alone, so tail comment goes to the whole form
+      (define (sub-read-prefixed p) (sub-read-carefully p #f))
+
+      (define (sub-read-carefully p . opt)
+        (let ((form (apply sub-read p opt)))
           (cond ((eof-object? form) (r-error p "unexpected end of file"))
                 ((reader-token? form)
                  (r-error p "unexpected token" (cdr form)))
@@ -138,7 +145,8 @@
                     (let ((s (sub-scan-to-delimiter c p)))
                       (read (open-input-string (string-append "#\\" s)))))))))
 
-      (define (sub-read p)
+      (define (sub-read p . opt)
+        (define tail? (or (null? opt) (car opt)))
         (define hc* '())
         (define form
           (let loop ((c (peek-char p)))
@@ -161,10 +169,10 @@
                   ((char=? c rbrk) (read-char p) close-bracket)
                   ((char=? c #\')
                    (read-char p)
-                   (list 'quote (sub-read-carefully p)))
+                   (list 'quote (sub-read-prefixed p)))
                   ((char=? c #\`)
                    (read-char p)
-                   (list 'quasiquote (sub-read-carefully p)))
+                   (list 'quasiquote (sub-read-prefixed p)))
                   ((char-symbolic? c) (sub-read-to-delimiter (read-char p) p))
                   ((char=? c #\,)
                    (read-char p)
@@ -172,8 +180,8 @@
                      (cond ((eof-object? next) (r-error p "end of file after ,"))
                            ((char=? next #\@)
                             (read-char p)
-                            (list 'unquote-splicing (sub-read-carefully p)))
-                           (else (list 'unquote (sub-read-carefully p))))))
+                            (list 'unquote-splicing (sub-read-prefixed p)))
+                           (else (list 'unquote (sub-read-prefixed p))))))
                   ((char=? c #\") (read p))
                   ((char=? c #\|) (read p))
                   ((char=? c #\#)
@@ -229,7 +237,7 @@
                            ((char=? c #\&)
                             (read-char p)
                             (cond-expand
-                              (skint (box (sub-read-carefully p)))
+                              (skint (box (sub-read-prefixed p)))
                               (else (r-error p "unexpected box syntax"))))
                            ((char=? c #\u)
                             (read-char p)
@@ -242,7 +250,8 @@
                            (else (r-error p "unknown # syntax" c)))))
                   ; NB: we can fall back on read, but it won't observe *fold-case*
                   (else (read p)))))
-        (define tc (if (reader-token? form) #f (ws-tail p)))
+        (define tc
+          (if (or (reader-token? form) (not tail?)) #f (ws-tail p)))
         (unless (reader-token? form)
           (decorate! form (reverse hc*) tc))
         form)

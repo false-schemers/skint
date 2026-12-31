@@ -476,7 +476,8 @@
                                    [t (let ([l (cdr l)] [v (step v)])
                                         (if (and (cuti? v) (pair? l))
                                              l (rebuild l v)))])
-                              (if (and (eq? h (car l)) (eq? t (cdr l))) x (cursor-image x (toxf (cons h t)))))))))
+                              (if (and (eq? h (car l)) (eq? t (cdr l))) x (cursor-image x (toxf (cons h t)))))
+                            x)))) ; empty
                 ; bytevector-like and atoms can't contain cycles!
                 (lambda (pfx lenf reff sfx) x)
                 (lambda (sh? widf wrtf) x)))
@@ -757,7 +758,8 @@
             [(eq? fmt 'ec) (print-clause x ind v print-exp)]
             [(eq? fmt 'ec*) (print-clauses x ind v print-exp)]
             [(eq? fmt 'dc*) (print-clauses x ind v print-datum)]
-            [else (emit-lpar x) (print/fmt* x (ind+ ind 1) (nest v) fmt) (emit-rpar x)])))
+            [(pair? x) (emit-lpar x) (print/fmt* x (ind+ ind 1) (nest v) fmt) (emit-rpar x)]
+            [else (print-datum x ind v)]))) ; not what the format expects
 
   ; print via atomic tail format
   ; if lst is atom, prints dot before it; v is env for lst head
