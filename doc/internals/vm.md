@@ -59,9 +59,12 @@ Six words at the base of the register file are the VM's own state:
 #define rz   (r[5])   /* stack red zone: r + VM_STACK_LEN - VM_STACK_RSZ */
 ```
 
-Everything above them is the VM stack: `VM_REGC` is 6, `VM_STACK_LEN` is 256000, and
-`VM_STACK_RSZ` is 256 words of headroom so that an overflow check can be a single
-comparison against `rz` rather than a bounds test on every push. On entry to the VM,
+Everything above them is the VM stack: `VM_REGC` is 6, `VM_STACK_LEN` is 321280, and
+`VM_STACK_RSZ` is 65536 words of headroom so that an overflow check can be a single
+comparison against `rz` rather than a bounds test on every push. The headroom has to hold
+what one frame pushes between two calls, mostly the arguments of a call. An instruction
+that pushes a number of words not known to the compiler, such as `appl`, uses
+`check_room` before it pushes them. On entry to the VM,
 `execute-thunk-closure` grows the register file to `VM_REGC + VM_STACK_LEN` words and
 pins `r` at its base; currently, the VM never reallocates it during execution.
 

@@ -46,10 +46,8 @@ define_instruction(intp) {
 define_instruction(exip) {
   if (likely(is_fixnum(ac) || is_bignum(ac))) {
     ac = bool_obj(1);
-  } else if (likely(is_flonum(ac))) {
-    ac = bool_obj(0);
-  } else if (is_fatnum(ac)) {
-    ac = bool_obj(fnisex(get_fatnum(ac)));
+  } else if (likely(is_flonum(ac) || is_fatnum(ac))) {
+    ac = bool_obj(0); /* an exact integer is never a fatnum [cco] */
   } else failactype("number");
   gonexti(); 
 }
@@ -129,7 +127,7 @@ define_instruction(evnp) {
     ac = bool_obj((get_fixnum(ac) & 1) == 0);
   } else if (likely(is_flonum(ac))) {
     double f = get_flonum(ac);
-    ac = bool_obj(flisint(f / 2.0));
+    ac = bool_obj(flisint(f) && fmod(f, 2.0) == 0.0);
   } else if (likely(is_bignum(ac))) {
     ac = bool_obj(bneven(get_bignum(ac)));
   } else if (likely(is_fatnum(ac)) && fnisint(get_fatnum(ac))) {
@@ -143,7 +141,7 @@ define_instruction(oddp) {
     ac = bool_obj((get_fixnum(ac) & 1) != 0);
   } else if (likely(is_flonum(ac))) {
     double f = get_flonum(ac);
-    ac = bool_obj(flisint((f + 1.0) / 2.0));
+    ac = bool_obj(flisint(f) && fmod(f, 2.0) != 0.0);
   } else if (likely(is_bignum(ac))) {
     ac = bool_obj(bnodd(get_bignum(ac)));
   } else if (likely(is_fatnum(ac)) && fnisint(get_fatnum(ac))) {
@@ -581,7 +579,10 @@ define_instruction(max) {
 
 define_instruction(neg) {
   if (likely(is_fixnum(ac))) {
-    ac = fixnum_obj(-get_fixnum(ac));
+    long lx = get_fixnum(ac);
+    /* -FIXNUM_MIN is not a fixnum: notes.md [11] */
+    if (likely(lx != FIXNUM_MIN)) ac = fixnum_obj(-lx);
+    else { spush(ac); ac = (obj)&fnneg; goih(tower_unary); }
   } else if (likely(is_flonum(ac))) {
     ac = hp_flonum_obj(-get_flonum(ac));
   } else { spush(ac); ac = (obj)&fnneg; goih(tower_unary); }
@@ -590,7 +591,9 @@ define_instruction(neg) {
 
 define_instruction(abs) {
   if (likely(is_fixnum(ac))) {
-    ac = fixnum_obj(fxabs(get_fixnum(ac)));
+    long lx = get_fixnum(ac);
+    if (likely(lx != FIXNUM_MIN)) ac = fixnum_obj(fxabs(lx));
+    else { spush(ac); ac = (obj)&fnabs; goih(tower_unary); }
   } else if (likely(is_flonum(ac))) {
     ac = hp_flonum_obj(fabs(get_flonum(ac)));
   } else { spush(ac); ac = (obj)&fnabs; goih(tower_unary); }
@@ -600,7 +603,9 @@ define_instruction(abs) {
 define_instruction(gcd) {
   obj x = ac, y = spop();
   if (likely(are_fixnums(x, y))) {
-    ac = fixnum_obj(fxgcd(get_fixnum(x), get_fixnum(y)));
+    long lx = get_fixnum(x), ly = get_fixnum(y);
+    if (likely(lx != FIXNUM_MIN && ly != FIXNUM_MIN)) ac = fixnum_obj(fxgcd(lx, ly));
+    else { spush(x); spush(y); ac = (obj)&fngcd; goih(tower_binary); }
   } else {
     double dx, dy;
     if (likely(is_flonum(x))) dx = get_flonum(x);
@@ -847,7 +852,11 @@ define_instruction(ipart) {
 }
 
 define_instruction(magn) { 
-  if (likely(is_fixnum(ac))) { ac = fixnum_obj(fxabs(get_fixnum(ac))); gonexti(); } 
+  if (likely(is_fixnum(ac))) { 
+    long lx = get_fixnum(ac);
+    if (likely(lx != FIXNUM_MIN)) { ac = fixnum_obj(fxabs(lx)); gonexti(); }
+    else { spush(ac); ac = (obj)&fnmagn; goih(tower_unary); }
+  } 
   else if (likely(is_flonum(ac))) { ac = hp_flonum_obj(fabs(get_flonum(ac))); gonexti(); } 
   else if (likely(is_bignum(ac))) { ac = hp_bignum_obj(bnabs(get_bignum(ac))); gonexti(); } 
   else { spush(ac); ac = (obj)&fnmagn; goih(tower_unary); }
@@ -860,7 +869,7 @@ define_instruction(angl) {
   } else if (likely(is_flonum(ac))) {
     double x = get_flonum(ac);
     int neg = (x == 0.0) ? zero_is_neg(x) : x < 0.0;
-    ac = hp_flonum_obj(neg ? M_PI : 0.0);
+    if (likely(x == x)) ac = hp_flonum_obj(neg ? M_PI : 0.0); /* else NaN as is */
     gonexti(); 
   } else if (likely(is_bignum(ac))) { 
     ac = (bnsign(get_bignum(ac)) < 0) ? hp_flonum_obj(M_PI) : fixnum_obj(0); 
@@ -884,7 +893,7 @@ define_instruction(mkpol) {
 
 define_instrhelper(tower_isqrt) {
   fatnum4r_t z4, r4; fatnum4_t x4; fatnum_t *fx = NULL;
-  obj x = ac, b = sref(0); /* keep b in stack for now to save it from gc */
+  obj x = ac, b, rem = 0; /* the box stays on the stack: every allocation below may move it */
   if (is_fixnum(x)) { x4.t = NUMT_FIX; x4.p[0].fix = get_fixnum(x); fx = (fatnum_t*)&x4; } 
   else if (is_flonum(x)) { x4.t = NUMT_FLO; x4.p[0].flo = get_flonum(x); fx = (fatnum_t*)&x4; } 
   else if (is_bignum(x)) { x4.t = NUMT_BIG; x4.p[0].big = get_bignum(x); fx = (fatnum_t*)&x4; } 
@@ -895,13 +904,15 @@ define_instrhelper(tower_isqrt) {
     case NUMT_BIG: ac = hp_bignum_obj(z4.u.p[0].big); break;
     default: assert(0); break;
   }
+  b = sref(0);
   if (b && is_box(b)) {
     switch (r4.t) {
-      case NUMT_FIX: box_ref(b) = fixnum_obj(r4.u.p[0].fix); break;
-      case NUMT_FLO: box_ref(b) = hp_flonum_obj(r4.u.p[0].flo); break;
-      case NUMT_BIG: box_ref(b) = hp_bignum_obj(r4.u.p[0].big); break;
+      case NUMT_FIX: rem = fixnum_obj(r4.u.p[0].fix); break;
+      case NUMT_FLO: rem = hp_flonum_obj(r4.u.p[0].flo); break;
+      case NUMT_BIG: rem = hp_bignum_obj(r4.u.p[0].big); break;
       default: assert(0); break; 
     }
+    b = sref(0); box_ref(b) = rem;
   } else {
     fnfini((fatnum_t*)&r4);
     if (b) ckz(b);
@@ -1051,6 +1062,7 @@ define_instruction(ston) {
   obj x = ac, y = spop(); cks(x); ckk(y);
   s = string_chars(x); radix = get_fixnum(y);
   if (radix < 2 || radix > 10 + 'z' - 'a') failtype(y, "valid radix");
+  if (string_has_nul(x)) s = ""; /* no number has a null in it, and strtonum4 would stop there */
   switch (strtonum4(&f4, s, NULL, radix)) {
     case NUMT_NONE: ac = bool_obj(0);  errno = 0; break;
     case NUMT_FIX:  ac = fixnum_obj(f4.p[0].fix); break;

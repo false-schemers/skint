@@ -265,5 +265,23 @@
 (test 'read-error (read-vector-literal "#c128(#t)"))
 (test #u32(1 2) (read-vector-literal "#u32(1 2)"))
 
+; an index or a length whose size in bytes does not fit an int
+(define-syntax fails? (syntax-rules () ((_ e) (guard (x (#t #t)) e #f))))
+(test #t (fails? (f64vector-ref (make-f64vector 2 0.0) 268435456)))
+(test #t (fails? (f64vector-set! (make-f64vector 2 0.0) 268435456 1.0)))
+(test #t (fails? (f32vector-ref (make-f32vector 2 0.0) 536870911)))
+(test #t (fails? (u16vector-ref (make-u16vector 2 0) 536870911)))
+(test #t (fails? (make-f64vector 536870911 0.0)))
+(test 2.5 (f64vector-ref (f64vector 1.5 2.5) 1))
+(test #t (fails? (f64vector-ref (f64vector 1.5 2.5) 2)))
+
+; the list may move when the vector is allocated
+(test #t
+  (let loop ([i 0] [keep '()])
+    (or (= i 60000)
+        (let* ([l (list (modulo i 256) 1 2 3)] [v (list->u8vector l)])
+          (and (equal? (u8vector->list v) l) 
+               (loop (+ i 1) (if (= (modulo i 20000) 0) '() (cons v keep))))))))
+
 (test-end)
 

@@ -148,6 +148,25 @@
 (test "flmodulo follows the sign of the divisor" 3.0 (flmodulo -13.0 4.0))
 (test -4.0 (flmodquo 13.0 -4.0))
 (test -3.0 (flmodulo 13.0 -4.0))
+(test "an infinite divisor leaves the dividend" 5.5 (flremainder 5.5 +inf.0))
+(test 5.5 (flmodulo 5.5 +inf.0))
+(test "flremainder is exact for a large quotient" 5.0 (flremainder 1e17 7.0))
+(test "flremainder keeps the sign of a zero" -inf.0 (fl/ 1.0 (flremainder -8.0 4.0)))
+
+(display "\n--- nans and signed zeros ---\n")
+
+(test "a nan in either place is the answer" '(#t #t #t #t)
+  (map flnan? (list (flmin 1.0 +nan.0) (flmin +nan.0 1.0) (flmax 1.0 +nan.0) (flmax +nan.0 1.0))))
+(test "the negative zero is the lesser" '(-inf.0 -inf.0 +inf.0 +inf.0)
+  (map (lambda (z) (fl/ 1.0 z)) (list (flmin 0.0 -0.0) (flmin -0.0 0.0) (flmax 0.0 -0.0) (flmax -0.0 0.0))))
+
+(display "\n--- operations as values ---\n")
+
+(test '(0.0 1.0 +inf.0 -inf.0) (map (lambda (p) (apply p '())) (list fl+ fl* flmin flmax)))
+(test '(6.0 -4.0 6.0 1.0 3.0) (map (lambda (p) (apply p '(1.0 2.0 3.0))) (list fl+ fl- fl* flmin flmax)))
+(test '(#f #t #f #t #f) (map (lambda (p) (apply p '(1.0 2.0 3.0))) (list fl=? fl<? fl>? fl<=? fl>=?)))
+(test '(#f #f #f #f #f) (map (lambda (p) (apply p '(1.0 2.0 1.5))) (list fl=? fl<? fl>? fl<=? fl>=?)))
+(test '(#t #t) (map (lambda (l) (apply fl<? l)) '(() (1.0))))
 
 
 (display "\n--- exponents, logarithms and trigonometry ---\n")

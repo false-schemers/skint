@@ -17,8 +17,8 @@
 
 /* the rest of the register file is used as a stack */
 #define VM_REGC       6      /* r[0] ... r[5] */
-#define VM_STACK_LEN  256000 /* r[6] ... r[256005] */
-#define VM_STACK_RSZ  256    /* red zone for overflow checks */
+#define VM_STACK_LEN  321280 /* r[6] ... r[321285] */
+#define VM_STACK_RSZ  65536  /* red zone: calls check the stack after their arguments are pushed */
 #define VM_STACK_GSZ  (VM_STACK_LEN-VM_STACK_RSZ)
 
 /* vm entry points for hand-coded kernel code; each of them protects

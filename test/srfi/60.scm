@@ -67,4 +67,6 @@
                       #f #f #f #f #f #f #f #f
                       #f #f #f #f #f #f #f #t)))
 
+(test-rotate-bit-field #b0110 1 2 2 "110") ; empty field
+
 (test-end)

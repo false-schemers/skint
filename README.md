@@ -107,12 +107,90 @@ with R7RS Small, but has the following known limitations and deviations from the
 
   *  fixnums are 30 bit long, flonums are doubles
   *  no support for bignums/rational/complex numbers (unless compiled with the `OPT_TOWER` / `--use-tower` option)
+  *  an exact constant the build cannot represent is refused rather than coerced, which is the
+     first of the two answers R7RS permits (6.2.3): without the tower, `read` raises an
+     implementation restriction for `536870912` and `string->number` answers `#f` for it (6.2.7).
+     An exactness prefix is applied first, so `#i536870912` is `536870912.0`, and an inexact
+     constant out of range goes to an infinity, so `1e400` is `+inf.0` in every build
   *  no support for Unicode; strings are 8-bit clean, use system locale (unless compiled with the `OPT_UNICODE` / `--use-unicode` option)
   *  source code literals cannot be circular (R7RS allows this)
   
 Some features of the R7RS Small standard are not yet implemented or implemented in a simplified or non-conforming way:
 
   *  `current-jiffy` and `jiffies-per-second` return inexact integers
+  *  `string->number` and `read` accept a radix point and an exponent in radix 2, 8 and 16, where
+     R7RS has no `<decimal R>` for any R but 10 (7.1.1) and so asks for `#f`: `#x1.8` is 1.5,
+     `#o1e2` is 64.0 and `#x1.8p-1` is 0.75. After `e` the exponent is read in the radix in force and
+     scales by it, so `#b1e10` is 4.0 and `#b1e2` is `#f`; after `p` it is decimal and scales by a
+     power of two. `p` belongs to these radices only -- after a decimal, as in `1p3`, it is an error.
+     `number->string` writes the same notation for an inexact number in these radices, so
+     `(number->string 1.5 16)` is `"1.8"` and `(number->string 64.0 8)` is `"100.0"`, and after `e` the
+     exponent is again in the radix in force: `(number->string 1152921504606846976.0 2)` is `"1e111100"`.
+     Digits above nine are lower case in every radix, for an exact and an inexact number alike.
+     `write-hexadecimal-float` of `(srfi 270)` writes them upper, a case that SRFI leaves open
+  *  an inexact number is written in radix 10 with the fewest digits that `%g` of the C library
+     needs to read back as the same number. For some powers of two this is one digit more than
+     necessary: `(expt 2.0 -24)` is written as `5.9604644775390625e-8`, although
+     `5.960464477539063e-8` reads back as the same number
+  *  the walks over a datum descend 4096 levels and then stop rather than running out of C stack:
+     `write`, `display`, `write-simple`, `write-shared`, `equal?`, `member`, `assoc` and `circular?`
+     raise an error on anything nested deeper. Only the car direction counts -- the cdr direction is
+     a loop, so a list of any length prints and compares, as does a vector of any width. The writers
+     put `###` in place of the subtree they did not reach, so what was already written stays readable.
+     `%equal`, `%member` and `%assoc` in `(skint hidden)` run the same walks and answer `-1` for the
+     same condition instead of raising, which is what a heap-based replacement in Scheme is built on
+  *  code and data are loaded to a depth of 12000 levels, and an error is raised on anything nested
+     deeper. In code, a subexpression that is not in tail position adds levels, so a `cond` with more
+     clauses than that is refused there and accepted in tail position
+  *  `write` labels the nodes of a cycle that its scan runs into and the chain that reached them,
+     which covers a cycle through the cdr direction and one through a car. A cycle that closes
+     through a branch off the chain leaves the rest of the chain unlabelled, so with `v` = `(t)`,
+     `u` = `(v)` and `t` = `(A . u)`, `(write (list t u))` prints `(#0=(A (#0#)) ((#0#)))` and `u`,
+     which is on the cycle, appears twice. R7RS 6.13.3 asks for a label on every object of the
+     cycle. The output is finite and reads back to the same graph up to sharing; `write-shared`
+     labels all of it
+  *  a procedure can be given about 255000 arguments, and a continuation as many values, or fewer if the
+     recursion is deep: they are passed on the stack. `apply` and `values` raise a stack overflow error
+     when the arguments do not fit. The arguments written out in one call expression, together with those
+     of the calls nested in it, are limited to about 65000
+  *  `string-upcase`, `string-downcase` and `string-foldcase` apply the simple character mappings, so the
+     result always has the length of the argument; R7RS specifies the full algorithms, under which it may not
+     (`ß` uppercases to `SS`). `string-ci=?` and its relatives follow, being defined over `string-foldcase`
+  *  `char-ready?` and `u8-ready?` answer `#t` for every input port. R7RS 6.13.2 promises that the next
+     read does not wait after such an answer. The promise holds for strings, bytevectors and files. It
+     does not hold for a pipe or a terminal, where the read waits if no input has arrived. A text port
+     reads a line at a time, so the read also waits if only a part of a line has arrived
+  *  `random-integer` of `(srfi 27)` and the generators made by `random-source-make-integers` accept a
+     range of at most 536870912 (2^29) in every build, where SRFI 27 allows any positive integer.
+     `random-source-make-reals` accepts only an inexact unit, and signals an error for a unit finer than
+     the step of its generator, about 2.3e-10
+  *  `(scheme base)` exports `library`, which is not in its list in R7RS (appendix A). `cond-expand`
+     recognizes `library`, like `and`, `or`, `not` and `else`, by its binding and not by its spelling,
+     so the name has to be bound where a `(library ...)` requirement is used. A program that is run with
+     `-p`, or a library, therefore cannot define `library` while it imports the name, and a requirement in
+     the scope of another binding of `library` is an error. A parameter or a local variable may have this
+     name. To define it, import `(except (scheme base) library)`. If the program also uses a
+     `(library ...)` requirement, import `(rename (scheme base) (library has-library))` and write
+     `(has-library (scheme write))` in the requirement. R7RS does not say how `cond-expand` recognizes
+     these names, and other implementations differ
+  *  a literal of a `syntax-rules` macro that has no binding matches only in the library or program that
+     contains the macro. The same name without a binding in another library or program is a different
+     identifier. R7RS 4.3.2 can be read to say that the two match, and other implementations match them.
+     A library that exports such a macro should bind the literal and export it, as `(scheme base)` does
+     with `else` and `=>`
+
+Where R7RS leaves the behaviour unspecified, SKINT answers as follows:
+
+  *  the operands of a procedure call are evaluated right to left
+  *  `file-exists?` answers `#f` for a directory, and `#t` for any other name that exists, including a
+     device or a named pipe. R7RS 6.14 does not say what counts as a file. Many implementations answer
+     `#t` for a directory as well
+  *  an escape from a `dynamic-wind` before thunk runs the after thunk. R7RS calls the effect of
+     using a captured continuation to leave the extent of a before or after thunk unspecified
+     (6.10), and SKINT treats the extent as entered once before is called
+  *  `(expt -inf.0 +inf.0)` and `(expt -inf.0 -inf.0)` are `+nan.0+nan.0i` with the tower: the
+     parity of an infinite exponent decides the sign and there is none, so neither a real
+     answer nor an infinity is available
 
 Here are some details on SKINT's interactive Read-Eval-Print-Loop (REPL) and evaluation/libraries support:
 

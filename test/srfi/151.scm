@@ -647,5 +647,9 @@
   (test #t (g))
   (test #f (g)))
 
+(check
+  (bit-field-rotate #b110 1 2 2) => #b110
+  (bit-field-rotate #b110 1 0 0) => #b110)
+
 (test-end)
 
