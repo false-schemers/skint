@@ -502,6 +502,10 @@
 
 
     ; pretty-printer that optionally uses decorated reader
+    ; NB: as an extension, input can be a textual port, which is left open
+
+    (define (call-with-input ifn proc)
+      (if (port? ifn) (proc ifn) (call-with-input-file ifn proc)))
 
     (define (pprint-file ifn . rest)
       (define-values (ofn kv*)
@@ -528,6 +532,8 @@
       (define keep? (keep-notation? (getpar pp-radix) decorate?))
       (define nkv* (reader-kvs (or keep? decorate?) (getpar pp-hooks)))
       (define emit write-string) ; ignore overrides
+      (define (emit-indent op) ; pp expects to start at this column
+        (emit (make-string (getpar pp-indent) #\space) op))
       (define tint write-string) ; ignore overrides
       (define (copy-whitespace ip op)
         (let loop ((c (peek-char ip)))
@@ -557,6 +563,7 @@
         (let loop ()
           (let ((obj (read-plain ip keep?)))
             (unless (eof-object? obj)
+              (emit-indent op)
               (pp* obj op pp-code #t pp-newline #t (append nkv* kv*))
               (newline op)
               (loop)))))
@@ -567,6 +574,7 @@
             (unless (eof-object? obj)
               (when odec ; atoms: pp has no place for these
                 (for-each (lambda (c) (copy-comment c op)) (cdr odec)))
+              (emit-indent op)
               (pp* obj op pp-code #t pp-newline (not (and odec (car odec))) pp-decorate
                    (decorator decs adecs)
                    (append (add-reader-kvs vecs nkv*)
@@ -576,7 +584,7 @@
                 (copy-comment (car odec) op))
               (loop #f)))))
       (define pf (if decorate? decorated-pf plain-pf))
-      (call-with-input-file ifn
+      (call-with-input ifn
         (lambda (ip)
           (if (not ofn)
               (pf ip (current-output-port))
@@ -731,6 +739,8 @@
       (define keep? (keep-notation? (getpar pp-radix) decorate?))
       (define nkv* (reader-kvs (or keep? decorate?) (getpar pp-hooks)))
       (define emit html-emit)
+      (define (emit-indent op) ; pp expects to start at this column
+        (emit (make-string (getpar pp-indent) #\space) op))
       (define tint write-string)
       (define (copy-whitespace ip op)
         (let loop ((c (peek-char ip)))
@@ -761,6 +771,7 @@
         (let loop ()
           (let ((obj (read-plain ip keep?)))
             (unless (eof-object? obj)
+              (emit-indent op)
               (pp* obj op pp-code #t pp-newline #t pp-emit html-emit pp-color
                    html-color-mapper (append nkv* kv*))
               (newline op)
@@ -774,6 +785,7 @@
             (unless (eof-object? obj)
               (when odec ; atoms: pp has no place for these
                 (for-each (lambda (c) (copy-comment c op)) (cdr odec)))
+              (emit-indent op)
               (pp* obj op pp-code #t pp-newline (not (and odec (car odec))) pp-decorate
                    (decorator decs adecs) pp-emit
                    html-emit pp-color html-color-mapper
@@ -785,7 +797,7 @@
               (loop #f))))
         (display-html-footer op))
       (define pf (if decorate? decorated-pf plain-pf))
-      (call-with-input-file ifn
+      (call-with-input ifn
         (lambda (ip)
           (if (not ofn)
               (pf ip (current-output-port))

@@ -230,6 +230,17 @@
 (reprint-bad #f)
 (test "(#\\{ #\\( #\\A #\\space)\n" (reprinted "(#\\{ #\\( #\\A #\\space)"))
 
+; input can be a port; indentation applies to all lines of the output but comments
+(define (from-port s . kv)
+  (let ((ip (open-input-string s)) (op (open-output-string)))
+    (parameterize ((current-output-port op)) (apply pprint-file ip kv))
+    (get-output-string op)))
+(test "; a\n(f #x10)\nb\n" (from-port "; a\n(f #x10)\nb"))
+(test "; a\n  (define (f)\n    ; b\n    c)\n  d\n"
+  (from-port "; a\n(define (f)\n; b\nc)\nd" pp-indent 2))
+(test "  (define f 1)\n\n  d\n\n"
+  (from-port "; a\n(define f 1)\nd" pp-indent 2 pp-decorate #f))
+
 ; comments of top-level atoms are kept, too
 (define top-atoms "#xFF ; one\n; two\nfoo\n\"bar\" ; three\n\n'baz ; four\n")
 (test top-atoms (reprinted top-atoms))

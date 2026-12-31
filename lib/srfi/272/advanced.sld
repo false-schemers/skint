@@ -19,11 +19,14 @@
 
   ; extra imports depending on library availability
   ; TODO: add num vector srfis here
+  ; programs compiled by Skomp are also skint, but have no numerical vectors other
+  ; than bytevectors; they don't claim byte order, while the interpreter always does
   (cond-expand
-    (skint
-     (import
-       (only (skint) box? box unbox numvector? numvector-length
-             numvector-ref)))
+    (skint (import (only (skint) box? box unbox)))
+    (else))
+  (cond-expand
+    ((and skint (or little-endian big-endian))
+     (import (only (skint) numvector? numvector-length numvector-ref)))
     (else))
 
 
@@ -1672,7 +1675,10 @@
        (pp-hooks
          (add-pp-hook (pp-hooks) box?
            (glst-pp-hook "#&" (lambda (x) (list (unbox x)))
-             (lambda (x) (box (car x))) "")))
+             (lambda (x) (box (car x))) ""))))
+      (else))
+    (cond-expand
+      ((and skint (or little-endian big-endian))
        (pp-hooks
          (add-pp-hook (pp-hooks)
            (lambda (x)
