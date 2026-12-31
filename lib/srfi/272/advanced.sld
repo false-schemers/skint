@@ -180,8 +180,12 @@
       (if (procedure? x) x (error "invalid value for pp-tint" x)))
     (define pp-tint (make-parameter write-string cv-tint))
 
+    ; a procedure that finds comments of an object; as atoms can't be told apart,
+    ; it can be paired with a procedure that finds comments of an atom by the
+    ; pair that holds it in its car, e.g. a cell of the enclosing list
     (define (cv-decorate x)
-      (if (or (boolean? x) (procedure? x))
+      (if (or (boolean? x) (procedure? x)
+              (and (pair? x) (procedure? (car x)) (procedure? (cdr x))))
           x
           (error "invalid value for pp-decorate" x)))
     (define pp-decorate (make-parameter #t cv-decorate))
@@ -451,8 +455,22 @@
       ; if there is at least one head-comment. Comments are strings that
       ; start with a semicolon and contain no newline chars; empty string
       ; in place of a head comment stands for an empty line
+      ; an optional second procedure does the same for an atom, given a pair that
+      ; holds it; if it is there, the first procedure is not called for atoms
       (define decorate
-        (and *pretty* (procedure? *decorate*) *decorate*))
+        (and *pretty*
+             (if (pair? *decorate*)
+                 (car *decorate*)
+                 (and (procedure? *decorate*) *decorate*))))
+      (define decorate-atom
+        (and *pretty* (pair? *decorate*) (cdr *decorate*)))
+      ; can different occurrences of x be the same object?
+      (define (atomic? x)
+        (cond ((pair? x) #f)
+              ((string? x) (= (string-length x) 0))
+              ((vector? x) (= (vector-length x) 0))
+              ((bytevector? x) (= (bytevector-length x) 0))
+              (else (or (null? x) (not-shareable? x)))))
       ; copies made by mark-shared, paired with the original objects
       (define origins '())
       (define (add-origin! copy x)
@@ -464,36 +482,50 @@
       ; if x is printed as a prefix (e.g. quote) followed by a single element,
       ; returns a list of that element, otherwise returns an empty list
       (define (prefixed x)
-        (if (shared-mark? x)
-            (let-values (((first? id val) (shared-unmark x)))
-              (if first? (prefixed val) '()))
-            (dispatch-on-type x
-              (lambda (pfx reff tomf dde hsv) (list (reff x)))
-              (lambda (pfx tolf toxf sfx)
-                (if (string=? sfx "")
-                    (let ((l (tolf x))) (if (prefix-list? l sfx) l '()))
-                    '()))
-              (lambda (pfx lenf reff sfx) '())
-              (lambda (sh? widf wrtf) '()))))
+        (cond ((or (string? x)
+                   (and (pair? x) ; most of the lists are not like (quote x)
+                        (not (and (symbol? (car x)) (pair? (cdr x)) (null? (cddr x))))))
+               '())
+              ((shared-mark? x)
+               (let-values (((first? id val) (shared-unmark x)))
+                 (if first? (prefixed val) '())))
+              (else
+               (dispatch-on-type x
+                 (lambda (pfx reff tomf dde hsv) (list (reff x)))
+                 (lambda (pfx tolf toxf sfx)
+                   (if (string=? sfx "")
+                       (let ((l (tolf x))) (if (prefix-list? l sfx) l '()))
+                       '()))
+                 (lambda (pfx lenf reff sfx) '())
+                 (lambda (sh? widf wrtf) '())))))
       ; comments of a prefixed element are treated as if they belong to the
       ; whole; this is a list of such elements inside of the current one
       (define hoisted '())
+      ; set to measure things as if there are no comments
+      (define no-comments? #f)
       ; this procedure returns either #f or a pair of lists of comments
-      ; (tails . heads)
-      (define (decorations x)
-        (cond ((or (not decorate) (memq x hoisted)) #f)
+      ; (tails . heads); cell is a pair that has x in its car, or #f
+      (define (original x)
+        (cond ((assq x origins) => cdr) (else x)))
+      (define (decorations x cell)
+        (cond ((or (not decorate) no-comments?) #f)
+              ((and decorate-atom (atomic? x)) ; most of the elements go here
+               (let ((d (and cell (decorate-atom (original cell)))))
+                 (and (pair? d)
+                      (cons (if (car d) (list (car d)) '()) (cdr d)))))
+              ((memq x hoisted) #f)
               ((shared-mark? x)
                (let-values (((first? id val) (shared-unmark x)))
-                 (and first? (decorations val))))
+                 (and first? (decorations val cell))))
               (else
                (let*
-                 ((p (assq x origins))
-                  (d (decorate (if p (cdr p) x)))
+                 ((d (decorate (original x)))
                   (ts (if (and (pair? d) (car d)) (list (car d)) '()))
                   (hs (if (pair? d) (cdr d) '()))
                   (l (prefixed x))
-                  (di (and (pair? l) (decorations (car l)))))
-                 (cond (di (cons (append (car di) ts) (append hs (cdr di))))
+                  (di (and (pair? l) (decorations (car l) #f))))
+                 (cond ((and (not d) (not di)) #f)
+                       (di (cons (append (car di) ts) (append hs (cdr di))))
                        ((pair? d) (cons ts hs))
                        (else #f))))))
       (define (tails d) (if d (car d) '()))
@@ -508,7 +540,7 @@
       (define pending '())
       ; prints element decorated with d; its head comments are already printed
       (define (print-element x ind v d print)
-        (cond ((not decorate) (print x ind v))
+        (cond ((not d) (print x ind v))
               (else
                (let ((saved hoisted))
                  (set! hoisted
@@ -830,33 +862,51 @@
       (define cmake
         (let ((il (if *inline-width* *inline-width* *width*)))
           (lambda (ind)
-            (list (if ind (min (- *width* ind) il) +inf.0)))))
+            (let ((n (if ind (min (- *width* ind) il) +inf.0)))
+              (list n #f (if ind (+ ind n) 0))))))
       ; subtract n from c in-place, returning false if we felll below 0
       (define (csub c n)
         (>= (begin (set-car! c (- (car c) n)) (car c)) 0))
-      (define (cdup c) (list (car c)))
+      (define (cdup c) (list (car c) #f (caddr c)))
       ; line comments: nothing fits on the same line after a tail comment, but closing
       ; parens can be moved before it; counters are marked when this happens
-      (define (cfail c) (set-car! c -1) #f)
-      (define (cmark! c d) (when (pair? (tails d)) (set-cdr! c 'marked)) #t)
-      (define (cmarked? c) (eq? (cdr c) 'marked))
+      (define (cfail c)
+        (set-car! c -1)
+        (set-car! (cdr c) 'failed)
+        #f)
+      (define (cmark! c d)
+        (when (pair? (tails d)) (set-car! (cdr c) 'marked))
+        #t)
+      (define (cmarked? c) (eq? (cadr c) 'marked))
+      ; comments inside of x should not move it to another line; if it is only them
+      ; that made x not fit into n columns after a space, returns the column to print
+      ; x at, and leaves no space after it
+      (define (stay-column x c n v)
+        (and (eq? (cadr c) 'failed)
+             (begin (set-car! c n) (set-car! (cdr c) #f) (csub c 1))
+             (let ((col (- (caddr c) (car c))))
+               (set! no-comments? #t)
+               (let ((fits? (fits? x c v)))
+                 (set! no-comments? #f)
+                 (set-car! c -1)
+                 (and fits? col)))))
       (define (fits-mark? x c v)
         (let-values (((first? id val) (shared-unmark x)))
           (and (csub c (+ (atom-width id) 2))
                (if first? (fits? val c v) (csub c 0)))))
       (define (fits-read-macro? x c v pfx elt)
         (and (csub c (string-width pfx)) (fits? elt c v))) ; caveat: no nesting here!
-      (define (fits-element? x c v)
-        (let ((d (decorations x)))
+      (define (fits-element? x cell c v)
+        (let ((d (decorations x cell)))
           (if (pair? (heads d)) (cfail c) (and (fits? x c v) (cmark! c d)))))
       (define (fits-tail? lst c v)
         (let loop ((sep 0) (l lst) (v v))
           (cond ((null? l) #t)
                 ((cmarked? c) (cfail c))
-                ((not (pair? l)) (and (csub c 3) (fits-element? l c (back v))))
+                ((not (pair? l)) (and (csub c 3) (fits-element? l #f c (back v))))
                 ((cuti? v) (csub c (+ sep cuti-wid)))
                 (else
-                 (and (csub c sep) (fits-element? (car l) c v)
+                 (and (csub c sep) (fits-element? (car l) l c v)
                       (loop 1 (cdr l) (step v)))))))
       (define (fits-list-like? x c v pfx lst sfx)
         (and (csub c (+ (string-width pfx) (string-width sfx)))
@@ -917,7 +967,7 @@
       ; prints dot and the improper tail x of a list; c is a counter for
       ; the rest of the line
       (define (print-rest x ind c v print)
-        (define d (decorations x))
+        (define d (decorations x #f))
         (cond ((break? d)
                (space ind v (heads d))
                (emit ". ")
@@ -942,7 +992,7 @@
           (if (cuti? v) (csub c cuti-wid) (fits? e c v)))
         (define (cari l v) (if (cuti? v) 42 (car l)))
         (define prt* (cons print prints))
-        (define (deci e v) (if (cuti? v) #f (decorations e)))
+        (define (deci l v) (if (cuti? v) #f (decorations (car l) l)))
         (define (cdrp prt*) (if (null? (cdr prt*)) prt* (cdr prt*)))
         ; loop invariant: d is e's decorations; its head comments are printed
         (define (ploop l e d v ind ind1 indi c prt*)
@@ -953,10 +1003,15 @@
                  (print-rest (cdr l) ind c (back v) (car prt*)))
                 (else
                  (let*
-                   ((l (cdr l)) (v (step v)) (e (cari l v)) (d (deci e v)))
+                   ((l (cdr l)) (v (step v)) (e (cari l v)) (d (deci l v))
+                    (n (car c)))
                    (cond ((and (not (break? d)) (csub c 1) (fitsi? e c v))
                           (space #f v)
                           (ploop l e d v ind ind1 #f c (cdrp prt*)))
+                         ((and (not (break? d)) (stay-column e c n v)) =>
+                          (lambda (col)
+                            (space #f v)
+                            (ploop l e d v ind ind1 col c (cdrp prt*))))
                          (else
                           (let ((c (cmake ind1)))
                             (space ind1 v (heads d))
@@ -966,7 +1021,7 @@
               ((not (pair? lst))
                (print-rest lst ind (cmake ind) (back v) print))
               (else
-               (let* ((e (cari lst v)) (c (cmake ind)) (d (deci e v)))
+               (let* ((e (cari lst v)) (c (cmake ind)) (d (deci lst v)))
                  (space-first ind v d)
                  (fitsi? e c v) ; need to bump c!
                  (ploop lst e d v ind (ind+ ind restoff) ind c prt*)))))
@@ -982,7 +1037,7 @@
         (let loop ((first? #t) (lst lst) (v v) (prt prin1))
           (cond ((null? lst))
                 ((not (pair? lst)) ; TODO: better miser wrap?
-                 (let ((d (decorations lst)))
+                 (let ((d (decorations lst #f)))
                    (cond ((break? d) (print-rest lst ind #f (back v) print-datum))
                          (else
                           (emit " . ")
@@ -990,7 +1045,7 @@
                             print-datum)))))
                 ((cuti? v) (unless first? (space ind v)) (emit-cuti))
                 (else
-                 (let* ((x (car lst)) (d (decorations x)))
+                 (let* ((x (car lst)) (d (decorations x lst)))
                    (if first?
                        (space-first ind v d)
                        (space ind v (if d (cdr d) hs0)))
@@ -1137,11 +1192,11 @@
             (if (and (symbol? (car x)) (pair? (cdr x)) (not (cuti? v)))
                 (let ((oplen (atom-width (car x))))
                   (if (and (< oplen (alt-indent ind)) ; ind = len + 1 space
-                           (null? (heads (decorations (car x))))
+                           (null? (heads (decorations (car x) x)))
                            (or (cuti? (step v))
-                               (null? (heads (decorations (cadr x))))))
+                               (null? (heads (decorations (cadr x) (cdr x))))))
                       (let ((ind1 (ind+ ind (+ 1 oplen))))
-                        (print-element (car x) ind v (decorations (car x))
+                        (print-element (car x) ind v (decorations (car x) x)
                           (lambda (x ind v)
                             (if kw? (emit-atom/sc x 'keyword) (emit-atom x))))
                         ; tail comment of the operator does not move arguments
@@ -1282,7 +1337,7 @@
               (csub c cuti-wid)
               (fits-flat-or-stacked? e c v sr)))
         (define (cari l v) (if (cuti? v) 42 (car l)))
-        (define (deci e v) (if (cuti? v) #f (decorations e)))
+        (define (deci l v) (if (cuti? v) #f (decorations (car l) l)))
         (define (fmcdr fmt*) (if (pair? fmt*) (cdr fmt*) fmt*))
         (define (prcar fmt* x ind v)
           (cond ((not (pair? fmt*)) (print-exp x ind v))
@@ -1293,7 +1348,7 @@
           (define nv (step v))
           (define aoff
             (and (eq? l lst) (symbol? e)
-                 (null? (heads (deci (cari (cdr l) nv) nv)))
+                 (null? (heads (deci (cdr l) nv)))
                  (let ((oplen (atom-width e)))
                    (and (< oplen (alt-indent ind)) (+ 1 oplen)))))
           (define ind2 (if aoff (ind+ ind aoff) ind1))
@@ -1322,7 +1377,7 @@
                 (else
                  (let*
                    ((ll l) (le e) (l (cdr l)) (v (step v)) (e (cari l v))
-                    (d (deci e v)) (br? (break? d)))
+                    (d (deci l v)) (br? (break? d)) (n (car c)))
                    (cond ((and ind (null? (heads d)) (eq? ll lst) (symbol? le) (equal? '(k fc* . body) fmt*)
                                (let ((oplen (atom-width le)))
                                  (and (< oplen (alt-indent ind)) (csub c 1)
@@ -1337,6 +1392,10 @@
                          ((and (not br?) (csub c 1) (fitsi? e c v))
                           (space #f v)
                           (ploop l e d v ind ind1 #f c (fmcdr fmt*)))
+                         ((and (not br?) (stay-column e c n v)) =>
+                          (lambda (col)
+                            (space #f v)
+                            (ploop l e d v ind ind1 col c (fmcdr fmt*))))
                          (else
                           (let ((c (cmake ind1)))
                             (space ind1 v (heads d))
@@ -1346,7 +1405,7 @@
               ((not (pair? lst))
                (print-rest lst ind (cmake ind) v print-datum))
               (else
-               (let* ((e (cari lst v)) (c (cmake ind)) (d (deci e v)))
+               (let* ((e (cari lst v)) (c (cmake ind)) (d (deci lst v)))
                  (space-first ind v d)
                  (fitsi? e c v) ; need to bump c!
                  (ploop lst e d v ind (ind+ ind roff) ind c fmt*)))))
@@ -1356,7 +1415,7 @@
              (ind (if *pretty* *indent* #f))
              (print (if *code* print-exp print-datum)))
         (define (print-top)
-          (let ((d (decorations x)))
+          (let ((d (decorations x #f)))
             (space-first ind env d)
             (print-element x ind env d print)
             ; without a newline, comment would hide what is printed next

@@ -87,6 +87,22 @@
 (test #t (contains? html-text "<pre"))
 (test #t (contains? html-text "define"))
 
+; same for atoms
+(define commented-atoms
+  (string-append
+    "(define (f a ; first\n"
+    "          b) ; second\n"
+    "  (if ; check\n"
+    "      a\n"
+    "      ; no\n"
+    "      b))\n"
+    "(let ((x 1) ; one\n"
+    "      (y ; two\n"
+    "       2))\n"
+    "  '(x ; three\n"
+    "    () ; nil\n"
+    "    y))\n"))
+
 ; comments inside of forms are kept as well, and closing parens stay together
 (define commented-text
   (string-append
@@ -109,6 +125,11 @@
 (call-with-output-file in-name (lambda (p) (display commented-text p)))
 (pprint-file in-name out-name)
 (test commented-text (contents out-name))
+
+(delete-file out-name)
+(call-with-output-file in-name (lambda (p) (display commented-atoms p)))
+(pprint-file in-name out-name)
+(test commented-atoms (contents out-name))
 
 (for-each delete-file (list in-name out-name html-name))
 

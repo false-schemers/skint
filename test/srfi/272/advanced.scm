@@ -132,6 +132,31 @@
 (test "(a #0=(b 1) ; x\n   #0# (c 2))\n"
   (printed (list 'a l1 l1 l2) pp-graph #t pp-decorate (deco l1 '("; x"))))
 
+; comments of atoms are found by the pairs that hold them; the first procedure
+; is not called for atoms then
+(define (deco/atoms ld . l) ; decorator for the rest, cell, its comments, ...
+  (cons (lambda (x) (if (symbol? x) (error "atom" x) (ld x))) (apply deco l)))
+(let ((x (list 'a 'b 'b 'c)))
+  (test "(a b ; x\n   b c)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cdr x) '("; x"))))
+  (test "(a b\n   ; x\n   b c)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cddr x) '(#f "; x"))))
+  (test "(a b b c) ; x\n"
+    (printed x pp-decorate (deco/atoms (deco) (cdddr x) '("; x"))))
+  (test "(#0=(b 1) #0# a b ; x\n  b c)\n" ; cells are copied here
+    (printed (cons l1 (cons l1 x)) pp-graph #t
+      pp-decorate (deco/atoms (deco) (cdr x) '("; x")))))
+(test-error (printed '(a) pp-decorate (cons (deco) 1)))
+
+; what fits without comments stays on the same line
+(let* ((hd (list 'f 'a 'b)) (x (list 'define hd 'b)))
+  (test "(define (f a ; x\n          b)\n  b)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cdr hd) '("; x"))))
+  (test "(define (f a b) ; x\n  b)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cddr hd) '("; x")))))
+(test "(let ((b 1) ; x\n      (c 2))\n  a)\n"
+  (printed (list 'let (list l1 l2) 'a) pp-decorate (deco l1 '("; x"))))
+
 ; no place for comments
 (test "(a (b 1) (c 2))"
   (printed (list 'a l1 l2) pp-pretty #f pp-decorate (deco l1 '("; x"))))

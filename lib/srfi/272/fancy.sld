@@ -54,18 +54,33 @@
       (define (r-error p msg . args)
         (apply error "decorated reader:" msg args))
 
-      (define (boxed? form)
-        (cond-expand (skint (box? form)) (else #f)))
-
+      ; can different occurrences of form be the same object?
+      ; NB: this should agree with the printer
       (define (atomic? form)
-        (not (or (pair? form) (boxed? form) (and (vector? form) (> (vector-length form) 0))
-                 (and (string? form) (> (string-length form) 0)))))
+        (cond ((pair? form) #f)
+              ((string? form) (= (string-length form) 0))
+              ((vector? form) (= (vector-length form) 0))
+              ((bytevector? form) (= (bytevector-length form) 0))
+              (else
+               (or (null? form) (symbol? form) (number? form) (boolean? form)
+                   (char? form)))))
 
+      (define (comment? hc) (not (string=? hc "")))
+      (define (any-comment? hc*)
+        (and (pair? hc*) (or (comment? (car hc*)) (any-comment? (cdr hc*)))))
+
+      ; atoms can't be used as keys, so their comments are keyed by the pairs that
+      ; hold them; empty lines are ignored to keep the second list short
       (define decorations '())
+      (define atom-decorations '())
+      (define last-atom-decoration #f) ; waits for its pair
       (define (decorate! form hc* tc)
-        (unless (or (atomic? form) (and (not tc) (null? hc*)))
-          (set! decorations
-            (cons (cons form (cons tc hc*)) decorations))))
+        (cond ((not (atomic? form))
+               (when (or tc (pair? hc*))
+                 (set! decorations
+                   (cons (cons form (cons tc hc*)) decorations))))
+              ((or tc (any-comment? hc*))
+               (set! last-atom-decoration (cons tc hc*)))))
 
       (define-values (reader-token? close-paren close-bracket dot)
         (let ((rtm (list 'reader-token)))
@@ -275,14 +290,30 @@
                       ((reader-token? form)
                        (r-error p "error inside list:" (cdr form)))
                       ; this is the pair that will be in the final object
-                      (else (cons form (recur (sub-read p)))))))))
+                      (else
+                       (let*
+                         ((d last-atom-decoration)
+                          (l
+                           (begin
+                             (set! last-atom-decoration #f)
+                             (cons form (recur (sub-read p))))))
+                         (when (and d (atomic? form))
+                           (set! atom-decorations
+                             (cons (cons l d) atom-decorations)))
+                         l)))))))
 
       ; body of read-decorated
       (let ((form (sub-read port)))
         (if (not (reader-token? form))
-            (values form decorations)
+            (values form decorations atom-decorations)
             (r-error port "unexpected token:" (cdr form)))))
 
+
+    ; value for pp-decorate parameter
+    (define (decorator decs adecs)
+      (define (finder alist)
+        (lambda (x) (cond ((assq x alist) => cdr) (else #f))))
+      (cons (finder decs) (finder adecs)))
 
     ; helpers for comment string parsing
 
@@ -404,10 +435,10 @@
       (define (decorated-pf ip op)
         (let loop ((in-header? #t))
           (copy-top-line-comments ip op in-header?)
-          (let-values (((obj decs) (read-decorated ip)))
+          (let-values (((obj decs adecs) (read-decorated ip)))
             (unless (eof-object? obj)
               (pp* obj op pp-code #t pp-newline #t pp-decorate
-                   (lambda (x) (cond ((assq x decs) => cdr) (else #f)))
+                   (decorator decs adecs)
                    (if changed-styles? (cons pp-styles (cons styles kv*)) kv*))
               (loop #f)))))
       (define pf (if decorate? decorated-pf plain-pf))
@@ -603,10 +634,10 @@
         (display-html-header ccm op)
         (let loop ((in-header? #t))
           (copy-top-line-comments ip op in-header?)
-          (let-values (((obj decs) (read-decorated ip)))
+          (let-values (((obj decs adecs) (read-decorated ip)))
             (unless (eof-object? obj)
               (pp* obj op pp-code #t pp-newline #t pp-decorate
-                   (lambda (x) (cond ((assq x decs) => cdr) (else #f))) pp-emit
+                   (decorator decs adecs) pp-emit
                    html-emit pp-color html-color-mapper
                    (if changed-styles? (cons pp-styles (cons styles kv*)) kv*))
               (loop #f))))
