@@ -26,7 +26,8 @@
     (else))
   (cond-expand
     ((and skint (or little-endian big-endian))
-     (import (only (skint) numvector? numvector-length numvector-ref)))
+     (import (only (skint) numvector? numvector-length numvector-ref
+       make-numvector numvector-set!)))
     (else))
 
 
@@ -1696,11 +1697,25 @@
       (else))
     (cond-expand
       ((and skint (or little-endian big-endian))
+       ; [cco] An element of an f32 or c64 vector is printed as write prints it there,
+       ; with the digits a float needs; as a number of its own it would get those of a
+       ; double. So ref answers with its text, cut out of a written vector of one element.
+       (define-record-type single (make-single text) single? (text single-text))
+       (define (single-ref x i)
+         (let ((v (make-numvector (numvector? x) 1)) (p (open-output-string)))
+           (numvector-set! v 0 (numvector-ref x i))
+           (write v p) ; #f32(...) or #c64(...)
+           (let ((s (get-output-string p)))
+             (make-single (substring s 5 (- (string-length s) 1))))))
+       (define single-pp-hook
+         (atom-pp-hook #f (lambda (x) (string-length (single-text x)))
+           (lambda (x radix) (list (single-text x)))))
        (pp-hooks
          (add-pp-hook (pp-hooks)
            (lambda (x)
              (case (numvector? x)
-               ((#f 0) #f)
+               ((#f) (and (single? x) single-pp-hook))
+               ((0) #f)
                ((1)
                 (bvec-pp-hook "#s8(" numvector-length numvector-ref ")"))
                ((2)
@@ -1716,11 +1731,11 @@
                ((7)
                 (bvec-pp-hook "#s64(" numvector-length numvector-ref ")"))
                ((10)
-                (bvec-pp-hook "#f32(" numvector-length numvector-ref ")"))
+                (bvec-pp-hook "#f32(" numvector-length single-ref ")"))
                ((11)
                 (bvec-pp-hook "#f64(" numvector-length numvector-ref ")"))
                ((14)
-                (bvec-pp-hook "#c64(" numvector-length numvector-ref ")"))
+                (bvec-pp-hook "#c64(" numvector-length single-ref ")"))
                ((15)
                 (bvec-pp-hook "#c128(" numvector-length numvector-ref ")"))
                ; todo: add 2 to numvector-length for #*0101... bitvec notation

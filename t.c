@@ -1692,6 +1692,11 @@ char *t_code[] = {
   "%!1,#0.1p?{.1a}{${@(y23:interaction-environment)[00}}.!0.0^,.3,t,@(y5:"
   "xpand)[33",
 
+  "P", "id-defined?",
+  "%2${'(y3:ref),.3,.5[02},.0?{.0z}{f},${.2,'(l2:y3:ref;y8:<symbol>;),@(y"
+  "11:sexp-match?)[02}?{${.2da,@(y13:lookup-global)[01},.0?{.1da,.1zq~]5}"
+  "f]5}.1?{t]4}f]4",
+
   "P", "run-script",
   "%2,,,,#0#1#2#3${@(y23:interaction-environment)[00}.!0f.!1f.!2.5,.5c.!3"
   "t@!(y13:*batch-mode?*).1,.4,.2,.5,&4{%1${.2,@(y14:read-code-sexp)[01},"
@@ -1702,8 +1707,9 @@ char *t_code[] = {
   "),${f,:2^,.4[02},${.3[00},${.2,.5,&2{%0t,:1,:0[02},.6,.8,:1,&3{%0:2^,,"
   "#0:0,:1,.2,&3{%1.0R8~?{${:2^,.3,@(y4:eval)[02}${:1,@(y14:read-code-sex"
   "p)[01},:0^[11}]1}.!0.0^_1[01},.5,.7,&2{%0t,:1,:0[02},@(y12:dynamic-win"
-  "d)[03}_2_1:0^?{:1^,n,n,:2^c,'(y5:quote)cc,'(y4:main)c,@(y4:eval)[22}t]"
-  "2},.5,@(y28:call-with-current-input-file)[62",
+  "d)[03}_2_1:0^?{${:1^,'(y4:main),@(y11:id-defined?)[02}}{f}?{:1^,n,n,:2"
+  "^c,'(y5:quote)cc,'(y4:main)c,@(y4:eval)[22}t]2},.5,@(y28:call-with-cur"
+  "rent-input-file)[62",
 
   "P", "run-program",
   "%2,,,,,,,#0#1#2#3#4#5#6${${.(i11),@(y20:path-strip-directory)[01},@(y2"
@@ -1973,7 +1979,7 @@ char *t_code[] = {
   "isplay this help;;)@!(y15:*skint-options*)",
 
   "C", 0,
-  "'(s5:0.8.7)@!(y15:*skint-version*)",
+  "'(s5:0.8.8)@!(y15:*skint-version*)",
 
   "P", "implementation-version",
   "%0@(y15:*skint-version*)]0",

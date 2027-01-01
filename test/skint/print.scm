@@ -1228,11 +1228,23 @@
   (test "#c128(0.0+0.0i\n      0.0+0.0i\n      0.0+0.0i)\n"
     (printed (nv 15 3) print-indent 0 print-width 20)))
 
-;; NOTE: for f32, c64 and c128 the printer does NOT agree with write, and it
-;; is write that is wrong: it drops the decimal point, so that #f32(1.5 2) and
-;; #c64(1.5+0i 2+0i) come out of write and cannot be read back at all.  f64 is
-;; the only inexact type write gets right.  The printer's output reads back for
-;; every type, which is what the oracle above asks of it.
+;; the elements are written as write does it: an element of an f32 or c64 vector
+;; with the digits of a float, not with those of the double numvector-ref gives
+(define (as-written? s)
+  (let ([v (read (open-input-string s))] [p (open-output-string)])
+    (write v p)
+    (and (equal? s (get-output-string p)) (equal? s (printed v)))))
+(test-assert (as-written? "#f32()"))
+(test-assert (as-written? "#f32(0.1 2.0 -0.0 1e10 1e30 3.4028235e38 1e-45 +inf.0 -inf.0 +nan.0)"))
+(test-assert (as-written? "#f64(0.1 2.0 -0.0 10000000000.0 1e30 5e-324 +inf.0 -inf.0 +nan.0)"))
+(test-assert (as-written? "(1 #f32(0.1) #(#f32(0.3 0.7)) 0.1)"))
+(when tower?
+  (test-assert (as-written? "#c64(0.1+1e10i 2.0-0.0i 1e-45+inf.0i)"))
+  (test-assert (as-written? "#c128(0.1+1e30i 2.0-0.0i)")))
+(test "#f32(0.1 0.2\n     0.3 0.4)\n"
+  (printed (read (open-input-string "#f32(0.1 0.2 0.3 0.4)")) print-indent 0 print-width 13))
+(test "#f32(0.1 0.2 ...)"
+  (printed (read (open-input-string "#f32(0.1 0.2 0.3 0.4)")) print-length 2))
 (test-error (print 1 (open-output-string) print-hooks 5))
 
 ; an atom where the style of the form expects a list

@@ -2710,7 +2710,16 @@
   (xpand #t expr env)) ; allow it to return any expressed value
 
 
+; [cco] true if id names anything in env; a global that is only referred to, or not even
+; that, does not count: lookup-global finds no box, or one still holding its own name
+(define (id-defined? id env)
+  (let* ([loc (env id 'ref)] [d (and loc (location-val loc))])
+    (if (sexp-match? '(ref <symbol>) d)
+        (let ([b (lookup-global (cadr d))]) (and b (not (eq? (unbox b) (cadr d)))))
+        (and loc #t))))
+
 ; srfi-22 - like script processor (args is list of strings)
+; [cco] srfi-22 requires main; here a script without one just runs its top-level forms
 (define (run-script filename args)
   (define env (interaction-environment))
   (define ci? #f) ; normal load-like behavior is the default
@@ -2736,8 +2745,8 @@
             (unless (eof-object? x)
               (eval x env)
               (loop (read-code-sexp port)))))
-        (if callmain
-          ; if it is a real script, call main and return its value
+        (if (and callmain (id-defined? 'main env))
+          ; if it is a real script with main, call main and return its value
           (eval `(main (quote ,main-args)) env)
           ; otherwise return #t -- it will be used as exit value
           #t)))))
@@ -3136,7 +3145,7 @@
    [help           "-h" "--help" #f               "Display this help"]
 ))
 
-(define *skint-version* "0.8.7")
+(define *skint-version* "0.8.8")
 
 (define (implementation-version) *skint-version*)
 (define (implementation-name) "SKINT")

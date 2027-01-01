@@ -260,6 +260,22 @@
 (test "(define\n   (foo alpha beta gamma\n      delta epsilon)\n   (bar))\n"
   (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 26 pp-tab 2))
 
+; elements of f32 and c64 vectors are written as write does it, with the digits of
+; a float, and not with those of the double numvector-ref gives
+(define (as-written? s)
+  (let ((v (read (open-input-string s))) (p (open-output-string)))
+    (write v p)
+    (and (equal? s (get-output-string p)) (equal? s (printed v pp-newline #f)))))
+(test-assert (as-written? "#f32()"))
+(test-assert (as-written? "#f32(0.1 2.0 -0.0 1e10 1e30 1e-45 +inf.0 -inf.0 +nan.0)"))
+(test-assert (as-written? "#f64(0.1 2.0 -0.0 10000000000.0 1e30)"))
+(test-assert (as-written? "(1 #f32(0.1) #(#f32(0.3 0.7)) 0.1)"))
+(when tower?
+  (test-assert (as-written? "#c64(0.1+1e10i 2.0-0.0i 1e-45+inf.0i)"))
+  (test-assert (as-written? "#c128(0.1+1e30i 2.0-0.0i)")))
+(test "#f32(0.1 0.2\n     0.3 0.4)\n"
+  (printed (read (open-input-string "#f32(0.1 0.2 0.3 0.4)")) pp-width 13))
+
 ; pprint-file applies pp-indent to the whole file: all lines but the first are
 ; shifted by it
 (define in-name "272-adv.tmp")

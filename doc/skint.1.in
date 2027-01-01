@@ -15,7 +15,10 @@ Scheme language.  All standard libraries are built-in; more than 100
 SRFIs can be loaded from the optional external library tree.
 .PP
 When \fIFILE\fR is supplied it is executed as a Scheme script
-(SRFI-22 semantics) after which \fBskint\fR exits.
+(SRFI-22 semantics) after which \fBskint\fR exits.  If the script starts with
+a \fB#!\fR line and defines \fBmain\fR, \fBmain\fR is called with the list of
+command-line arguments, and its result becomes the exit status.  A script
+without \fBmain\fR just runs its top-level forms.
 .SH OPTIONS
 .TP
 .BR \-v ", " \-\-verbose
