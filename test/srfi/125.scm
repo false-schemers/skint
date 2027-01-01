@@ -872,6 +872,27 @@
   (hash-table-set! h "ABC" 1)
   (test (hash-table-ref/default h "abc" 0) 1))
 
+;[cco] keys that move, in tables made from comparators for eq? and eqv?
+(for-each
+  (lambda (comparator)
+    (define keys (map list '(0 1 2 3 4 5 6 7 8 9)))
+    (define h (make-hash-table comparator))
+    (define (collect!) (do ((i 0 (+ i 1))) ((= i 300)) (make-vector 10000 0)))
+    (for-each (lambda (k) (hash-table-set! h k (car k))) keys)
+    (collect!)
+    (test (map (lambda (k) (hash-table-ref h k)) keys) '(0 1 2 3 4 5 6 7 8 9))
+    (test (hash-table-contains? h (list 1)) #f)
+    (collect!)
+    (test (hash-table-count (lambda (k v) (and (eqv? (hash-table-ref h k) v) (odd? v))) h) 5)
+    (hash-table-prune! (lambda (k v) (if (= v 4) (collect!)) (hash-table-contains? h (list v)) (odd? v)) h)
+    (test (list-sort < (hash-table-values h)) '(0 2 4 6 8))
+    (collect!)
+    (hash-table-pop! h)
+    (test (hash-table-size h) 4)
+    (hash-table-clear! h)
+    (test (hash-table-empty? h) #t))
+  (list (make-eq-comparator) (make-eqv-comparator)))
+
 (displayln "Done.")
 (exit *error-count*) ;[esl]+
 

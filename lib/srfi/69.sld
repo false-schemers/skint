@@ -10,7 +10,8 @@
    hash string-hash string-ci-hash hash-by-identity)
   (import
    (only (skint) fixnum? flonum? fx+ fx- fxfmar fxmodulo fx>=? fx<?)
-   (only (skint hidden) immediate-hash)
+   (only (skint hidden) immediate-hash
+         %eqtab-find %eqtab-link! %eqtab-unlink! %eqtab-move!)
    (scheme base)
    (scheme case-lambda)
    (scheme char)
@@ -128,6 +129,20 @@
 (define %hash-node-key car)
 (define %hash-node-value cdr)
 
+;[cco] tables for eq? and eqv? are built-in ones: entries is a vector with two more slots
+; before the lists of nodes, and association function is #f.  There, a key is hashed by its
+; address, so the hash function is not used.  A search may rearrange the lists, but the
+; nodes stay the same; so a procedure of the user can't be called while walking the lists,
+; unless no key can move: then the first slot is #f, and the lists are not rearranged.
+(define (built-in? comparison)
+  (or (eq? comparison eq?) (eq? comparison eqv?)))
+
+(define (make-built-in-entries comparison size) ; number of lists should be odd
+  (let ((entries (make-vector (+ size (if (even? size) 3 2)) '())))
+    (vector-set! entries 0 #f) ; for the system
+    (vector-set! entries 1 (eq? comparison eqv?))
+    entries))
+
 (define-record-type <srfi-hash-table>
   (%make-hash-table size hash compare associate entries)
   hash-table?
@@ -160,16 +175,17 @@
                       hash
                       (default-table-size)))
     ((comparison hash size)
-     (let ((association (or (and (eq? comparison eq?) assq)
-                            (and (eq? comparison eqv?) assv)
-                            (and (eq? comparison equal?) assoc)
-                            (rec (associate val alist)
-                              (cond
-                                ((null? alist) #f)
-                                ((comparison val (caar alist)) (car alist))
-                                (else (associate val (cdr alist))))))))
-       (%make-hash-table
-         0 hash comparison association (make-vector size '()))))))
+     (if (built-in? comparison)
+         (%make-hash-table
+           0 hash comparison #f (make-built-in-entries comparison size))
+         (let ((association (or (and (eq? comparison equal?) assoc)
+                                (rec (associate val alist)
+                                  (cond
+                                    ((null? alist) #f)
+                                    ((comparison val (caar alist)) (car alist))
+                                    (else (associate val (cdr alist))))))))
+           (%make-hash-table
+             0 hash comparison association (make-vector size '())))))))
 
 (define (make-hash-table-maker comp hash)
   (lambda args (apply make-hash-table (cons comp (cons hash args)))))
@@ -186,18 +202,39 @@
 (define (opt-override? rest)
   (if (pair? rest) (car rest) #t))
 
+;[cco] index of the list for the key, or #f if the table is a built-in one
 (define (%hash-table-hash hash-table key)
-  (fxmodulo ; [esl] do not rely on hash functions accepting 2 args!
-    ((hash-table-hash-function hash-table) key)
-    (vector-length (hash-table-entries hash-table))))
+  (and (hash-table-association-function hash-table)
+       (fxmodulo ; [esl] do not rely on hash functions accepting 2 args!
+         ((hash-table-hash-function hash-table) key)
+         (vector-length (hash-table-entries hash-table)))))
 
 (define (%hash-table-find entries associate hash key)
-  (associate key (vector-ref entries hash)))
+  (if hash
+      (associate key (vector-ref entries hash))
+      (%eqtab-find entries key)))
 
 (define (%hash-table-add! entries hash key value)
-  (vector-set! entries hash
-               (cons (%make-hash-node key value)
-                     (vector-ref entries hash))))
+  (if hash
+      (vector-set! entries hash
+                   (cons (%make-hash-node key value)
+                         (vector-ref entries hash)))
+      (%eqtab-link! entries (list (%make-hash-node key value)))))
+
+;[cco] adds a node for a new key to the whole table
+(define (%hash-table-add-node! hash-table hash key value)
+  (%hash-table-add! (hash-table-entries hash-table) hash key value)
+  (hash-table-set-size! hash-table
+                        (+ 1 (hash-table-size hash-table)))
+  (%hash-table-maybe-resize! hash-table))
+
+;[cco] node of the key, or #f
+(define (%hash-table-node hash-table key)
+  (let ((associate (hash-table-association-function hash-table))
+        (entries (hash-table-entries hash-table)))
+    (if associate
+        (associate key (vector-ref entries (%hash-table-hash hash-table key)))
+        (%eqtab-find entries key))))
 
 (define (%hash-table-delete! entries compare hash key)
   (let ((entrylist (vector-ref entries hash)))
@@ -211,25 +248,43 @@
                      (set-cdr! previous (cdr current)) #t)
                     (else (loop (cdr current) current))))))))
 
-(define (%hash-table-walk proc entries)
+(define (%hash-table-walk proc entries start)
   (do ((index (- (vector-length entries) 1) (- index 1)))
-    ((< index 0)) (for-each proc (vector-ref entries index))))
+    ((< index start)) (for-each proc (vector-ref entries index))))
+
+;[cco] proc takes a node and the accumulated value; it must not search in the table
+(define (%hash-table-fold-nodes proc acc hash-table)
+  (let* ((entries (hash-table-entries hash-table))
+         (start (if (hash-table-association-function hash-table) 0 2)))
+    (let loop ((index (- (vector-length entries) 1)) (acc acc))
+      (if (< index start)
+          acc
+          (let scan ((nodes (vector-ref entries index)) (acc acc))
+            (if (pair? nodes)
+                (scan (cdr nodes) (proc (car nodes) acc))
+                (loop (- index 1) acc)))))))
 
 (define (%hash-table-maybe-resize! hash-table)
   (let* ((old-entries (hash-table-entries hash-table))
          (hash-length (vector-length old-entries)))
     (if (> (hash-table-size hash-table) hash-length)
-      (let* ((new-length (* 2 hash-length))
-             (new-entries (make-vector new-length '()))
-             (hash (hash-table-hash-function hash-table)))
-        (%hash-table-walk
-          (lambda (node)
-            (%hash-table-add! new-entries
-               ; [esl] do not rely on hash functions accepting 2 args!
-               (fxmodulo (hash (%hash-node-key node)) new-length)
-               (%hash-node-key node) (%hash-node-value node)))
-          old-entries)
-        (hash-table-set-entries! hash-table new-entries)))))
+      (if (hash-table-association-function hash-table)
+        (let* ((new-length (* 2 hash-length))
+               (new-entries (make-vector new-length '()))
+               (hash (hash-table-hash-function hash-table)))
+          (%hash-table-walk
+            (lambda (node)
+              (%hash-table-add! new-entries
+                 ; [esl] do not rely on hash functions accepting 2 args!
+                 (fxmodulo (hash (%hash-node-key node)) new-length)
+                 (%hash-node-key node) (%hash-node-value node)))
+            old-entries 0)
+          (hash-table-set-entries! hash-table new-entries))
+        (let ((new-entries (make-built-in-entries
+                             (hash-table-equivalence-function hash-table)
+                             (* 2 hash-length))))
+          (%eqtab-move! old-entries new-entries)
+          (hash-table-set-entries! hash-table new-entries))))))
 
 (define (not-found-error key)
   (lambda ()
@@ -239,21 +294,16 @@
   (case-lambda
     ((hash-table key) (hash-table-ref hash-table key (not-found-error key)))
     ((hash-table key default-thunk)
-     (cond ((%hash-table-find (hash-table-entries hash-table)
-                              (hash-table-association-function hash-table)
-                              (%hash-table-hash hash-table key) key)
-            => %hash-node-value)
-           (else (default-thunk))))
+     (let ((node (%hash-table-node hash-table key)))
+       (if node (%hash-node-value node) (default-thunk))))
     ;[esl]+ support for success cont to be forward-compatible with SRFI-125
     ((hash-table key default-thunk success)
-     (cond ((%hash-table-find (hash-table-entries hash-table)
-                              (hash-table-association-function hash-table)
-                              (%hash-table-hash hash-table key) key)
-            => (lambda (n) (success (%hash-node-value n))))
-           (else (default-thunk))))))
+     (let ((node (%hash-table-node hash-table key)))
+       (if node (success (%hash-node-value node)) (default-thunk))))))
 
 (define (hash-table-ref/default hash-table key default)
-  (hash-table-ref hash-table key (lambda () default)))
+  (let ((node (%hash-table-node hash-table key)))
+    (if node (%hash-node-value node) default)))
 
 ;[esl]+ support for override? optional flag to be forward-compatible with SRFI-125
 (define (hash-table-set! hash-table key value . rest)
@@ -264,10 +314,7 @@
                              (hash-table-association-function hash-table)
                              hash key)
            => (lambda (node) (if override? (%hash-node-set-value! node value))))
-          (else (%hash-table-add! entries hash key value)
-                (hash-table-set-size! hash-table
-                                       (+ 1 (hash-table-size hash-table)))
-                (%hash-table-maybe-resize! hash-table)))))
+          (else (%hash-table-add-node! hash-table hash key value)))))
 
 (define hash-table-update!
   (case-lambda
@@ -277,38 +324,45 @@
     ((hash-table key function default-thunk)
      (hash-table-update! hash-table key function default-thunk (lambda (x) x)))
     ((hash-table key function default-thunk success)
-     (let ((hash (%hash-table-hash hash-table key))
-           (entries (hash-table-entries hash-table)))
-       (cond ((%hash-table-find entries
-                                (hash-table-association-function hash-table)
-                                hash key)
-              => (lambda (node)
-                   (%hash-node-set-value!
-                    node (function (success (%hash-node-value node)))))) ;[esl+] wrap val in success call
-             (else (%hash-table-add! entries hash key
-                                     (function (default-thunk)))
-                   (hash-table-set-size! hash-table
-                                         (+ 1 (hash-table-size hash-table)))
-                   (%hash-table-maybe-resize! hash-table)))))))
+     (let* ((hash (%hash-table-hash hash-table key))
+            (entries (hash-table-entries hash-table))
+            (size (hash-table-size hash-table))
+            (node (%hash-table-find entries
+                                    (hash-table-association-function hash-table)
+                                    hash key))
+            (value (function
+                     (if node
+                         (success (%hash-node-value node)) ;[esl+] wrap val in success call
+                         (default-thunk)))))
+       ;[cco] the procedures could have changed the table, so node and hash may be out of date
+       (cond ((not (and (eq? entries (hash-table-entries hash-table))
+                        (= size (hash-table-size hash-table))))
+              (hash-table-set! hash-table key value))
+             (node (%hash-node-set-value! node value))
+             (else (%hash-table-add-node! hash-table hash key value)))))))
 
 (define (hash-table-update!/default hash-table key function default)
   (hash-table-update! hash-table key function (lambda () default)))
 
 (define (hash-table-delete! hash-table key)
-  (if (%hash-table-delete! (hash-table-entries hash-table)
-                           (hash-table-equivalence-function hash-table)
-                           (%hash-table-hash hash-table key) key)
+  (if (if (hash-table-association-function hash-table)
+          (%hash-table-delete! (hash-table-entries hash-table)
+                               (hash-table-equivalence-function hash-table)
+                               (%hash-table-hash hash-table key) key)
+          (%eqtab-unlink! (hash-table-entries hash-table) key))
     (hash-table-set-size! hash-table (- (hash-table-size hash-table) 1))))
 
 (define (hash-table-exists? hash-table key)
-  (and (%hash-table-find (hash-table-entries hash-table)
-                         (hash-table-association-function hash-table)
-                         (%hash-table-hash hash-table key) key) #t))
+  (and (%hash-table-node hash-table key) #t))
 
 (define (hash-table-walk hash-table proc)
-  (%hash-table-walk
-    (lambda (node) (proc (%hash-node-key node) (%hash-node-value node)))
-    (hash-table-entries hash-table)))
+  (define (visit node) (proc (%hash-node-key node) (%hash-node-value node)))
+  (define entries (hash-table-entries hash-table))
+  (cond ((hash-table-association-function hash-table)
+         (%hash-table-walk visit entries 0))
+        ((vector-ref entries 0) ; has keys that can move
+         (for-each visit (%hash-table-fold-nodes cons '() hash-table)))
+        (else (%hash-table-walk visit entries 2))))
 
 (define (hash-table-fold hash-table f acc)
   (hash-table-walk hash-table 
@@ -339,22 +393,30 @@
      (let ((hash-table (make-hash-table comparison hash size)))
        (for-each
         (lambda (elem)
-          (hash-table-update!/default
-           hash-table (car elem) (lambda (x) x) (cdr elem)))
+          ; the first one of several associations for a key counts
+          (hash-table-set! hash-table (car elem) (cdr elem) #f))
         alist)
        hash-table))))
 
 (define (hash-table->alist hash-table)
-  (hash-table-fold hash-table
-                   (lambda (key val acc) (cons (cons key val) acc)) '()))
+  (%hash-table-fold-nodes
+    (lambda (node acc)
+      (cons (cons (%hash-node-key node) (%hash-node-value node)) acc))
+    '() hash-table))
 
 (define (hash-table-copy hash-table)
   (let ((new (make-hash-table (hash-table-equivalence-function hash-table)
                               (hash-table-hash-function hash-table)
                               (max (default-table-size)
                                    (* 2 (hash-table-size hash-table))))))
-    (hash-table-walk hash-table
-      (lambda (key value) (hash-table-set! new key value)))
+    (%hash-table-fold-nodes
+      (lambda (node acc)
+        (let ((key (%hash-node-key node)))
+          (%hash-table-add! (hash-table-entries new)
+                            (%hash-table-hash new key)
+                            key (%hash-node-value node))))
+      #f hash-table)
+    (hash-table-set-size! new (hash-table-size hash-table))
     new))
 
 ;[esl]+ support for override? optional flag to be forward-compatible with SRFI-125
@@ -366,9 +428,11 @@
   hash-table1)
 
 (define (hash-table-keys hash-table)
-  (hash-table-fold hash-table (lambda (key val acc) (cons key acc)) '()))
+  (%hash-table-fold-nodes
+    (lambda (node acc) (cons (%hash-node-key node) acc)) '() hash-table))
 
 (define (hash-table-values hash-table)
-  (hash-table-fold hash-table (lambda (key val acc) (cons val acc)) '()))
+  (%hash-table-fold-nodes
+    (lambda (node acc) (cons (%hash-node-value node) acc)) '() hash-table))
 
 ))

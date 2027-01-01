@@ -1610,7 +1610,7 @@ About `OPT_THREADS`, which this branch does not have. The text is in the branch 
 ### [52] Hashing by address
 
 `n.c`, `eqtabfind`, `eqtablink`, `eqtabmove`; `i.c`, `%eqtab-find` and its neighbours;
-`lib/srfi/126.sld`, `lib/skint/eqtab.sld`.
+`lib/srfi/126.sld`, `lib/srfi/69.sld`, `lib/skint/eqtab.sld`.
 
 A table for `eq?` has to find a key after its contents change, so it can use only the address of a
 key in the heap, and that changes with every garbage collection.  The table therefore remembers the

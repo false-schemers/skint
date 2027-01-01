@@ -146,7 +146,7 @@ long fxgcd(long x, long y) {
 } 
 long fxasl(long x, long y) {
   ASSERT(y >= 0 && y < FIXNUM_WIDTH); 
-  return x << y;
+  return (long)((unsigned long)x << y); /* [cco] << of negative x is undefined */
 } 
 long fxasr(long x, long y) {
   ASSERT(y >= 0 && y < FIXNUM_WIDTH);
