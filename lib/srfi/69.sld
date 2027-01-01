@@ -65,11 +65,12 @@
     ((s bound)
      (%string-hash s (lambda (x) x) bound))))
 
+;[cco] folded, as string-ci=? does it: a final sigma is equal to other sigmas
 (define string-ci-hash
   (case-lambda
     ((s) (string-ci-hash s (default-bound)))
     ((s bound)
-     (%string-hash s char-downcase bound))))
+     (%string-hash s char-foldcase bound))))
 
 ;[esl] skint symbols are immediates
 (define symbol-hash immediate-hash)

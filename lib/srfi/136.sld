@@ -304,8 +304,11 @@
     (let-values (((type-metadata make-type type? type-ref make-type-subtype)
                   (make-subtype parent-rtd #f)))
       (let*
-          ((parent-size
-            (if parent-rtd (length (rtd-fieldspecs parent-rtd)) 0))         
+          ((parent-size ;[cco] with the fields that the parent inherits
+            (let loop ((rtd parent-rtd) (size 0))
+              (if rtd
+                  (loop (rtd-parent rtd) (+ size (length (rtd-fieldspecs rtd))))
+                  size)))
            (accessors 
             (let loop ((fieldspecs fieldspecs) (index parent-size))
               (if (null? fieldspecs)
@@ -316,7 +319,7 @@
             (let loop ((fieldspecs fieldspecs) (index parent-size))
               (if (null? fieldspecs)
                   '()
-                  (cons (make-accessor type-ref index)
+                  (cons (make-mutator type-ref index)
                         (loop (cdr fieldspecs) (+ 1 index)))))))
         (make-rtd name fieldspecs make-type type? type-ref
                   accessors mutators

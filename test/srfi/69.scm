@@ -359,5 +359,16 @@
       (if (= i 100) (exact-integer? (hash x)) (loop (+ i 1) (cons x x))))
     (fail 'hash:shared))
 
+; string-ci-hash goes with string-ci=?, also for the two small sigmas
+(cond-expand
+  (full-unicode
+    (let ((s1 (utf8->string (bytevector #xcf #x82))) (s2 (utf8->string (bytevector #xcf #x83)))
+          (h (make-hash-table string-ci=?)))
+      (hash-table-set! h s1 'found)
+      (or (and (string-ci=? s1 s2) (= (string-ci-hash s1) (string-ci-hash s2))
+               (eq? (hash-table-ref/default h s2 #f) 'found))
+          (fail 'string-ci-hash:sigma))))
+  (else))
+
 (writeln "Done (but these tests are incomplete).")
 (exit *error-count*) ;[esl]+

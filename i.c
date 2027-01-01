@@ -4462,18 +4462,14 @@ define_instruction(inst) {
 }
 
 define_instruction(hshim) {
-  uint64_t v = (uint64_t)ac, base = 0; obj b = spop(); 
-  if (b) { ckk(b); base = get_fixnum(b); } 
-  if (ac && isaptr(ac)) {
-#ifdef FLONUMS_BOXED
-    if (is_flonum(ac)) {
-      union { uint64_t ull; double d; } u;
-      u.d = get_flonum(ac); v = u.ull;
-    } else
-#endif
-    { ac = fixnum_obj(0); gonexti(); }
+  uint32_t v = (uint32_t)ac, base = 0; obj b = spop(); 
+  if (b) { ckk(b); base = (uint32_t)get_fixnum(b); } 
+  if (is_flonum(ac)) { /* [cco] all 64 bits count: the lower ones are often the same */
+    uint64_t u = (uint64_t)get_flobits(ac); v = (uint32_t)(u ^ (u >> 32));
+  } else if (ac && isaptr(ac)) { 
+    ac = fixnum_obj(0); gonexti(); 
   }
-  if (!base) base = 1 + (uint64_t)FIXNUM_MAX;
+  if (!base) base = 1 + (uint32_t)FIXNUM_MAX;
   ac = fixnum_obj((fixnum_t)(v % base));
   gonexti();
 }

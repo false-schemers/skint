@@ -253,4 +253,32 @@
       (#f foo set-foo!))
     'ok))  
 
+(test-equal ; "Procedural types with fields of a grandparent"
+  '(1 3 4 30 40 1 2)
+  (let ()
+    (define (accessor rtd) (list-ref (car (record-type-fields rtd)) 1))
+    (define (mutator rtd) (list-ref (car (record-type-fields rtd)) 2))
+    (define a (make-record-type-descriptor 'a '((mutable x) (mutable y))))
+    (define b (make-record-type-descriptor 'b '((mutable z)) a))
+    (define c (make-record-type-descriptor 'c '((mutable w)) b))
+    (define r (make-record c (vector 1 2 3 4)))
+    (define before (map (lambda (rtd) ((accessor rtd) r)) (list a b c)))
+    ((mutator b) r 30)
+    ((mutator c) r 40)
+    (append before
+            (map (lambda (rtd) ((accessor rtd) r)) (list b c a))
+            (list ((list-ref (list-ref (record-type-fields a) 1) 1) r)))))
+
+(test-equal ; "Procedural type with a grandparent made by define-record-type"
+  '(5 50 1 3)
+  (let ()
+    (define-record-type base (make-base x y) base? (x base-x) (y base-y))
+    (define-record-type (middle base) (make-middle x y z) middle? (z middle-z))
+    (define leaf (make-record-type-descriptor 'leaf '((immutable v) (mutable w)) (middle)))
+    (define r (make-record leaf (vector 1 2 3 4 5)))
+    (define w (list-ref (record-type-fields leaf) 1))
+    (define before ((list-ref w 1) r))
+    ((list-ref w 2) r 50)
+    (list before ((list-ref w 1) r) (base-x r) (middle-z r))))
+
 (test-end)

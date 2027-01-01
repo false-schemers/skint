@@ -194,9 +194,10 @@ some-var                                        ; => 42
 ```
 
 `immediate-hash` is only meaningful for immediates, which is what its name says: it
-answers `0` for anything allocated in the heap, except that a boxed flonum hashes on
-its bits. Since store keys are always symbols, and symbols are immediates, that is
-enough.
+answers `0` for anything allocated in the heap. A flonum is the exception: boxed or not,
+it hashes on its bits, with the upper half xor-ed into the lower one, as the lower half
+alone is the same in all small whole numbers. Since store keys are always symbols, and
+symbols are immediates, that is enough.
 
 The invariants a tool may rely on: keys are symbols, values are boxes, entries are
 prepended and never moved, and the vector is never replaced. `(skint disasm)` uses

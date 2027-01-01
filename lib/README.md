@@ -53,6 +53,7 @@ This directory contains additional external libraries in a form of .sld files. T
 94
 95
 98
+99
 111
 112
 113
@@ -61,6 +62,7 @@ This directory contains additional external libraries in a form of .sld files. T
 117
 121
 125
+126
 127
 128
 129+
@@ -104,6 +106,7 @@ This directory contains additional external libraries in a form of .sld files. T
 197
 207
 209
+210
 214
 215
 217
@@ -132,11 +135,13 @@ This directory contains additional external libraries in a form of .sld files. T
 260
 263
 264
+269
 270
 272
 273
 274+
 278+
+279
 282
 
 Note: SRFIs marked with an asterisk are implemented in abridged form: parts that require support for either full Unicode or a full numerical
