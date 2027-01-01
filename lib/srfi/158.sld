@@ -227,7 +227,8 @@
 (define (gflatten gen)
   (let ((state '()))
     (lambda ()
-      (if (null? state) (set! state (gen)))
+      (let loop () ; [cco] gen can return any number of empty lists in a row
+        (when (null? state) (set! state (gen)) (loop)))
       (if (eof-object? state)
         state
         (let ((obj (car state)))

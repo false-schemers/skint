@@ -45,7 +45,13 @@
 ;;; THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 (define (list-sorted? < ls) (sorted? ls <))
-(define (vector-sorted? < vec) (sorted? vec <))
+(define (vector-sorted? < vec . o)
+  (let ((start (if (pair? o) (car o) 0))
+        (end (if (and (pair? o) (pair? (cdr o))) (cadr o) (vector-length vec))))
+    (let loop ((i (+ start 1)))
+      (or (>= i end)
+          (and (not (< (vector-ref vec i) (vector-ref vec (- i 1))))
+               (loop (+ i 1)))))))
 
 (define (list-sort < ls) (sort ls <))
 (define (list-stable-sort < ls) (sort ls <))

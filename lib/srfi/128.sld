@@ -29,9 +29,8 @@
           (scheme char)
           (scheme inexact)
           (scheme complex)
-          (only (skint) fixnum? flonum? fx+ fx* fxmodulo flmodulo fx<? fx>=?)
-          (only (skint hidden) immediate-hash)
-          (only (srfi 69) hash-by-identity))
+          (only (skint) fixnum? flonum? fx+ fx- fx* fxmodulo fx<? fx<=? fx>=? fl<=? fl=? flfloor)
+          (only (skint hidden) immediate-hash))
 
 (begin
 ;;; SPDX-License-Identifier: MIT
@@ -193,10 +192,6 @@
 (define (boolean-hash obj)
   (if obj (%salt%) 0))
 
-;[esl]+ wrap SRFI 69's hash-by-identity to produce equal-hash that stays in bounds
-(define (equal-hash obj)
-  (fxmodulo (fx+ (%salt%) (hash-by-identity obj (hash-bound))) (hash-bound)))
-
 ;[esl]+ wrap immediate-hash for immediate objects
 (define (%immediate-hash obj)
   (fxmodulo (fx+ (%salt%) (immediate-hash obj (hash-bound))) (hash-bound)))
@@ -214,8 +209,22 @@
 #;(define (char-ci-hash obj)
   (modulo (* (%salt%) (char->integer (char-foldcase obj))) (hash-bound)))
 
-;[esl]+ use immediate-hash
-(define number-hash %immediate-hash)
+; [cco] numbers that are = have to hash alike: flonums that are fixnums by value go by the
+; fixnum, other real numbers by the flonum next to them if it is equal
+(define (number-hash x)
+  (cond
+    ((fixnum? x) (%immediate-hash x))
+    ((flonum? x)
+     (if (and (fl<=? -536870912.0 x 536870911.0) (fl=? x (flfloor x)))
+         (%immediate-hash (exact x))
+         (%immediate-hash x)))
+    ((real? x)
+     (let ((f (inexact x)))
+       (if (or (= x f) (not (exact-integer? x)))
+           (number-hash f)
+           (%immediate-hash (modulo x (hash-bound))))))
+    ((= (imag-part x) 0) (number-hash (real-part x)))
+    (else (hash-step (number-hash (real-part x)) (number-hash (imag-part x))))))
 ;[esl]- 
 #;(define (number-hash obj)
   (cond
@@ -264,11 +273,16 @@
 ;; modulo 2^25 instead of 2^32 in hopes of sticking to fixnums.
 ;[esl]* new hash-bound and %salt% definitions guarantee we stay in range here
 ;[esl]* changed to fixnum ops for speed and builtin range checks
+; [cco] both arguments have to be under the bound; the hash of an element can be a user's
+(define (hash-step result n)
+  (let ((n (if (and (fixnum? n) (fx<=? 0 n) (fx<? n (hash-bound))) n (modulo n (hash-bound)))))
+    (fxmodulo (fx+ (fx* result 33) n) (hash-bound))))
+
 (define (make-hasher)
   (let ((result (%salt%)))
     (case-lambda
      (() result)
-     ((n) (set! result (fx+ (fxmodulo (fx* result 33) (hash-bound)) n))
+     ((n) (set! result (hash-step result n))
           result))))
 
 ;;; Pair comparator
@@ -344,7 +358,7 @@
           (elem<? (comparator-ordering-predicate element-comparator)))
       (let loop ((a a) (b b))
         (cond
-          ((and (empty? a) (empty? b) #f))
+          ((and (empty? a) (empty? b)) #f)
           ((empty? a) #t)
           ((empty? b) #f)
           ((elem=? (head a) (head b)) (loop (tail a) (tail b)))
@@ -502,7 +516,7 @@
 
 (define (dispatch-ordering type a b)
   (case type
-    ((0) 0) ; All empty lists are equal
+    ((0) #f) ; All empty lists are equal
     ((1) ((make-pair<? (make-default-comparator) (make-default-comparator)) a b))
     ((2) (boolean<? a b))
     ((3) (char<? a b))
@@ -520,18 +534,43 @@
 ;;; for default-hash may be weakened.  That allows a much faster hash
 ;;; function to be used for lists and vectors.
 
+; [cco] the elements go by default-hash, as the objects found equal by the default comparator
+; can have elements that are not equal?.  Only a bounded number of elements is looked at, so
+; circular lists are fine.
+(define (compound-hash obj)
+  (let ((left 256))
+    (define (walk obj)
+      (cond
+        ((fx<=? left 0) 0)
+        ((pair? obj)
+         (let loop ((obj obj) (result (%salt%)))
+           (if (and (pair? obj) (fx<? 0 left))
+               (begin
+                 (set! left (fx- left 1))
+                 (let ((h (walk (car obj))))
+                   (loop (cdr obj) (hash-step result h))))
+               (hash-step result (walk obj)))))
+        ((vector? obj)
+         (let ((len (vector-length obj)))
+           (let loop ((i 0) (result (hash-step (%salt%) len)))
+             (if (and (fx<? i len) (fx<? 0 left))
+                 (begin
+                   (set! left (fx- left 1))
+                   (let ((h (walk (vector-ref obj i))))
+                     (loop (fx+ i 1) (hash-step result h))))
+                 result))))
+        (else (default-hash obj))))
+    (walk obj)))
+
 (define (default-hash obj)
   (case (object-type obj)
-    ((0 1 7) ; empty list, pair, or vector
-     ((make-hasher) (equal-hash obj)))
+    ((0) (%salt%))
+    ((1 7) (compound-hash obj))
     ((2) (boolean-hash obj))
     ((3) (char-hash obj))
     ((4) (string-hash obj))
     ((5) (symbol-hash obj))
     ((6) (number-hash obj))
-;[esl]+ vector hash case was missing! added it
-    ((7) ((make-vector-hash (make-default-comparator)
-                             vector? vector-length vector-ref) obj))
     ((8) ((make-vector-hash (make-default-comparator)
                              bytevector? bytevector-length bytevector-u8-ref) obj))
     ; Add more here
@@ -611,7 +650,7 @@
     char?
     char-ci=?
     char-ci<?
-    (lambda (c) (number-hash (char->integer (char-downcase c))))))
+    char-ci-hash))
 
 (define string-comparator
   (make-comparator

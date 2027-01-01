@@ -710,4 +710,8 @@
 (test 17.0
     (vector-find-median < '#(18. 11. 20. 15. 16. 9. 24. 15. 21. 20.) 0))
 
+(test '(#t #f #f #t) 
+  (list (vector-sorted? < #(3 1 2 0) 1 3) (vector-sorted? < #(3 1 2 0) 1)
+        (vector-sorted? < #(3 1 2 0)) (vector-sorted? < #(3 1 2 0) 4)))
+
 (test-end)

@@ -95,10 +95,15 @@
     ((to at from start end) (u64vector-copy!* to at from start end))))
 
 (define (u64vector-copy!* to at from start end)
-  (let loop ((at at) (i start))
-    (unless (= i end)
-      (u64vector-set! to at (u64vector-ref from i))
-      (loop (+ at 1) (+ i 1)))))
+  (if (and (eq? to from) (> at start)) ; the ranges may overlap
+      (let loop ((at (+ at (- end start))) (i end))
+        (unless (= i start)
+          (u64vector-set! to (- at 1) (u64vector-ref from (- i 1)))
+          (loop (- at 1) (- i 1))))
+      (let loop ((at at) (i start))
+        (unless (= i end)
+          (u64vector-set! to at (u64vector-ref from i))
+          (loop (+ at 1) (+ i 1))))))
 
 (define u64vector-reverse-copy
   (case-lambda

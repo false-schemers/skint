@@ -200,10 +200,13 @@
 (test "31 December of a leap year is day 366"
   366 (date-year-day (make-date 0 0 0 0 31 12 2000 0)))
 
-(test "date-week-number counts from the given first day"
-  '(1 1)
-  (let ([d (make-date 0 0 0 0 1 1 2000 0)])
-    (list (date-week-number d 0) (date-week-number d 1))))
+(test "date-week-number ignores a first partial week"
+  '(0 1 1 2 0 0 1)
+  (map (lambda (day start) (date-week-number (make-date 0 0 0 0 day 1 2000 0) start))
+       '(1 2 8 9 1 2 3) '(0 0 0 0 1 1 1)))
+(test "date-week-number of a year that begins with a whole week"
+  '(1 1 2)
+  (map (lambda (day) (date-week-number (make-date 0 0 0 0 day 1 2017 0) 0)) '(1 7 8)))
 
 
 (display "\n--- dates and times ---\n")

@@ -167,5 +167,11 @@
               (test-assert (array? a)))
             prototypes))
 
+; a shared array that is shorter than the store it is in
+(let* ((a (make-array (vector 0) 5)) (b (make-shared-array a list 3)))
+  (test '(3) (array-dimensions b))
+  (array-set! b 7 2)
+  (test 7 (array-ref a 2)))
+
 (test-end)
 

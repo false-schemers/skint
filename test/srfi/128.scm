@@ -724,6 +724,35 @@
 
 ) ; end comparators
 
+ (test-group "comparators/skint"
+  ; numbers that are = hash alike, alone and as elements
+  (test #t (= (number-hash 1) (number-hash 1.0)))
+  (test #t (= (number-hash 0.0) (number-hash -0.0)))
+  (test #t (= (number-hash (expt 2 60)) (number-hash (inexact (expt 2 60)))))
+  (test #t (= (default-hash '(1 (2 #(3)) "a")) (default-hash '(1.0 (2.0 #(3.0)) "a"))))
+  (test #f (= (default-hash '(1 2)) (default-hash '(2 1))))
+  (test #t (exact-integer? (number-hash +nan.0)))
+  (test #t (exact-integer? (number-hash -inf.0)))
+  ; circular and shared structures
+  (test #t (let ((c (list 1 2 3))) (set-cdr! (cddr c) c) (exact-integer? (default-hash c))))
+  (test #t (let loop ((i 0) (x '()))
+             (if (= i 100) (exact-integer? (default-hash x)) (loop (+ i 1) (cons x x)))))
+  ; element hashes that are close to the bound or over it
+  (let* ((big (lambda (x) (- (hash-bound) x))) (huge (lambda (x) (* 30 (hash-bound))))
+         (hv (lambda (hash) (comparator-hash
+               (make-vector-comparator (make-comparator number? = < hash)
+                 vector? vector-length vector-ref) #(1 2 3 4 5 6)))))
+    (test #t (< -1 (hv big) (hash-bound)))
+    (test #t (< -1 (hv huge) (hash-bound))))
+  ; empty lists are not less than themselves
+  (let ((lc (make-list-comparator (make-default-comparator) list? null? car cdr)))
+    (test #f (<? lc '() '()))
+    (test #f (<? lc '(1) '(1)))
+    (test #t (<? lc '() '(1))))
+  (test #f (<? (make-default-comparator) '() '()))
+  (test #f (<? (make-default-comparator) '(1) '(1))))
+
+
 (test-end)
 
 (test-exit)

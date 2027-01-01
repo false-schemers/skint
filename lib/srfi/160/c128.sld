@@ -94,10 +94,15 @@
     ((to at from start end) (c128vector-copy!* to at from start end))))
 
 (define (c128vector-copy!* to at from start end)
-  (let loop ((at at) (i start))
-    (unless (= i end)
-      (c128vector-set! to at (c128vector-ref from i))
-      (loop (+ at 1) (+ i 1)))))
+  (if (and (eq? to from) (> at start)) ; the ranges may overlap
+      (let loop ((at (+ at (- end start))) (i end))
+        (unless (= i start)
+          (c128vector-set! to (- at 1) (c128vector-ref from (- i 1)))
+          (loop (- at 1) (- i 1))))
+      (let loop ((at at) (i start))
+        (unless (= i end)
+          (c128vector-set! to at (c128vector-ref from i))
+          (loop (+ at 1) (+ i 1))))))
 
 (define c128vector-reverse-copy
   (case-lambda

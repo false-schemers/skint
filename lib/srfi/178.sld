@@ -597,12 +597,31 @@
 ; [esl] input limited to fixnums!
 (define integer->bitvector 
   (case-lambda
-    ((int) (integer->bitvector int (fxlength int)))
+    ((int) (integer->bitvector int (if (fixnum? int) (fxlength int) (%integer-length int))))
     ((int len)
-     (bitvector-unfold
-       (lambda (_ int) (values (fxbit-set? 0 int) (fxarithmetic-shift int -1)))
-       len
-       int))))
+     (if (fixnum? int) (%fixnum->bitvector int len) (%bignum->bitvector int len)))))
+
+; [cco] integers that do not fit in a fixnum are taken 24 bits at a time; they are flonums
+; when there are no bignums
+(define (%integer-length int)
+  (let loop ([int int] [n 0])
+    (if (< int 16777216)
+        (fx+ n (fxlength (exact int)))
+        (loop (floor-quotient int 16777216) (fx+ n 24)))))
+
+(define (%bignum->bitvector int len)
+  (bitvector-unfold
+    (lambda (i low high)
+      (if (= (remainder i 24) 0)
+          (let ([low (exact (floor-remainder high 16777216))])
+            (values (fxbit-set? 0 low) (fxarithmetic-shift low -1) (floor-quotient high 16777216)))
+          (values (fxbit-set? 0 low) (fxarithmetic-shift low -1) high)))
+    len 0 int))
+
+(define (%fixnum->bitvector int len)
+  (bitvector-unfold
+    (lambda (_ int) (values (fxbit-set? 0 int) (fxarithmetic-shift int -1)))
+    len int))
 
 ;;; Additional vector conversions
 

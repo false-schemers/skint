@@ -228,5 +228,9 @@
 (test-assert (=? eqv-comparator 32 32))
 (test-assert (=? equal-comparator "ABC" "ABC"))
 
+(test-assert (=? pair-comparator '(1 . "a") '(1 . "a")))
+(test-assert (<? pair-comparator '(1 . 2) '(1 . 3)))
+(test-assert (not (comparator-test-type pair-comparator '())))
+
 (test-end)
 

@@ -39,7 +39,8 @@
    ; skint note: this SRFI redefines and extends list->vector,
    ; replacing its native fast(?) version; it's probably ok,
    ; since it uses the original one unless extra args are given
-   (rename (scheme base) (list->vector %list->vector))
+   (rename (except (scheme base) vector-map vector-for-each) 
+     (list->vector %list->vector))
    (scheme case-lambda)
    (scheme cxr)
    (srfi 8))
@@ -722,7 +723,8 @@
                                          vector-fold-right)
                        1)))))))
 
-#| skint: this one is re-exported from R7RS (scheme base)
+; [cco] vector-map and vector-for-each are not those of (scheme base): here f is
+; called with the index first
 ;;; (VECTOR-MAP <f> <vector> ...) -> vector
 ;;;     (F <elt> ...) -> value ; N vectors -> N args
 ;;;   Constructs a new vector of the shortest length of the vector
@@ -740,7 +742,6 @@
                                      vector-map)))
           (%vector-map2+! f (make-vector len) (cons vec vectors)
                           len)))))
-|#
 
 ;;; (VECTOR-MAP! <f> <vector> ...) -> unspecified
 ;;;     (F <elt> ...) -> element' ; N vectors -> N args
@@ -760,7 +761,7 @@
                                           vector-map!)))
     (unspecified-value)))
 
-#| skint: this one is re-exported from R7RS (scheme base)
+
 ;;; (VECTOR-FOR-EACH <f> <vector> ...) -> unspecified
 ;;;     (F <elt> ...) ; N vectors -> N args
 ;;;   Simple vector iterator: applies F to each index in the range [0,
@@ -789,7 +790,6 @@
                         (%smallest-length vectors
                                           (vector-length vec)
                                           vector-for-each)))))))
-|#
 
 ;;; (VECTOR-COUNT <predicate?> <vector> ...)
 ;;;       -> exact, nonnegative integer

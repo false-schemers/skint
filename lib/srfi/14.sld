@@ -47,12 +47,7 @@
 (define ivs:full
   (cond-expand
     [full-unicode
-     #(#x0 #xd7ff #xe000 #xfdcf #xfdf0 #xfefe #xff00 #xfffd #x10000
-       #x1fffd #x20000 #x2fffd #x30000 #x3fffd #x40000 #x4fffd
-       #x50000 #x5fffd #x60000 #x6fffd #x70000 #x7fffd #x80000
-       #x8fffd #x90000 #x9fffd #xa0000 #xafffd #xb0000 #xbfffd
-       #xc0000 #xcfffd #xd0000 #xdfffd #xe0000 #xefffd #xf0000
-       #xffffd #x100000 #x10fffd)]
+     #(#x0 #xd7ff #xe000 #x10ffff)]
     [else #(#x0 #xff)]))
 
 (define ivs:lower-case

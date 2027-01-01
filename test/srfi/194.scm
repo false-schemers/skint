@@ -1223,5 +1223,13 @@
             (test-binomial 10 0.25 100000)
             (test-binomial 40 0.375 1000000))
 
+; ranges that are not fixnums: both ends are reached, and the low bits are random
+(let ((g (make-random-integer-generator -536870912 536870911)))
+  (let loop ((i 0) (mn 0) (mx 0) (odd 0))
+    (if (= i 2000)
+        (test #t (and (<= -536870912 mn -500000000) (<= 500000000 mx 536870910) (< 800 odd 1200)))
+        (let ((x (g)))
+          (loop (+ i 1) (min mn x) (max mx x) (if (odd? x) (+ odd 1) odd))))))
+
 (test-end)
 

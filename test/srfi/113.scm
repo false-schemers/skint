@@ -577,4 +577,6 @@
 ;; in the unknown domain is considered equal to anything else)
 ;(test-assert (not (=? (make-default-comparator) a aa)))         
 
+(test '(1 1 2) (bag->list (bag number-comparator 1 1 2)))
+
 (test-end)

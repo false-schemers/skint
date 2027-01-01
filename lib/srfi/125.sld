@@ -1,5 +1,6 @@
 (define-library (srfi 125)
   (import (scheme base)
+          (only (scheme char) string-ci=?)
           (except (srfi 128) string-hash string-ci-hash)
           (rename (srfi 69) ;[esl] relies on extended functionality in SRFI-69
                   (make-hash-table %make-hash-table)
@@ -32,9 +33,10 @@
 ;;; Modified by Sergei Egorov to work in Skint (modifications marked with [esl])
 
 (define (opt-hash eq-fn o)
-  (if (pair? o)
-      (car o)
-      (if (eq? eq? eq-fn) hash-by-identity hash)))
+  (cond ((pair? o) (car o))
+        ((eq? eq-fn eq?) hash-by-identity)
+        ((eq? eq-fn string-ci=?) string-ci-hash) ;[cco] the srfi asks for it
+        (else hash)))
 
 (define (make-hash-table x . o)
   (if (comparator? x)
@@ -125,8 +127,10 @@
                              (hash-table-set! ht key res)
                              res))))
 
-(define (hash-table-delete! ht . keys)
-  (for-each (lambda (key) (%hash-table-delete! ht key)) keys))
+(define (hash-table-delete! ht . keys) ;=> number of keys that had associations
+  (let ((size (hash-table-size ht)))
+    (for-each (lambda (key) (%hash-table-delete! ht key)) keys)
+    (- size (hash-table-size ht))))
 
 (define (hash-table-pop! ht)
   (let* ((key (car (hash-table-keys ht)))

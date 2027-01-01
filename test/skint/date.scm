@@ -77,11 +77,11 @@
 (display "\n--- week of the year ---\n")
 
 (test "the first days of 2000, counting weeks from Sunday"
-  '(1 2 2)
+  '(0 1 1)
   (map (lambda (d) (date-week-number (utc-midnight 2000 1 d) 0)) '(1 2 3)))
 
 (test "the same days, counting weeks from Monday"
-  '(1 1 2)
+  '(0 0 1)
   (map (lambda (d) (date-week-number (utc-midnight 2000 1 d) 1)) '(1 2 3)))
 
 (test "the starting day of the week shifts the boundary"

@@ -1,5 +1,6 @@
 (define-library (srfi 27)
-  (import (skint)) ; fl ops &c. 
+  (import (skint) ; fl ops &c. 
+          (only (skint hidden) %microtime))
   (export random-integer random-real default-random-source
           make-random-source random-source?
           random-source-state-ref random-source-state-set!
@@ -140,13 +141,17 @@
 ; to obtain numbers to randomize the state of the MRG32k3a
 ; generator, avoiding period degeneration.
 
+; [cco] the seed is the time of day in microseconds; it is used in two parts, because the
+; generator below has less than 2^31 states
+(define randomize-count 0.0)
 (define (:random-source-current-time)
-  (inexact (current-jiffy)))
+  (set! randomize-count (fl+ randomize-count 1.0))
+  (fl+ (flfloor (inexact (%microtime))) randomize-count))
 
 (define (mrg32k3a-randomize-state/seed state seed)
   ;; G. Marsaglia's simple 16-bit generator with carry
   (let* ((m 65536.0)
-         (x (flmodulo seed m))) ;[esl*] was (:random-source-current-time) instead of seed
+         (x seed)) ;[esl*] was (:random-source-current-time) instead of seed
     (define (random-m)
       (let ((y (flmodulo x m)))
         (set! x (fl+ (fl* 30903.0 y) (flquotient x m)))
@@ -164,18 +169,91 @@
         (flmodulo (fl+ (vector-ref s 5) (random m2)) m2)))))
 
 (define (mrg32k3a-randomize-state state)
-  (mrg32k3a-randomize-state/seed state (:random-source-current-time)))
+  (let ((time (:random-source-current-time)) (m 2000000000.0))
+    (mrg32k3a-randomize-state/seed
+      (mrg32k3a-randomize-state/seed state (fl+ 1.0 (flmodulo time m)))
+      (fl+ 1.0 (flmodulo (flquotient time m) m)))))
 
-(define (mrg32k3a-pseudo-randomize-state state i j)
-  ; [esl] this is a terrible kluge, but will do for now 
-  (define seed (inexact (+ i (* 65521.0 j))))  
-  (mrg32k3a-randomize-state/seed state seed))
+; [cco] The state (i, j) is the first column of A^(16 + i*2^127 + j*2^76), A being the matrix
+; that makes one step of the generator; (0, 0) is the initial state.  A is a pair of 3x3
+; matrices in row order, one for each component, modulo m1 and m2.
+
+(define (modular* a b m) ; a, b < m < 2^32; all the values stay under 2^53
+  (let* ((lo (flmodulo b 65536.0)) (hi (flquotient b 65536.0)))
+    (flmodulo (fl+ (fl* (flmodulo (fl* a hi) m) 65536.0) (fl* a lo)) m)))
+
+(define (matrix* a b cols m) ; 3x3 by 3xcols
+  (let ((c (make-vector (fx* 3 cols) 0.0)))
+    (do ((i 0 (fx+ i 1))) ((fx=? i 3) c)
+      (do ((j 0 (fx+ j 1))) ((fx=? j cols))
+        (do ((k 0 (fx+ k 1))
+             (sum 0.0 (fl+ sum (modular* (vector-ref a (fx+ (fx* i 3) k)) 
+                                         (vector-ref b (fx+ (fx* k cols) j)) m))))
+            ((fx=? k 3) (vector-set! c (fx+ (fx* i cols) j) (flmodulo sum m))))))))
+
+(define mrg32k3a-jumps #f) ; the pairs A^(2^k), k = 0 ... 154; made when first needed
+
+(define (get-mrg32k3a-jumps)
+  (or mrg32k3a-jumps
+      (let ((jumps (make-vector 155)) (m1 mrg32k3a-m1) (m2 mrg32k3a-m2))
+        (let loop ((k 0)
+                   (a1 (vector 0.0 1403580.0 (fl- m1 810728.0) 1.0 0.0 0.0 0.0 1.0 0.0))
+                   (a2 (vector 527612.0 0.0 (fl- m2 1370589.0) 1.0 0.0 0.0 0.0 1.0 0.0)))
+          (vector-set! jumps k (cons a1 a2))
+          (when (fx<? k 154) (loop (fx+ k 1) (matrix* a1 a1 3 m1) (matrix* a2 a2 3 m2))))
+        (set! mrg32k3a-jumps jumps)
+        jumps)))
+
+(define (mrg32k3a-pseudo-randomize-state i j)
+  (define jumps (get-mrg32k3a-jumps))
+  (define v1 (vector 1.0 0.0 0.0))
+  (define v2 (vector 1.0 0.0 0.0))
+  (define (jump! k)
+    (let ((a (vector-ref jumps k)))
+      (set! v1 (matrix* (car a) v1 1 mrg32k3a-m1))
+      (set! v2 (matrix* (cdr a) v2 1 mrg32k3a-m2))))
+  (define (jump-times! n k) ; n * 2^k steps
+    (do ((n (exact (floor-remainder n 268435456)) (fxquotient n 2)) (k k (fx+ k 1)))
+        ((fxzero? n))
+      (when (fxodd? n) (jump! k))))
+  (jump! 4)
+  (jump-times! i 127)
+  (jump-times! j 76)
+  (vector-append v1 v2))
 
 ; [esl+]
 (define fx-width 
   (do ([x 1 (fxsll x 1)] [n 0 (fx+ n 1)]) [(fxnegative? x) (fx+ n 1)]))
 (define fx-greatest 
   (let ([x (fxexpt 2 (fx- fx-width 2))]) (fx+ x (fx- x 1))))
+
+; [cco] x in {0..n-1} for n that is over the range of the generator: x is made of 28-bit digits
+; and the rejection method is used, as above
+(cond-expand
+  (full-numeric-tower
+    (define (mrg32k3a-random-large state n)
+      (let* ((count (let loop ((k 1) (mk 268435456)) (if (< mk n) (loop (+ k 1) (* mk 268435456)) k)))
+             (q (quotient (expt 268435456 count) n))
+             (qn (* q n)))
+        (let retry ()
+          (let loop ((k count) (x 0))
+            (cond ((fx<? 0 k) 
+                   (loop (fx- k 1) (+ (* x 268435456) (mrg32k3a-random-integer state 268435456))))
+                  ((< x qn) (quotient x q))
+                  (else (retry))))))))
+  (else ; integers are flonums here, up to 2^53
+    (define (mrg32k3a-random-large state n)
+      (let* ((q (flfloor (fl/ 9007199254740992.0 n))) (qn (fl* q n)))
+        (let retry ()
+          (let* ((hi (inexact (mrg32k3a-random-integer state 33554432)))
+                 (lo (inexact (mrg32k3a-random-integer state 268435456)))
+                 (x (fl+ (fl* hi 268435456.0) lo)))
+            (if (fl<? x qn) (flfloor (fl/ x q)) (retry))))))))
+
+(define (large-range? n)
+  (cond-expand
+    (full-numeric-tower (and (exact-integer? n) (positive? n)))
+    (else (and (flonum? n) (integer? n) (fl<=? 1.0 n 9007199254740992.0)))))
 
 ; SRFI interface
 
@@ -193,15 +271,16 @@
   (let ((state (vector-copy mrg32k3a-initial-state)))
     (:random-source-make
      (lambda () (vector-copy state))
-     (lambda (new-state) (set! state new-state))
+     (lambda (new-state) (set! state (vector-copy new-state)))
      (lambda () (set! state (mrg32k3a-randomize-state state)))
-     (lambda (i j) (set! state (mrg32k3a-pseudo-randomize-state state i j)))
+     (lambda (i j) (set! state (mrg32k3a-pseudo-randomize-state i j)))
      (lambda ()
        (lambda (n)
          (cond
           ((and (integer? n) (<= 1 n (+ 1.0 (inexact fx-greatest)))) ;[esl+] extended range by 1
-           (mrg32k3a-random-integer state n))           
-          (else (error "range must be an integer in [1..fx-greatest+1]" n)))))
+           (mrg32k3a-random-integer state n))
+          ((large-range? n) (mrg32k3a-random-large state n))
+          (else (error "range must be a positive integer (up to 2^53 without bignums)" n)))))
      (lambda args
        (cond
         ((null? args)

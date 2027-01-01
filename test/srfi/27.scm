@@ -294,6 +294,39 @@
 (display "passed (check-basics-1)")
 (newline)
 
+; [cco] states, independent streams and large ranges
+(define-syntax check-true
+  (syntax-rules ()
+    ((_ expr) (unless expr
+                (set! *error-count* (+ 1 *error-count*))
+                (format #t "check failed: ~s~%~%" 'expr)))))
+
+(define (pseudo-state i j)
+  (let ((s (make-random-source)))
+    (random-source-pseudo-randomize! s i j)
+    (random-source-state-ref s)))
+
+(let* ((s (make-random-source)) (st (random-source-state-ref s)) (rand (random-source-make-integers s)))
+  (check-true (equal? st (pseudo-state 0 0)))
+  (let ((x (rand 1000000))) ; the state set is not changed by what follows
+    (random-source-state-set! s st)
+    (check-true (= x (rand 1000000)))
+    (random-source-state-set! s st)
+    (check-true (= x (rand 1000000))))
+  (do ((i 0 (+ i 1))) ((= i 100))
+    (let ((x (rand (expt 2 50)))) (check-true (and (integer? x) (<= 0 x) (< x (expt 2 50)))))))
+
+; the value is the one in check-mrg32k3a above
+(check-true (equal? (map exact->inexact (vector->list (pseudo-state 1 2)))
+                    '(1250826159. 3004357423. 431373563. 3322526864. 623307378. 2983662421.)))
+(check-true (not (equal? (pseudo-state 0 65521) (pseudo-state 65521 0))))
+(check-true (not (equal? (pseudo-state 0 1) (pseudo-state 1 0))))
+
+(let ((s1 (make-random-source)) (s2 (make-random-source)))
+  (random-source-randomize! s1)
+  (random-source-randomize! s2)
+  (check-true (not (equal? (random-source-state-ref s1) (random-source-state-ref s2)))))
+
 (writeln "Done.")
 (format #t "~a errors~%~%" *error-count*)
 (exit *error-count*)

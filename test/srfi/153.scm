@@ -54,7 +54,7 @@
 
 
 (define oset4 (oset-unfold/ordered
-                (lambda (x) (= x 5))
+                (lambda (x) (= x 6)) ;[cco] was 5; oset=? used to return a true value anyway
                 (lambda (x) (* x 100))
                 (lambda (x) (+ x 1))
                 1 number-comparator))
@@ -234,16 +234,17 @@
 (test 1 (oset-fold - 0 oset9))
 (test -1 (oset-fold/reverse - 0 oset9))
 (test "edcba" (oset-fold string-append "" oset7))
-(test oset6 (oset-filter number? oset8))
-(test oset7 (oset-remove number? oset8))
+;[cco] osets that do not share a comparator are not oset=?, so these go by the elements
+(test (oset->list oset6) (oset->list (oset-filter number? oset8)))
+(test (oset->list oset7) (oset->list (oset-remove number? oset8)))
 (set! vlist
   (call-with-values
     (lambda () (oset-partition number? oset8))
     list))
 
 (test-assert
-  (and (oset=? (car vlist) oset6)
-       (oset=? (cadr vlist) oset7)))
+  (and (equal? (oset->list (car vlist)) (oset->list oset6))
+       (equal? (oset->list (cadr vlist)) (oset->list oset7))))
 
 (test '(100 200 300 400 500) (oset->list oset3))
 (test oset3 (list->oset number-comparator '(100 200 300 400 500)))
@@ -276,5 +277,19 @@
 (test oset6h (oset-range> oset6 3))
 (test oset6lm (oset-range<= oset6 3))
 (test oset6mh (oset-range>= oset6 3))
+
+; comparisons return booleans
+(test #t (oset=? oset6 oset6))
+(test #f (oset=? oset6s oset6))
+(test #f (oset=? oset6 (oset (make-default-comparator) 1 2 3 4 5 6)))
+(test #t (oset<? oset6s oset6))
+(test #f (oset>? oset6s oset6))
+(test #f (oset>=? oset6s oset6))
+(test '((1 2) (1 2 3) (3) (3 4) (4))
+  (call-with-values (lambda () (oset-split (oset number-comparator 1 2 3 4) 3))
+    (lambda l (map oset->list l))))
+(test '(1 2 3 4 5)
+  (oset->list (oset-catenate number-comparator (oset number-comparator 1 2) 3
+                (oset number-comparator 4 5))))
 
 (test-end)

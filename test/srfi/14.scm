@@ -638,4 +638,13 @@
      (test #t (char-set= filtered mapped-back)))]
   [else])
 
+(cond-expand
+  [full-unicode
+   ; all characters are there: everything that integer->char takes
+   (test 1112064 (char-set-size char-set:full))
+   (test #t (char-set-contains? char-set:full (integer->char #xFEFF)))
+   (test #t (char-set-contains? (char-set-complement (char-set #\a)) (integer->char #xFFFE)))]
+  [else
+   (test 256 (char-set-size char-set:full))])
+
 (test-end)

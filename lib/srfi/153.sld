@@ -206,20 +206,24 @@
 (define (oset->list oset)
   (map car (mapping->alist (M oset))))
 
+; [cco] the mapping predicates return booleans, and take a comparator for the values
+; first; the values are all the same here
+(define value-comparator (make-eqv-comparator))
+
 (define (oset=? . osets)
-  (S (apply mapping=? (map M osets))))
+  (apply mapping=? value-comparator (map M osets)))
 
 (define (oset<? . osets)
-  (S (apply mapping<? (map M osets))))
+  (apply mapping<? value-comparator (map M osets)))
 
 (define (oset>? . osets)
-  (S (apply mapping>? (map M osets))))
+  (apply mapping>? value-comparator (map M osets)))
 
 (define (oset<=? . osets)
-  (S (apply mapping<=? (map M osets))))
+  (apply mapping<=? value-comparator (map M osets)))
 
 (define (oset>=? . osets)
-  (S (apply mapping>=? (map M osets))))
+  (apply mapping>=? value-comparator (map M osets)))
 
 (define (oset-union . osets)
   (S (apply mapping-union (map M osets))))
@@ -261,8 +265,9 @@
   (S (mapping-range>= (M oset) obj)))
 
 (define (oset-split oset obj)
-  (S (mapping-split (M oset) obj)))
+  (let-values (((lt le eq ge gt) (mapping-split (M oset) obj)))
+    (values (S lt) (S le) (S eq) (S ge) (S gt))))
 
-(define (oset-catenate oset obj)
-  (S (mapping-catenate (M oset) obj)))
+(define (oset-catenate comparator oset1 element oset2)
+  (S (mapping-catenate comparator (M oset1) element 1 (M oset2))))
 ))

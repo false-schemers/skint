@@ -111,14 +111,11 @@
     (error "upper bound should be greater than lower bound"))
   (let ((range (- up-bound low-bound)))
     ;[esl+] guard for skint's (srfi 27) implementation
-    (if (fixnum? range) ; range fits into a positive fixnum as expected by ou RNG
-        (let ((rand-int-proc (random-source-make-integers (current-random-source))))
-           (lambda () (+ low-bound (rand-int-proc range))))
-        ; [esl+] else range is too big to fit into a fixnum: use flonums
-        (let ((rand-real-proc (random-source-make-reals (current-random-source))))
-          (lambda ()
-            (define t (rand-real-proc)) ; [0.0..1.0[
-            (exact (floor (+ (* t (inexact low-bound)) (* (- 1.0 t) (inexact up-bound))))))))))
+    (let ((rand-int-proc (random-source-make-integers (current-random-source))))
+      (if (fixnum? range)
+          (lambda () (+ low-bound (rand-int-proc range)))
+          ; the range is a flonum when there are no bignums
+          (lambda () (exact (+ low-bound (rand-int-proc range))))))))
       
 
 (define (make-random-u1-generator)

@@ -235,5 +235,8 @@
             "uoifedcba")
     (fail 'sort!:string-key))
 
+(or (equal? (map (lambda (v) (sorted? v <)) '(#(2 1) #(1 2) #(1) #())) '(#f #t #t #t))
+    (fail 'sorted?:short-vectors))
+
 (writeln "Done.")
 (exit *error-count*) ;[esl]+

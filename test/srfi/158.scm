@@ -270,5 +270,8 @@
     (a 4)
     (a (eof-object))))
 
+(test '(1 2 3) 
+  (generator->list (gflatten (generator '() '() '(1 2) '() '() '(3) '()))))
+
 (test-end)
 

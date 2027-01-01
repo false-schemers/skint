@@ -163,4 +163,9 @@
 (test '#(#\b #\c) (string->vector "abc" 1))
 (test '#(#\a #\b) (string->vector "abc" 0 2))
 
+; folds stop at the end of the shortest vector
+(test 14 (vector-fold (lambda (s x y) (+ s (* x y))) 0 #(1 2 3) #(4 5)))
+(test '((1 4) (2 5)) (vector-fold-right (lambda (s x y) (cons (list x y) s)) '() #(1 2 3) #(4 5)))
+(test '((1 4) (2 5)) (vector-fold-right (lambda (s x y) (cons (list x y) s)) '() #(1 2) #(4 5 6)))
+
 (test-end)

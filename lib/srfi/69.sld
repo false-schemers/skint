@@ -9,7 +9,7 @@
    hash-table-fold hash-table->alist hash-table-copy hash-table-merge! 
    hash string-hash string-ci-hash hash-by-identity)
   (import
-   (only (skint) fixnum? flonum? fx+ fxfmar fxmodulo fx>=?)
+   (only (skint) fixnum? flonum? fx+ fx- fxfmar fxmodulo fx>=? fx<?)
    (only (skint hidden) immediate-hash)
    (scheme base)
    (scheme case-lambda)
@@ -81,23 +81,27 @@
 
 ;[esl] ported to skint by relying on immediate-hash for immediates
 ;[cco] a hash function has to terminate, so the walk is depth-limited: a
-; pair or vector that contains a cycle would otherwise recur for ever.  Below
-; the limit the arithmetic is what it always was -- sub-hashes are taken at
+; pair or vector that contains a cycle would otherwise recur for ever; so is
+; the size, as shared parts could be walked 2^32 times.  Below
+; the limits the arithmetic is what it always was -- sub-hashes are taken at
 ; the default bound, and only the outermost call uses the caller's bound.
 (define hash-max-depth 32)
+(define hash-max-size 1000) ; pairs and vector elements; shared parts count each time
 (define hash-too-deep 1049)
 
 (define hash
   (case-lambda
     ((obj) (hash obj (default-bound)))
     ((obj bound)
+     (define left hash-max-size)
      (let walk ((obj obj) (bound bound) (depth 0))
+       (set! left (fx- left 1))
        (cond ((fixnum? obj) (immediate-hash obj bound))
              ((string? obj) (string-hash obj bound))
              ((symbol? obj) (immediate-hash obj bound))
              ((flonum? obj) (immediate-hash obj bound))
              ((char? obj) (immediate-hash obj bound))
-             ((fx>=? depth hash-max-depth) (fxmodulo hash-too-deep bound))
+             ((or (fx>=? depth hash-max-depth) (fx<? left 0)) (fxmodulo hash-too-deep bound))
              ((vector? obj)
               (let ((len (vector-length obj)) (next (fx+ depth 1)))
                 (let loop ((index 0) (hashvalue 571))
@@ -113,7 +117,7 @@
                 ; i*j+k in a wider-than-fixnum width, then the remainder
                 (fxfmar (walk (cdr obj) (default-bound) next) 3
                         (walk (car obj) (default-bound) next) bound)))
-             ((procedure? obj) (error "hash: procedures cannot be hashed" obj))
+             ; [cco] 0 for what can move and has no contents to go by: procedures, records
              (else (immediate-hash obj bound)))))))
 
 (define hash-by-identity hash)

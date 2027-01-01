@@ -887,4 +887,11 @@
 (check-quasi-integer-operations)
 (check-bit-field-operations)
 
+; integers that are not fixnums
+(test #t (= (expt 2 29) (bitvector->integer (integer->bitvector (expt 2 29)))))
+(test #t (= (- (expt 2 50) 3) (bitvector->integer (integer->bitvector (- (expt 2 50) 3)))))
+(test 51 (bitvector-length (integer->bitvector (expt 2 50))))
+(test 60 (bitvector-length (integer->bitvector (expt 2 50) 60)))
+(test 3 (bitvector->integer (integer->bitvector (+ (expt 2 50) 3) 20)))
+
 (test-end)

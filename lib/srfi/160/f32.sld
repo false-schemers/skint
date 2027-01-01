@@ -95,10 +95,15 @@
     ((to at from start end) (f32vector-copy!* to at from start end))))
 
 (define (f32vector-copy!* to at from start end)
-  (let loop ((at at) (i start))
-    (unless (= i end)
-      (f32vector-set! to at (f32vector-ref from i))
-      (loop (+ at 1) (+ i 1)))))
+  (if (and (eq? to from) (> at start)) ; the ranges may overlap
+      (let loop ((at (+ at (- end start))) (i end))
+        (unless (= i start)
+          (f32vector-set! to (- at 1) (f32vector-ref from (- i 1)))
+          (loop (- at 1) (- i 1))))
+      (let loop ((at at) (i start))
+        (unless (= i end)
+          (f32vector-set! to at (f32vector-ref from i))
+          (loop (+ at 1) (+ i 1))))))
 
 (define f32vector-reverse-copy
   (case-lambda

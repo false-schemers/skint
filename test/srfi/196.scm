@@ -587,5 +587,14 @@
 (check-iteration)
 (check-searching)
 
+; ranges that do not start with the first element of what they are made of
+(let ((r (subrange (numeric-range 0 10) 2 8)))
+  (test 2 (range-first r))
+  (test 7 (range-last r))
+  (test '((2 3) (4 5 6 7)) (call-with-values (lambda () (range-split-at r 2)) (lambda l (map range->list l))))
+  (test '(7 6 5 4 3 2) (range->list (range-reverse r)))
+  (test '(2 3 4 5 6 7) (range->list (range-reverse (range-reverse r))))
+  (test '(6 5) (range->list (subrange (range-reverse r) 1 3))))
+
 (test-end)
 

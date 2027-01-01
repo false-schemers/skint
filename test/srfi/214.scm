@@ -302,5 +302,13 @@
 (test-equal "flexvector-fill! clamped" '#(qux qux qux)
   (mutate-as x '#(1 2 3) (flexvector-fill! x 'qux -1 10)))
 
+(test-equal "flexvector-set! at the end" '#(1 2 3)
+  (mutate-as x '#(1 2) (flexvector-set! x 2 3)))
+(test-equal "flexvector-set! result" 1 (flexvector-set! (flexvector 1 2) 0 3))
+(test-equal "flexvector-fold, shortest" '((2 5) (1 4))
+  (flexvector-fold (lambda (s x y) (cons (list x y) s)) '() (flexvector 1 2 3) (flexvector 4 5)))
+(test-equal "flexvector-fold-right, shortest" '((1 4) (2 5))
+  (flexvector-fold-right (lambda (s x y) (cons (list x y) s)) '() (flexvector 1 2 3) (flexvector 4 5)))
+
 (test-end)
 

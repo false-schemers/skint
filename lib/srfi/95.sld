@@ -37,7 +37,7 @@
   (cond ((null? seq) #t)
         ((array? seq)
          (let ((dimax (+ -1 (car (array-dimensions seq)))))
-           (or (<= dimax 1)
+           (or (<= dimax 0)
                (let loop ((idx (+ -1 dimax))
                           (last (key (array-ref seq dimax))))
                  (or (negative? idx)

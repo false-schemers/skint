@@ -92,7 +92,7 @@
          (apply vector= eq (cdr o))))))
 
 (define (vector-fold kons knil vec1 . o)
-  (let ((len (vector-length vec1)))
+  (let ((len (apply min (vector-length vec1) (map vector-length o))))
     (if (null? o)
         (let lp ((i 0) (acc knil))
           (if (>= i len) acc (lp (+ i 1) (kons acc (vector-ref vec1 i)))))
@@ -104,7 +104,7 @@
                          (map (lambda (v) (vector-ref v i)) o))))))))
 
 (define (vector-fold-right kons knil vec1 . o)
-  (let ((len (vector-length vec1)))
+  (let ((len (apply min (vector-length vec1) (map vector-length o))))
     (if (null? o)
         (let lp ((i (- len 1)) (acc knil))
           (if (negative? i) acc (lp (- i 1) (kons acc (vector-ref vec1 i)))))

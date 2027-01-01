@@ -72,11 +72,11 @@ The day of the week, Sunday 0 through Saturday 6.
 
 The ordinal week of the year holding this date, where the second argument names
 the day the week begins on, in the same numbering as `date-week-day`. A partial
-week at the start of the year is not counted.
+week at the start of the year is not counted: its days are in week 0.
 
 ```scheme
-(date-week-number (make-date 0 0 0 0 2 1 2000 0) 0)   ; => 2, weeks from Sunday
-(date-week-number (make-date 0 0 0 0 2 1 2000 0) 1)   ; => 1, weeks from Monday
+(date-week-number (make-date 0 0 0 0 2 1 2000 0) 0)   ; => 1, weeks from Sunday
+(date-week-number (make-date 0 0 0 0 2 1 2000 0) 1)   ; => 0, weeks from Monday
 ```
 
 `(current-date [zone-offset])` → *date*

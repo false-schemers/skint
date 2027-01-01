@@ -97,7 +97,9 @@
 
 ;[esl] keep simple 1-dimensional arrays in their plain form
 (define (array:construct dimensions scales offset store)
-  (if (and (= (length dimensions) 1) (equal? scales '(1)) (= offset 0))
+  (if (and (= (length dimensions) 1) (equal? scales '(1)) (= offset 0)
+           (= (car dimensions) ; [cco] the store itself stands for all of it only
+              (if (string? store) (string-length store) (vector-length store))))
       store
       (construct dimensions scales offset store)))
 

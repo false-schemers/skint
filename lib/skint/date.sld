@@ -155,16 +155,16 @@
   (let ((days (days-since-epoch (date-year d) (date-month d) (date-day d))))
     (floor-remainder (+ days 4) 7)))
 
-;; Note: date-week-number returns 1-based weeks where Week 1 contains Jan 1.
-;; (Deviates from SRFI-19's 0-based reference implementation for ISO-like 1-based consistency).
+;; [cco] week 1 is the first whole week of the year; the days before it are in week 0, as they
+;; are in ~U and ~W
 ;; opt-start-day: 0 = Sunday (default), 1 = Monday, ..., 6 = Saturday.
 (define (date-week-number d . opt-start-day)
   (let* ((start-day (if (pair? opt-start-day) (car opt-start-day) 0))
          (y (date-year d))
          (yday (date-year-day d))
          (wday-jan1 (floor-remainder (+ (days-since-epoch y 1 1) 4) 7))
-         (offset-jan1 (floor-remainder (- (+ wday-jan1 7) start-day) 7)))
-    (+ 1 (floor-quotient (+ (- yday 1) offset-jan1) 7))))
+         (partial (floor-remainder (- start-day wday-jan1) 7))) ; days before week 1
+    (floor-quotient (+ (- yday 1 partial) 7) 7)))
 
 
 ;; --- Time <-> Date Conversions ---

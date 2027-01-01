@@ -95,10 +95,15 @@
     ((to at from start end) (u8vector-copy!* to at from start end))))
 
 (define (u8vector-copy!* to at from start end)
-  (let loop ((at at) (i start))
-    (unless (= i end)
-      (u8vector-set! to at (u8vector-ref from i))
-      (loop (+ at 1) (+ i 1)))))
+  (if (and (eq? to from) (> at start)) ; the ranges may overlap
+      (let loop ((at (+ at (- end start))) (i end))
+        (unless (= i start)
+          (u8vector-set! to (- at 1) (u8vector-ref from (- i 1)))
+          (loop (- at 1) (- i 1))))
+      (let loop ((at at) (i start))
+        (unless (= i end)
+          (u8vector-set! to at (u8vector-ref from i))
+          (loop (+ at 1) (+ i 1))))))
 
 (define u8vector-reverse-copy
   (case-lambda

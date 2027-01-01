@@ -438,8 +438,8 @@
   (make-bag (hash-table-copy (bag-table bag))
             (bag-comparator bag)))
 
-(define (bag->list bag)
-  (hash-table-keys (bag-table bag)))
+(define (bag->list bag) ; with duplicates
+  (bag-fold cons '() bag))
 
 (define (list->bag comparator list)
   (fold (lambda (elt bag) (bag-adjoin! bag elt)) (bag comparator) list))

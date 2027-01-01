@@ -345,5 +345,19 @@
 ; string-ci-hash
 ; hash-by-identity
 
+; procedures as keys
+(let ((h (make-hash-table eq?)))
+  (hash-table-set! h car 1)
+  (hash-table-set! h cdr 2)
+  (or (equal? (list (hash-table-ref/default h car 0) (hash-table-ref/default h cdr 0)
+                    (hash-table-ref/default h cons 0))
+              '(1 2 0))
+      (fail 'procedure-keys)))
+
+; hashing has to end soon, whatever is shared
+(or (let loop ((i 0) (x '()))
+      (if (= i 100) (exact-integer? (hash x)) (loop (+ i 1) (cons x x))))
+    (fail 'hash:shared))
+
 (writeln "Done (but these tests are incomplete).")
 (exit *error-count*) ;[esl]+

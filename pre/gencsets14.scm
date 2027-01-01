@@ -85,20 +85,7 @@
 
 (define ivs:full
   (cond-expand 
-    [full-unicode  
-     (let () ; all code points except non-characters
-       (define bmp-ranges ; Plane 0 (BMP)
-         (list (cons #x0000 #xD7FF)   ; ASCII, controls, symbols, up to surrogates
-               (cons #xE000 #xFDCF)   ; Surrogates omitted; ends before BMP non-characters
-               (cons #xFDF0 #xFEFE)   ; BMP non-characters omitted; ends before BOM
-               (cons #xFF00 #xFFFD))) ; BOM omitted; ends before plane 0 non-characters
-       (define (make-plane-ranges plane) ; valid ranges for planes 1 through 16 (#x10)
-         (if (> plane #x10) '()
-             (let* ([start (* plane #x10000)]
-                   [end (+ start #xFFFD)]) ; Last 2 code points of a plane are non-chars
-               (cons (cons start end)
-                     (make-plane-ranges (+ plane 1))))))
-       (ivl->ivs (append bmp-ranges (make-plane-ranges 1))))]
+    [full-unicode #(#x0000 #xD7FF #xE000 #x10FFFF)] ; what integer->char takes: no surrogates
     [else #(#x00 #xFF)]))
 
 (define (char-filter char-pred)

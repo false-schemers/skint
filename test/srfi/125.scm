@@ -858,6 +858,20 @@
         (121 . -11)
         (144 . -12)))
 
+(let ((h (make-hash-table equal?)))
+  (hash-table-set! h 1 2 3 4 5 6)
+  (test (hash-table-delete! h 1 3 7) 2)
+  (test (hash-table-delete! h 1) 0)
+  (test (hash-table-delete! h) 0)
+  (test (hash-table-intern! h 7 (lambda () 8)) 8)
+  (test (hash-table-ref/default h 7 #f) 8)
+  (test (hash-table-size h) 2))
+
+; an acceptable hash function is found for string-ci=?
+(let ((h (make-hash-table string-ci=?)))
+  (hash-table-set! h "ABC" 1)
+  (test (hash-table-ref/default h "abc" 0) 1))
+
 (displayln "Done.")
 (exit *error-count*) ;[esl]+
 

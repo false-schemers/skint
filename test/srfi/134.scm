@@ -199,4 +199,15 @@
 (test '(1 2 3) (ideque->list (generator->ideque (generator 1 2 3))))
 (test '() (ideque->list (generator->ideque (generator))))
 
+; all the lengths, the whole deque included
+(do ((n 0 (+ n 1))) ((> n 5))
+  (let ((dq (ideque 1 2 3 4 5)) (l '(1 2 3 4 5)))
+    (test (take l n) (ideque->list (ideque-take dq n)))
+    (test (drop l n) (ideque->list (ideque-drop dq n)))
+    (test (- 5 n) (ideque-length (ideque-drop dq n)))
+    (test (take-right l n) (ideque->list (ideque-take-right dq n)))
+    (test (drop-right l n) (ideque->list (ideque-drop-right dq n)))))
+(test '() (ideque->list (ideque-take (ideque) 0)))
+(test-error (ideque-take (ideque 1) 2))
+
 (test-end)

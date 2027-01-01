@@ -1262,5 +1262,9 @@
 (test 1.79769313486231e308+0.0i (c128vector-ref #c128(1.79769313486231e308) 0))
 (test -2.225074e-308+0.0i (c128vector-ref #c128(-2.225074e-308) 0))
 
+; copying within a vector
+(test #s16(1 1 2 3 4) (let ((v (s16vector 1 2 3 4 5))) (s16vector-copy! v 1 v 0 4) v))
+(test #s16(2 3 4 5 5) (let ((v (s16vector 1 2 3 4 5))) (s16vector-copy! v 0 v 1 5) v))
+
 (test-end)
 

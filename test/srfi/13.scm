@@ -742,4 +742,13 @@
 (test-equal "string-trim-right"
   "" (string-trim-right "abc   " char-whitespace? 4 4))
 
+; comparisons return booleans, not indices
+(test '(#t #t #t #t #t #t)
+  (list (string= "ab" "ab") (string<> "ab" "ac") (string< "ab" "ac")
+        (string> "ac" "ab") (string<= "ab" "ac") (string>= "ac" "ab")))
+(test '(#t #t #t #t #t #t)
+  (list (string-ci= "ab" "AB") (string-ci<> "ab" "AC") (string-ci< "ab" "AC")
+        (string-ci> "ac" "AB") (string-ci<= "ab" "AC") (string-ci>= "ac" "AB")))
+(test '(#f #f) (list (string= "ab" "ac") (string< "ac" "ab")))
+
 (test-end "srfi-13")

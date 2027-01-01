@@ -95,10 +95,15 @@
     ((to at from start end) (u32vector-copy!* to at from start end))))
 
 (define (u32vector-copy!* to at from start end)
-  (let loop ((at at) (i start))
-    (unless (= i end)
-      (u32vector-set! to at (u32vector-ref from i))
-      (loop (+ at 1) (+ i 1)))))
+  (if (and (eq? to from) (> at start)) ; the ranges may overlap
+      (let loop ((at (+ at (- end start))) (i end))
+        (unless (= i start)
+          (u32vector-set! to (- at 1) (u32vector-ref from (- i 1)))
+          (loop (- at 1) (- i 1))))
+      (let loop ((at at) (i start))
+        (unless (= i end)
+          (u32vector-set! to at (u32vector-ref from i))
+          (loop (+ at 1) (+ i 1))))))
 
 (define u32vector-reverse-copy
   (case-lambda
