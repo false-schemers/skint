@@ -526,7 +526,9 @@
     ; if comments are kept, everything between top-level expressions is copied as is;
     ; if they are not, expressions are separated by empty lines. In both cases there is
     ; a newline at the end only if the input has it, or if there is an explicit
-    ; pp-newline #t argument (the parameter is #t by default, so it does not count)
+    ; pp-newline #t argument (the parameter is #t by default, so it does not count).
+    ; pp-indent is applied to the file as a whole: all lines of the output but the very
+    ; first one are shifted by it; empty lines are left empty
     (define (print-file ifn rest html?)
       (define-values (ofn kv*)
         (if (and (pair? rest) (string? (car rest)))
@@ -559,30 +561,44 @@
 
       (define in-header? #t)
       (define after-newline? #t) ; in the input
-      (define col 0) ; in the output
-      (define (track! s)
-        (string-for-each
-          (lambda (c)
-            (set! col
-              (case c
-                ((#\newline) 0)
-                ((#\tab) (* 8 (+ (quotient col 8) 1)))
-                (else (+ col 1)))))
-          s))
-      (define (tracking-emit s op) (track! s) (form-emit s op))
+      (define indent (getpar pp-indent))
+      (define need-indent? #f) ; true at the start of any output line but the first
+      (define col 0) ; in the output, not counting indent
+      (define (track! c newline-col)
+        (set! col
+          (case c
+            ((#\newline) newline-col)
+            ((#\tab) (* 8 (+ (quotient col 8) 1)))
+            (else (+ col 1)))))
+      (define (tracking-emit s op) ; pp adds indent to its lines
+        (string-for-each (lambda (c) (track! c (- indent))) s)
+        (form-emit s op))
+      (define (emit-indent op)
+        (when need-indent?
+          (set! need-indent? #f)
+          (emit (make-string indent #\space) op)))
+      (define (emit-text s op) ; may have newlines
+        (define (emit-char c)
+          (track! c 0)
+          (case c
+            ((#\newline) (set! need-indent? #t))
+            ((#\return))
+            (else (emit-indent op)))
+          (emit (string c) op))
+        (string-for-each emit-char s))
 
       (define (copy-whitespace s op)
         (when (> (string-length s) 0)
           (set! after-newline?
             (char=? (string-ref s (- (string-length s) 1)) #\newline))
-          (when decorate? (track! s) (emit s op))))
+          (when decorate? (emit-text s op))))
       (define (copy-comment s op)
         (set! after-newline? #f)
         (when decorate?
-          (track! s)
+          (emit-indent op)
           (when (or color html?) ; as in expressions
             (tint (semantic-color->start-string 'comment cm) op))
-          (emit s op)
+          (emit-text s op)
           (when (or color html?)
             (tint (semantic-color->end-string 'comment cm) op))))
       (define (process-line-comment! line)
@@ -618,8 +634,9 @@
         ; if the line goes on, the next expression has to know its column
         (let* ((ws (read-until ip (lambda (c) (or (char=? c #\newline) (not (char-whitespace? c))))))
                (track? (not (memv (peek-char ip) (list #\newline #\; (eof-object))))))
+          (emit-indent op)
           (pp* obj op pp-code #t pp-newline #f pp-decorate (decorator decs adecs)
-               pp-indent (+ col (getpar pp-indent))
+               pp-indent (+ col indent)
                pp-emit (if track? tracking-emit form-emit)
                (append (if html? (list pp-color html-color-mapper) '())
                  (add-reader-kvs vecs nkv*)
@@ -651,7 +668,7 @@
                      (emit "\n" op)))
                   ((eq? obj directive) (loop first?))
                   (else
-                   (unless first? (emit "\n\n" op))
+                   (unless first? (emit-text "\n\n" op) (emit-indent op))
                    (pp* obj op pp-code #t pp-newline #f
                         (append
                           (if html? (list pp-emit html-emit pp-color html-color-mapper) '())

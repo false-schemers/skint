@@ -230,16 +230,16 @@
 (reprint-bad #f)
 (test "(#\\{ #\\( #\\A #\\space)" (reprinted "(#\\{ #\\( #\\A #\\space)"))
 
-; input can be a port; pp-indent tells where the first line starts, so only
-; the lines after it are padded
+; input can be a port; pp-indent tells where the first line of the output starts,
+; so only the lines after it are padded
 (define (from-port s . kv)
   (let ((ip (open-input-string s)) (op (open-output-string)))
     (parameterize ((current-output-port op)) (apply pprint-file ip kv))
     (get-output-string op)))
 (test "; a\n(f #x10)\nb" (from-port "; a\n(f #x10)\nb"))
-(test "; a\n(define (f)\n    ; b\n    c)\nd"
+(test "; a\n  (define (f)\n    ; b\n    c)\n  d"
   (from-port "; a\n(define (f)\n; b\nc)\nd" pp-indent 2))
-(test "(define f 1)\n\nd"
+(test "(define f 1)\n\n  d"
   (from-port "; a\n(define f 1)\nd" pp-indent 2 pp-decorate #f))
 
 ; everything outside top-level expressions is copied as is; in particular, there
@@ -264,6 +264,12 @@
 (test "a\n\n(b)\n" (from-port "a (b) ;c\n" pp-decorate #f))
 (test "a\n\n(b)\n" (from-port "a (b)" pp-decorate #f pp-newline #t))
 (test "a\n\n(b)" (from-port "a (b)\n" pp-decorate #f pp-newline #f))
+
+(test "(define (f)\n    ; b\n    c)\n\n  ;d\n  #| e\n   f |# g\n  (h) ; i\n"
+  (from-port "(define (f)\n; b\nc)\n\n;d\n#| e\n f |# g\n(h) ; i\n" pp-indent 2))
+(test "a (define (f)\n      ; b\n      c) (define (g)\n           ; d\n           e)\n  h"
+  (from-port "a (define (f)\n; b\nc) (define (g)\n; d\ne)\nh" pp-indent 2))
+(test "#| a\n   b |#\n" (from-port "#| a\n b |#" pp-indent 2 pp-newline #t))
 
 ; expressions that do not start the line are aligned accordingly
 (test "(a) (define (f)\n      ; b\n      c)\n" (from-port "(a) (define (f)\n; b\nc)\n"))

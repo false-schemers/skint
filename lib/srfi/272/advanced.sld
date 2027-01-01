@@ -1497,7 +1497,9 @@
         (pp-brackets: unquote pp-brackets)))
 
     ; reads input file, pretty-prints it to output file or current output
-    ; top-level line comments are preserved, -*- line is recognized in the header
+    ; top-level line comments are preserved, -*- line is recognized in the header;
+    ; pp-indent is applied to the file as a whole: all lines of the output but the very
+    ; first one are shifted by it; empty lines are left empty
     (define (pprint-file ifn . rest)
       (define-values (ofn kv*)
         (if (and (pair? rest) (string? (car rest)))
@@ -1515,13 +1517,23 @@
       (define decorate? (getpar pp-decorate))
       (define emit write-string) ; ignore overrides
       (define tint write-string) ; ignore overrides
+      (define indent (getpar pp-indent))
+      (define need-indent? #f) ; true at the start of any output line but the first
+      (define (emit-indent op)
+        (when need-indent?
+          (set! need-indent? #f)
+          (emit (make-string indent #\space) op)))
+      (define (emit-newline op)
+        (emit "\n" op)
+        (set! need-indent? #t))
       (define (copy-comment line op)
+        (emit-indent op)
         (when color
           (tint (semantic-color->start-string 'comment cm) op))
         (emit line op)
         (when color
           (tint (semantic-color->end-string 'comment cm) op))
-        (emit "\n" op))
+        (emit-newline op))
       (define (parse-magic-line line)
         (define (skip-while p pred)
           (let ((c (peek-char p)))
@@ -1554,7 +1566,11 @@
       (define (copy-whitespace ip op)
         (let loop ((c (peek-char ip)))
           (when (and (char? c) (char-whitespace? c))
-            (write-char (read-char ip) op)
+            (read-char ip)
+            (cond ((char=? c #\newline) (emit-newline op))
+                  (else
+                   (unless (char=? c #\return) (emit-indent op))
+                   (write-char c op)))
             (loop (peek-char ip)))))
       (define (copy-top-line-comments ip op in-header?)
         (copy-whitespace ip op)
@@ -1571,8 +1587,9 @@
           (when decorate? (copy-top-line-comments ip op in-header?))
           (let ((obj (read ip)))
             (unless (eof-object? obj)
+              (emit-indent op)
               (pp* obj op pp-code #t pp-newline #f kv*)
-              (unless decorate? (newline op) (newline op))
+              (unless decorate? (emit-newline op) (emit-newline op))
               (loop #f)))))
       (call-with-input-file ifn
         (lambda (ip)

@@ -1,5 +1,5 @@
 (import (srfi 272 advanced))
-(import (scheme base) (scheme read) (scheme write))
+(import (scheme base) (scheme read) (scheme write) (scheme file))
 (import (only (skint print) print-width))
 (import (only (skint) make-numvector numvector-set!))
 (include "../test.scm")
@@ -259,5 +259,22 @@
   (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 24))
 (test "(define\n   (foo alpha beta gamma\n      delta epsilon)\n   (bar))\n"
   (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 26 pp-tab 2))
+
+; pprint-file applies pp-indent to the whole file: all lines but the first are
+; shifted by it
+(define in-name "272-adv.tmp")
+(define (reprinted s . kv)
+  (let ((op (open-output-string)))
+    (when (file-exists? in-name) (delete-file in-name))
+    (call-with-output-file in-name (lambda (p) (write-string s p)))
+    (parameterize ((current-output-port op)) (apply pprint-file in-name kv))
+    (delete-file in-name)
+    (get-output-string op)))
+(define top-forms "; a\n(define (f alpha beta) (body gamma delta))\n\n; c\n(g) ; d\nh")
+(test top-forms (reprinted top-forms))
+(test "; a\n    (define (f alpha beta)\n      (body gamma delta))\n\n    ; c\n    (g) ; d\n    h"
+  (reprinted top-forms pp-indent 4 pp-width 40))
+(test "(define (f alpha beta)\n      (body gamma delta))\n\n    (g)\n\n    h\n\n"
+  (reprinted top-forms pp-indent 4 pp-width 40 pp-decorate #f))
 
 (test-end)
