@@ -214,8 +214,13 @@
 
 (define promise? box?)
 
-(define (make-promise o) (box (cons #t o)))
+; [cco] R7RS 4.2.5: make-promise returns its argument when that argument is
+; already a promise, so the exported procedure tests before it wraps, and
+; delay uses the private constructor.  See doc/internals/notes.md, note 14.
+(define (make-eager-promise o) (box (cons #t o)))
 (define (make-lazy-promise o) (box (cons #f o)))
+
+(define (make-promise o) (if (box? o) o (make-eager-promise o)))
 
 (define (force p)
   (let ([pc (unbox p)])
@@ -232,7 +237,7 @@
   (syntax-rules () [(_ x) (make-lazy-promise (lambda () x))]))
 
 (define-syntax delay
-  (syntax-rules () [(_ x) (delay-force (make-promise x))]))
+  (syntax-rules () [(_ x) (delay-force (make-eager-promise x))]))
 
 
 ;---------------------------------------------------------------------------------------------
@@ -565,12 +570,22 @@
 (define (truncate/ x y)
   (values (truncate-quotient x y) (truncate-remainder x y)))
 
+; abs on the way IN leaves the fixnum range for the least fixnum, and a towerless
+; build has no bignum behind it, so (lcm -536870912 0) came out 0.0 where it is 0.
+; A zero argument makes the result zero whatever the other is, so that case never
+; needs the gcd; the sign is taken once at the end.  Both builds answer the same.
+; The shortcut carries exactness, so that an inexact argument still gives 0.0:
+; 6.2.2 permits the exact zero, but (lcm 32.0 -36) is inexact there and the
+; compiled library's copy answers the same way.
 (define (lcm . args)
   (if (null? args) 1
-      (let loop ([x (abs (car args))] [args (cdr args)])
-        (if (null? args) x
-            (let* ([y (abs (car args))] [g (gcd x y)])
-              (loop (if (zero? g) g (* (quotient x g) y)) (cdr args)))))))
+      (let loop ([x (car args)] [args (cdr args)])
+        (if (null? args) (abs x)
+            (let ([y (car args)])
+              (if (or (zero? x) (zero? y))
+                  (loop (if (and (exact? x) (exact? y)) 0 0.0) (cdr args))
+                  (let ([g (gcd x y)])
+                    (loop (* (quotient x g) y) (cdr args)))))))))
 
 (define rationalize ; Alan Bawden's algorithm
   (letrec
@@ -694,11 +709,39 @@
     [(_ . args) (%assoc . args)]
     [_ %assoc]))
 
+; [cco] This is the RESIDUAL list-copy: a call in call position becomes the
+; lcpy instruction, which is iterative C, so the recursion here was reached
+; only through a reference -- (map list-copy ls), (apply list-copy ...), or
+; binding the name to a variable.  It still overflowed between 50,000 and
+; 100,000 elements, which is worse than the compiled clib managed, and it was
+; invisible precisely because the common path never goes through it.  Copy
+; forward and close each cell with set-cdr! over a pair this loop allocated
+; itself: no stack, and the contract is unchanged -- the cars are shared, an
+; improper tail arrives as itself, a non-list comes back as it was.
+; See doc/internals/notes.md, note 27.
 (define (list-copy obj)
-  (let loop ([obj obj])
-    (if (pair? obj)
-        (cons (car obj) (loop (cdr obj)))
-        obj)))
+  (if (pair? obj)
+      (let ([head (cons (car obj) '())])
+        (let loop ([src (cdr obj)] [last head])
+          (if (pair? src)
+              (let ([cell (cons (car src) '())])
+                (set-cdr! last cell)
+                (loop (cdr src) cell))
+              (begin (set-cdr! last src) head))))
+      obj))
+
+; [cco] iterative for the reason list-copy above is: the index is a count,
+; so a caller may legitimately ask for a long prefix
+(define (list-head list index) ; +
+  (if (zero? index)
+      '()
+      (let ([head (cons (car list) '())])
+        (let loop ([src (cdr list)] [index (- index 1)] [last head])
+          (if (zero? index)
+              head
+              (let ([cell (cons (car src) '())])
+                (set-cdr! last cell)
+                (loop (cdr src) (- index 1) cell)))))))
 
 (define (%list* x . l)
   (let loop ([x x] [l l])
@@ -714,16 +757,17 @@
 
 (define-syntax cons* list*)
 
+; [cco] iterative, as list-copy and list-head above
 (define (list-diff l t) ; +
   (if (or (null? l) (eq? l t))
       '()
-      (cons (car l) (list-diff (cdr l) t))))
-
-(define (list-head list index) ; +
-  (let loop ([list list] [index index])
-    (if (zero? index)
-        '()
-        (cons (car list) (loop (cdr list) (- index 1))))))
+      (let ([head (cons (car l) '())])
+        (let loop ([src (cdr l)] [last head])
+          (if (or (null? src) (eq? src t))
+              head
+              (let ([cell (cons (car src) '())])
+                (set-cdr! last cell)
+                (loop (cdr src) cell)))))))
 
 (define (andmap p l) ; +
   (if (pair? l) (and (p (car l)) (andmap p (cdr l))) #t))
@@ -833,9 +877,11 @@
 ; (string-downcase s)
 ; (string-foldcase s)
 
+; [cco] string-ref and string-set! have to count characters from the start of
+; a non-ASCII string, so a loop over a string goes through a list instead:
+; string->list, list->string, substring, and string-splice! take one pass each
 (define (substring->list str start end)
-  (let loop ([i (fx- end 1)] [l '()])
-    (if (fx<? i start) l (loop (fx- i 1) (cons (string-ref str i) l)))))
+  (%string->list1 (substring str start end)))
 
 (define %string->list
   (case-lambda
@@ -851,13 +897,8 @@
 
 (define (substring-copy! to at from start end)
   (let ([limit (fxmin end (fx+ start (fx- (string-length to) at)))])
-    (if (fx<=? at start)
-        (do ([i at (fx+ i 1)] [j start (fx+ j 1)]) 
-          [(fx>=? j limit)]
-          (string-set! to i (string-ref from j)))
-        (do ([i (fx+ at (fx- (fx- end start) 1)) (fx- i 1)] [j (fx- limit 1) (fx- j 1)])
-          [(fx<? j start)]
-          (string-set! to i (string-ref from j))))))
+    (when (fx<? start limit)
+      (string-splice! to at (substring from start limit)))))
 
 (define string-copy!
   (case-lambda
@@ -872,7 +913,8 @@
      [(str start end) (substring str start end)]))
 
 (define (substring-fill! str c start end)
-  (do ([i start (fx+ i 1)]) [(fx>=? i end)] (string-set! str i c)))
+  (when (fx<? start end)
+    (string-splice! str start (make-string (fx- end start) c))))
 
 (define string-fill!
   (case-lambda
@@ -880,14 +922,8 @@
      [(str c start) (substring-fill! str c start (string-length str))]
      [(str c start end) (substring-fill! str c start end)]))
 
-(define (substring-vector-copy! to at from start end)
-  (let ([limit (fxmin end (fx+ start (fx- (vector-length to) at)))])
-    (do ([i at (fx+ i 1)] [j start (fx+ j 1)]) 
-      [(fx>=? j limit) to]
-      (vector-set! to i (string-ref from j)))))
-
 (define (substring->vector str start end)
-  (substring-vector-copy! (make-vector (fx- end start)) 0 str start end))
+  (list->vector (substring->list str start end)))
 
 (define string->vector
   (case-lambda
@@ -976,14 +1012,8 @@
      [(vec x start) (subvector-fill! vec x start (vector-length vec))]
      [(vec x start end) (subvector-fill! vec x start end)]))
 
-(define (subvector-string-copy! to at from start end)
-  (let ([limit (fxmin end (fx+ start (fx- (string-length to) at)))])
-    (do ([i at (fx+ i 1)] [j start (fx+ j 1)]) 
-      [(fx>=? j limit) to]
-      (string-set! to i (vector-ref from j)))))
-
 (define (subvector->string vec start end)
-  (subvector-string-copy! (make-string (fx- end start)) 0 vec start end))
+  (list->string (subvector->list vec start end)))
 
 (define vector->string
   (case-lambda
@@ -1108,13 +1138,13 @@
   (let loop ([l l] [r '()])
     (if (pair? l) 
         (loop (cdr l) (cons (p (car l)) r)) 
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map2 p l1 l2)
   (let loop ([l1 l1] [l2 l2] [r '()])
     (if (and (pair? l1) (pair? l2))
         (loop (cdr l1) (cdr l2) (cons (p (car l1) (car l2)) r))
-        (reverse! r))))
+        (reverse r))))
 
 (define (%map p l . l*)
   (cond [(null? l*) (%map1 p l)]
@@ -1124,7 +1154,7 @@
            (if (let lp ([l* l*]) 
                  (or (null? l*) (and (pair? (car l*)) (lp (cdr l*)))))
                (loop (%map1 cdr l*) (cons (apply p (%map1 car l*)) r))
-               (reverse! r)))]))
+               (reverse r)))]))
 
 (define-syntax map
   (syntax-rules ()
@@ -1161,24 +1191,27 @@
     [(_ . args) (%for-each . args)]
     [_ %for-each]))
 
+; [cco] R7RS 6.7 and 6.8 say of string-map and vector-map, in the same words
+; as of map, that if multiple returns occur from them the values returned by
+; earlier returns are not mutated.  So the filled buffer may not BE the result:
+; a continuation captured inside p re-enters the loop and writes over what the
+; first return already handed back.  vector-append copies in one builtin, which
+; is what makes the rule cheap to keep here; see doc/internals/notes.md, note 20.
 (define (string-map p s . s*)
   (if (null? s*)
-      (let* ([len (string-length s)] [res (make-string len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
-           (string-set! res i (p (string-ref s i)))))
+      (list->string (%map1 p (%string->list1 s)))
       (list->string (apply map p (map string->list (cons s s*))))))
 
 (define (vector-map p v . v*)
   (if (null? v*)
       (let* ([len (vector-length v)] [res (make-vector len)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) res]
+        (do ([i 0 (fx+ i 1)]) [(fx>=? i len) (vector-append res)]
           (vector-set! res i (p (vector-ref v i)))))
       (list->vector (apply map p (map vector->list (cons v v*))))))
 
 (define (string-for-each p s . s*)
   (if (null? s*) 
-      (let ([len (string-length s)])
-        (do ([i 0 (fx+ i 1)]) [(fx>=? i len)] (p (string-ref s i))))
+      (%for-each1 p (%string->list1 s))
       (apply for-each p (map string->list (cons s s*)))))
 
 (define (vector-for-each p v . v*)
@@ -1502,7 +1535,7 @@
 
 ; integrables:
 ;
-; (%port? x (andmask 7)) +
+; (%port? x (andmask 15)) +
 ; (output-port? x)
 ; (input-port-open? p)
 ; (output-port-open? p)
@@ -1531,7 +1564,7 @@
 ; (get-output-bytevector p)
 
 (define (port? x) (fixnum? (%port? x)))
-(define (textual-port? x) (eqv? (%port? x 4) 0))
+(define (textual-port? x) (eqv? (%port? x 8) 8))
 (define (binary-port? x) (eqv? (%port? x 4) 4))
 
 (define %current-failure-handler-parameter
@@ -1650,17 +1683,17 @@
 ; (%read-ahead fold-case? p) +
 
 (define (read-substring! str start end p)
-  (let loop ([i start])
-    (if (fx>=? i end) (fx- i start)
-        (let ([c (read-char p)])
-          (cond [(eof-object? c) (if (fx=? i start) c (fx- i start))]
-                [else (string-set! str i c) (loop (fx+ i 1))])))))
+  (let ([s (read-substring (fxmax 0 (fx- end start)) p)])
+    (if (eof-object? s) s
+        (begin (string-splice! str start s) (string-length s)))))
 
 (define (read-substring k p)
-  (let ([str (make-string k)])
-    (let ([r (read-substring! str 0 k p)])
-      (if (eof-object? r) r
-          (if (fx=? r k) str (substring str 0 r))))))
+  (let loop ([i 0] [l '()])
+    (if (fx>=? i k) (list->string (reverse! l))
+        (let ([c (read-char p)])
+          (cond [(not (eof-object? c)) (loop (fx+ i 1) (cons c l))]
+                [(fx=? i 0) c]
+                [else (list->string (reverse! l))])))))
 
 (define read-string!
   (case-lambda
@@ -1708,7 +1741,17 @@
   (define-syntax r-error
     (syntax-rules () [(_ p msg a ...) (read-error p msg a ...)]))
   (define fold-case? (or ci? (port-fold-case? port)))
-  (define shared '())
+  (define shared #f)
+  ; labels are kept in a tree by their digits, made at the first label; see notes.md [42]
+  ; a node is (ref . ((digit . node) ...)), where ref is #f if there is no such label [cco]
+  (define (label-node l) ; l: the digits, last one first
+    (unless shared (set! shared (list #f)))
+    (let loop ([n shared] [l l])
+      (cond [(null? l) n]
+            [(assv (car l) (cdr n)) => (lambda (p) (loop (cdr p) (cdr l)))]
+            [else (let ([c (list #f)])
+                    (set-cdr! n (cons (cons (car l) c) (cdr n)))
+                    (loop c (cdr l)))])))
   (define (make-shared-ref loc) (lambda () (unbox loc)))
   (define (shared-ref? form) (procedure? form))
   (define (patch-ref! form) (if (procedure? form) (patch-ref! (form)) form))
@@ -1756,8 +1799,14 @@
           (and (>= scalar-value 65) (<= scalar-value 70))
           (and (>= scalar-value 97) (<= scalar-value 102)))))
 
+  ;; End of input ends a token, so it counts as a delimiter.  Without this,
+  ;; #\x as the last thing in a port handed the eof object to char=? below:
+  ;; reading #\x peeks at what follows to tell the character x from the start
+  ;; of a hex escape, and at end of input there is nothing to peek at.  The
+  ;; shadow reader in clib/scheme/read.sld already tests this first. [cco]
   (define (char-delimiter? c)
-    (or (char-whitespace? c)
+    (or (eof-object? c)
+        (char-whitespace? c)
         (char=? c #\)) (char=? c #\()
         (char=? c #\]) (char=? c #\[)
         (char=? c #\") (char=? c #\|)
@@ -1922,14 +1971,14 @@
                                 [(char-numeric? c) ; ignore leading 0s following CL
                                  (loop (if (and (null? l) (char=? c #\0)) l (cons c l)))]
                                 [(char=? c #\#) 
-                                 (let ([s (if (null? l) "0" (list->string (reverse! l)))])
-                                   (cond [(assoc s shared) => cdr]
+                                 (let* ([n (label-node l)] [s (if (null? l) "0" (list->string (reverse! l)))])
+                                   (cond [(car n)]
                                          [else (r-error p "unknown #n# reference:" s)]))]   
                                 [(char=? c #\=) 
-                                 (let ([s (if (null? l) "0" (list->string (reverse! l)))])
-                                   (when (assoc s shared) (r-error p "duplicate #n= tag:" s))
+                                 (let* ([n (label-node l)] [s (if (null? l) "0" (list->string (reverse! l)))])
+                                   (when (car n) (r-error p "duplicate #n= tag:" s))
                                    (let* ([loc (box #f)] [ref (make-shared-ref loc)])
-                                     (set! shared (cons (cons s ref) shared))
+                                     (set-car! n ref)
                                      (let ([form (sub-read-carefully p)])
                                        (cond [(eq? form ref) (r-error p "#n= has itself as target" s)]
                                              [else (set-box! loc form) form]))))]
@@ -1937,35 +1986,50 @@
                      [else (r-error p "unknown # syntax" c)]))]
             [else (r-error p "illegal character read" c)])))
 
+  ; [cco] Forward accumulation, not (cons form (recur (sub-read p))).  The
+  ; recursion was a frame per element, so neither the reader nor anything
+  ; built on it could take a long flat list: reading back a 5e5-element list
+  ; that write had just produced overflowed the stack, and so did compiling a
+  ; program with a quoted literal of 90,000 elements, which is this reader
+  ; reading the program.  The cells the loop closes with set-cdr! are its own,
+  ; allocated one ahead of the reader, so no half-built list is reachable from
+  ; anywhere else.  The empty list and the dotted tail both fall out of the
+  ; header cell.  See doc/internals/notes.md, note 28.
   (define (sub-read-list c p close-token dot?)
     (let ([form (sub-read p)])
       (if (eq? form dot)
           (r-error p "missing car -- ( immediately followed by .") ;)
-          (let recur ([form form])
-            (cond [(eof-object? form)
-                   (r-error p "eof inside list -- unbalanced parentheses")]
-                  [(eq? form close-token) '()]
-                  [(eq? form dot)
-                   (if dot?
-                       (let* ([last-form (sub-read-carefully p)]
-                              [another-form (sub-read p)])
-                         (if (eq? another-form close-token)
-                             last-form
-                             (r-error p "randomness after form after dot" another-form)))
-                       (r-error p "dot in #(...)"))]
-                  [(reader-token? form)
-                   (r-error p "error inside list --" (cdr form))]
-                  [else (cons form (recur (sub-read p)))])))))
+          (let ([head (cons '() '())])
+            (let loop ([form form] [last head])
+              (cond [(eof-object? form)
+                     (r-error p "eof inside list -- unbalanced parentheses")]
+                    [(eq? form close-token) (cdr head)]
+                    [(eq? form dot)
+                     (if dot?
+                         (let* ([last-form (sub-read-carefully p)]
+                                [another-form (sub-read p)])
+                           (if (eq? another-form close-token)
+                               (begin (set-cdr! last last-form) (cdr head))
+                               (r-error p "randomness after form after dot" another-form)))
+                         (r-error p "dot in #(...)"))]
+                    [(reader-token? form)
+                     (r-error p "error inside list --" (cdr form))]
+                    [else
+                     (let ([cell (cons form '())])
+                       (set-cdr! last cell)
+                       (loop (sub-read p) cell))]))))))
 
   (define (sub-read-numerical-list p ts)
     (when (and (memq ts '(u32 s32 u64 s64 c64 c128)) (not opt-tower))
-      (r-error p "unsupported numerical vector type" name))
+      (r-error p "unsupported numerical vector type" ts))
     (unless (eq? (read-char p) #\()
       (r-error p (format "invalid ~avector syntax" ts)))
-    (let recur ([form (sub-read p)])
+    ;; [cco] iterative for the reason sub-read-list above is
+    (let ([head (cons '() '())])
+     (let loop ([form (sub-read p)] [last head])
       (cond [(eof-object? form)
              (r-error p (format "eof inside ~avector" ts))]
-            [(eq? form close-paren) '()]
+            [(eq? form close-paren) (cdr head)]
             [(reader-token? form)
              (r-error p (format "error inside ~avector --" ts) (cdr form))]
             [(or (and (eq? ts 'u8)  (fixnum? form) (fx<=? 0 form 255))
@@ -1980,8 +2044,10 @@
                  (and (eq? ts 'f64) (flonum? form))
                  (and (eq? ts 'c64) (number? form) (inexact? form))
                  (and (eq? ts 'c128) (number? form) (inexact? form)))
-             (cons form (recur (sub-read p)))]
-            [else (r-error p (format "invalid ~a inside ~avector --" ts ts) form)])))
+             (let ([cell (cons form '())])
+               (set-cdr! last cell)
+               (loop (sub-read p) cell))]
+            [else (r-error p (format "invalid ~a inside ~avector --" ts ts) form)]))))
 
   (define (sub-read-strsym-char-escape p what)
     (let ([c (read-char p)])
@@ -2024,12 +2090,16 @@
              (r-error p "unexpected char in \\x escape sequence" c)]
             [(> cc max-char-hex-digits)
              (r-error p "\\x escape sequence is too long")]
-            [else (read-char p) (loop (peek-char p) (cons c l) (+ cc 1))])))
+            ;; a leading zero is not a digit of the value, so it is kept in l for
+            ;; \x0; to read as nul, but not counted against the length limit
+            [else (read-char p)
+                  (loop (peek-char p) (cons c l)
+                        (if (and (eqv? cc 0) (char=? c #\0)) cc (+ cc 1)))])))
             
   ; body of %read
   (let ([form (sub-read port)])
     (if (not (reader-token? form))
-        (if (null? shared) form (patch-shared form))
+        (if shared (patch-shared form) form)
         (r-error port "unexpected token:" (cdr form)))))
 
 (define read
@@ -2067,7 +2137,7 @@
 ; (flush-output-port (p (current-output-port)))
 
 (define (write-substring from start end p)
-  (do ([i start (fx+ i 1)]) [(fx>=? i end)] (write-char (string-ref from i) p)))
+  (%write-string1 (substring from start end) p))
 
 (define write-string
   (case-lambda
@@ -2094,7 +2164,7 @@
 ; integrables:
 ;
 ; (file-exists? s)
-; (delete-file s)
+; (%delete-file s) +
 ; (rename-file sold snew) +
 ; (%argv-ref i) +
 ; (get-environment-variable s)
@@ -2135,7 +2205,7 @@
     (let ([arg (%argv-ref i)])
       (if arg 
           (loop (cons arg r) (fx+ i 1))
-          (reverse! r)))))
+          (reverse r)))))
 
 (define command-line (make-parameter (%command-line))) ; can be changed later in (main)
 
@@ -2172,7 +2242,14 @@
                        [key (if p (substring kvs 0 p) kvs)]
                        [val (if p (substring kvs (fx+ p 1) (string-length kvs)) "")])
                   (loop (cons (cons key val) r) (fx+ i 1)))
-                (begin (set! evl (reverse! r)) evl))))))))
+                (begin (set! evl (reverse r)) evl))))))))
+
+; [cco] R7RS 6.14: delete-file signals an error satisfying file-error? when
+; the file does not exist or cannot be deleted.  The builtin answers a boolean,
+; as %open-input-file and its relatives do, and the wrapper raises.
+(define (delete-file fn)
+  (or (%delete-file fn)
+      (file-error "cannot delete file" fn)))
 
 (define (emergency-exit . ?obj)
   (if (null? ?obj) (%exit) (%exit (car ?obj))))

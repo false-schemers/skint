@@ -1569,5 +1569,8 @@
 (test (flx "0.0000000000000008") (fl+* (flx "1.0000000004") (flx "1.000002") (flx "-1.0000020004")))
 (test (flx "0.0000000000000000003") (fl+* (flx "1.000000000008") (flx "1.00000006") (flx "-1.000000060008")))
 
+(test #t (< 100000 (flinteger-exponent +inf.0)))
+(test #t (< 100000 (flinteger-exponent -inf.0)))
+
 (test-end)
 

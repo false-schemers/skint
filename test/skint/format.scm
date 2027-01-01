@@ -104,7 +104,7 @@
 (test "~b on a flonum"   "0.1"     (f "~b" 0.5))
 (test "~x on a flonum"   "0.8"     (f "~x" 0.5))
 (test "~o on a flonum"   "100.0"   (f "~o" 64.0))
-(test "~x uses uppercase digits" "3.23D70A3D70A3E" (f "~x" 3.14))
+(test "~x spells the digits above nine as ~x of an exact does" "3.23d70a3d70a3e" (f "~x" 3.14))
 
 (test "~x output round-trips through string->number"
   3.14
@@ -123,7 +123,7 @@
   (f "~o" 1e30))
 
 (test "~x exponent marker is C99 p, digits in decimal"
-  "C.9F2C9CD04675p96"
+  "c.9f2c9cd04675p96"
   (f "~x" 1e30))
 
 ;; the ~b exponent is binary: 1100011 = 99, i.e. mantissa x 2^99

@@ -306,5 +306,7 @@
 (test 29 (fxbit-count -536870912))
 (test 28 (fxbit-count -536870911))
 
+(test #b110 (fxbit-field-rotate #b110 1 2 2))
+
 (test-end)
 

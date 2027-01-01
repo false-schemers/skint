@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <assert.h>
 
 int verbose = 1;
@@ -223,16 +224,16 @@ static int process_prop(int cp, char *cat, char *dv, char *upper, char *lower, c
     typ = 'u';  /* uppercase */
   else if (!strcmp(cat, "Ll")) 
     typ = 'l';  /* lowercase */
+  else if (flags_table[cp] & FLAG_UPPER) 
+    typ = 'u'; /* additional uppercase */
+  else if (flags_table[cp] & FLAG_LOWER) /* before other letters: some have it */
+    typ = 'l'; /* additional lowercase */
   else if (cat[0] == 'L')
     typ = 'a'; /* alphabetic */
   else if (!strcmp(cat, "Nd") && '0' <= dv[0] && dv[0] <= '9' && dv[1] == 0)
     typ = dv[0]; /* decimal digit */
   else if ((cp >= 0x80 && !strcmp(cat, "Zs")) || (cp < 0x80 && isspace(cp)))
     typ = 'w'; /* whitespace */
-  else if (flags_table[cp] & FLAG_UPPER) 
-    typ = 'u'; /* additional uppercase */
-  else if (flags_table[cp] & FLAG_LOWER)
-    typ = 'l'; /* additional lowercase */
   else if (flags_table[cp] & FLAG_ALPHA)
     typ = 'a'; /* additional alphabetic */
   else if (flags_table[cp] & FLAG_WHITE) 
@@ -362,7 +363,7 @@ void emit_props(const char *out, int n)
 
 static int parse_fold_case(const char *path)
 {
-  int ti; FILE *f = fopen(path, "r");
+  int ti; unsigned next = 0; FILE *f = fopen(path, "r");
   if (!f) return -1;
   char line[LINE_LEN];
 
@@ -378,6 +379,10 @@ static int parse_fold_case(const char *path)
     if (cp > MAX_CP || fold > MAX_CP) continue;
     /* keep only simple (S) or common (C) one-to-one mappings */
     if (status != 'C' && status != 'S') continue;
+    /* a character that is not in the file folds to itself, even if it has an lc mapping */
+    for (; next < cp; ++next) 
+      if (lower_map[next]) ti = push_case(fold_table, ti, next, CASEIDENTITY);
+    next = cp+1;
     /* store only differences with lc mapping! */
     if ((int)fold != lower_map[cp])
       ti = push_case(fold_table, ti, cp, fold==cp ? CASEIDENTITY : (int)fold - (int)cp);
@@ -404,6 +409,17 @@ void emit_case(FILE *f, char *tname, struct cte *table, int n)
     fprintf(f, " 0x%016llX,", w);
     if ((i+1) % 4 == 0) fputs("\n ", f);
   }
+  /* CLOSE THE LAST RECORD.  Only fromcp is written for each record; what
+     bounds a record is the NEXT record's fromcp.  So the last record's tocp
+     was dropped on the floor and the MAX_CP terminator below stretched that
+     record all the way to 0x10FFFF.  utolc and utouc end on the Adlam block,
+     so char-downcase and char-upcase applied the Adlam delta to every code
+     point above it -- all of the supplementary planes, emoji included -- and
+     utotc ended on a CASEIDENTITY record, which suppressed the uppercase
+     fall-back for the same range.  parse_fold_case pushed its own MAX_CP
+     record, which is the only reason ufold came out right.  [cco] */
+  if (table[n-1].tocp < MAX_CP)
+    fprintf(f, " 0x%016llX,", ((uint64_t)(table[n-1].tocp + 1)) << 32);
   fprintf(f, " 0x0010FFFF00000000\n};\n\n");
 
   if (verbose > 0) fprintf(stderr, "  %d %s entries\n", n, tname);

@@ -115,10 +115,19 @@ sources  = s.c \
            n.c \
            t.c
 
+# the opt/ sources are #included by i.c and n.c, not compiled on their own,
+# so an edit to one of them has to invalidate the objects too
 includes = i.h \
            k.h \
            n.h \
-           s.h
+           s.h \
+           opt/i_tower.c \
+           opt/n_tower.c \
+           opt/n_tower.h \
+           opt/n_unicode.c \
+           opt/n_unicode.h \
+           opt/n_enhtty.c \
+           opt/n_enhtty.h
 
 objects = $(sources:%.c=%.o)
 

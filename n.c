@@ -182,7 +182,12 @@ long fxmulc(long x, long y, long *pc) {
 }
 
 long fxpow(long x, long y) { 
-  if (y < 0 || x == 0) return 0;
+  if (y < 0) { /* exact only for base 1 or -1; notes.md [34] */
+    if (x == 1) return 1;
+    if (x == -1) return (y & 1) ? -1 : 1;
+    return 0;
+  }
+  if (x == 0) return 0;
   else if (y == 0) return 1; else if (y == 1) return x;
   else { int64_t lx = x, ly = y, lz = 1;
     while (ly > 0) {
@@ -239,8 +244,10 @@ double flmqu(double x, double y) {
 }
 
 double flmlo(double x, double y) {
-  ASSERT(y != 0.0 && flisint(x) && flisint(y));
-  return x - y * floor(x / y);
+  double z; ASSERT(y != 0.0 && flisint(x) && flisint(y));
+  z = fmod(x, y); /* exact, unlike x - y * floor(x / y) */
+  if (z != 0.0 && (z < 0.0) != (y < 0.0)) z += y;
+  return (z == 0.0) ? 0.0 : z;
 }
 
 double flgcd(double x, double y) {
@@ -313,8 +320,9 @@ int *subsdata(const int *d0, int from, int to) {
 }
 
 int *catsdata(const int *d0, const int *d1) {
-  int l0 = sdatalen(d0), l1 = sdatalen(d1), n = l0+l1; char *s0, *s1, *s;
-  int *d = cxm_cknull(malloc(sizeof(int)+n+1), "malloc(string)");
+  int l0 = sdatalen(d0), l1 = sdatalen(d1), n, *d; char *s0, *s1, *s;
+  if (l1 > FIXNUM_MAX - l0) return NULL;
+  n = l0+l1; d = cxm_cknull(malloc(sizeof(int)+n+1), "malloc(string)");
   d[0] = n; s = sdatachars(d); s0 = sdatachars(d0); s1 = sdatachars(d1);
   memcpy(s, s0, l0); memcpy(s+l0, s1, l1); s[n] = 0;
   return d;
@@ -329,7 +337,10 @@ int *dupsdata(const int *d0) {
 int *mapsdata(const int *d, int (*f)(int)) {
   int i, n = sdatalen(d), *d1 = cxm_cknull(malloc(sizeof(int)+n+1), "malloc(string)");
   const char *s = sdatachars(d); char *s1 = sdatachars(d1);
-  d1[0] = d[0]; for (i = 0; i < n; ++i) *s1++ = (*f)(*s++);   
+  /* [cco] a payload byte is unsigned: plain char is signed, and MSVC's
+   * tolower leaves a negative argument alone, so string-ci<? ordered the
+   * high bytes before the ASCII ones and contradicted string<?. */
+  d1[0] = d[0]; for (i = 0; i < n; ++i) *s1++ = (*f)((unsigned char)*s++);
   *s1 = 0; /*[cco] terminate, as newsdatan, makesdata and subsdata all do */
   return d1;
 }
@@ -342,6 +353,22 @@ int sdatacmp(const int *d1, const int *d2) {
   if (len1 < len2) return -1;
   if (len1 > len2) return 1;
   return 0;
+}
+
+int *sdatasplice(int *d, int i, const int *d1) {
+  assert(i >= 0 && d1[0] <= d[0]-i);
+  memmove(sdatachars(d)+i, sdatachars(d1), d1[0]);
+  return d;
+}
+
+int *listsdata(obj l) {
+  int n = 0, *d; obj o; char *s;
+  for (o = l; is_pair(o); o = pair_cdr(o)) ++n;
+  d = cxm_cknull(malloc(sizeof(int)+n+1), "malloc(string)");
+  d[0] = n; s = sdatachars(d);
+  for (o = l; is_pair(o); o = pair_cdr(o)) *s++ = (char)get_char(pair_car(o));
+  *s = 0;
+  return d;
 }
 
 int *stringr(int sc, obj pso[]) {
@@ -360,7 +387,9 @@ int *stringrcat(int sc, obj pso[]) {
   for (i = 0; i < sc; ++i) { 
     const int *di; obj oi = pso[i]; 
     if (!is_string(oi)) return NULL; 
-    di = string_data(oi); n += sdatalen(di);
+    di = string_data(oi); 
+    if (sdatalen(di) > FIXNUM_MAX - n) return NULL;
+    n += sdatalen(di);
   }
   d = cxm_cknull(malloc(sizeof(int)+n+1), "malloc(string)");
   d[0] = n; s = (unsigned char *)sdatachars(d);
@@ -377,7 +406,7 @@ int sdatacmp_ci(const int *d1, const int *d2) {
   char *s1 = sdatachars(d1), *e1 = s1 + len1;
   char *s2 = sdatachars(d2), *e2 = s2 + len2; 
   while (s1 < e1 && s2 < e2) {
-    int c1 = tolower(*s1++), c2 = tolower(*s2++);
+    int c1 = tolower((unsigned char)*s1++), c2 = tolower((unsigned char)*s2++);
     if (c1 < c2) return -1; if (c1 > c2) return 1;
   }
   if (len1 < len2) return -1;
@@ -385,11 +414,13 @@ int sdatacmp_ci(const int *d1, const int *d2) {
   return 0;
 }
 
+/* FNV-1a, then the high bits folded in: the table is probed linearly, [cco] */
+/* so names that differ in a few digits must not hash close together   [cco] */
 unsigned long sdatahash(const int *d) {
   const char *s = sdatachars(d);
   unsigned long i = 0, l = (unsigned long)sdatalen(d), h = l;
-  while (i < l) h = (h << 4) ^ (h >> 28) ^ s[i++];
-  return h ^ (h  >> 10) ^ (h >> 20);
+  while (i < l) h = (h ^ (unsigned char)s[i++]) * 16777619UL;
+  return h ^ (h >> 15);
 }
 
 static char inisub_map[256] = { /* ini: [a-zA-Z!$%&*:/<=>?@^_~] sub: ini + [0123456789.@+-] */
@@ -445,7 +476,17 @@ static cxtype_t cxt_bytevector = { "bytevector", free };
 
 cxtype_t *BYTEVECTOR_NTAG = &cxt_bytevector;
 
-#define mallocbvdata(n) cxm_cknull(calloc(2*sizeof(int)+(n), 1), "malloc(bytevector)")
+/* One byte more than the data.  The branch-free decoder reads the byte
+ * after the character it has just decoded: its masks are zero outside the
+ * sequence but the reads are not conditional, so anything that decodes a
+ * bytevector in place touches one byte past the last.  String payloads
+ * have carried a terminator for this reason all along (newsdatan writes
+ * str[bc] = 0); bytevectors did not, so utf8->string of one read off the
+ * end of the block -- caught as a 1-byte heap-buffer-overflow 0 bytes
+ * after the region, and seen on macOS as a segfault in about one run in
+ * three, when that byte fell on a page boundary.  calloc zeroes the
+ * sentinel and nothing ever writes there. [cco] */
+#define mallocbvdata(n) cxm_cknull(calloc(2*sizeof(int)+(n)+1, 1), "malloc(bytevector)")
 
 #ifndef NDEBUG
 unsigned char* bytevector_refp(obj o, int i) {
@@ -482,7 +523,8 @@ int bytevectoreq(int *d0, int *d1) {
 int *subbytevector(int *d0, int from, int to) {
   int n = to-from, *d1; unsigned char *s0, *s1; assert(d0);
   assert(0 <= from && from <= to && to <= d0[0]); 
-  d1 = mallocbvdata(n); d1[0] = n; d1[1] = d0[1]; 
+  d1 = mallocbvdata(n); d1[0] = n;
+  d1[1] = 0; /* [cco] bytes, whatever d0 holds: n need not be a multiple of its element size */
   s0 = bvdatabytes(d0); s1 = bvdatabytes(d1); 
   memcpy(s1, s0+from, n); return d1;
 }
@@ -674,6 +716,29 @@ static void tifree(tifile_t *tp) {
   assert(tp); cbfini(&tp->cb); ffree(tp->fp); free(tp); 
 }
 
+/* fgets into buf of n bytes; answers the number of bytes read, 0 at eof [cco] */
+/* a line may contain a null, so strlen won't do: buf is filled with newlines, and the */
+/* first one found is a newline from fp if a null follows it, and a filler otherwise */
+static size_t fgetsn(char *buf, int n, FILE *fp) {
+  char *p; memset(buf, '\n', n);
+  if (!fgets(buf, n, fp)) return 0;
+  p = memchr(buf, '\n', n);
+  if (!p) return n-1; /* the null is the last byte */
+  if (p < buf+n-1 && p[1] == 0) return p+1-buf;
+  return p-1-buf; /* eof after a null, which is before the filler */
+}
+
+/* [cco] sdata of the line at *ps, where the buffer ends at e; *ps is moved past the line */
+/* a line ends with a linefeed, a return, or a return and a linefeed (R7RS 6.13.2) */
+static int *nextline(char **ps, char *e) {
+  char *s = *ps, *t = memchr(s, '\n', e-s), *cr; int *d;
+  if (!t) t = e;
+  if ((cr = memchr(s, '\r', t-s)) != NULL) t = cr;
+  d = newsdatan(s, (int)(t-s));
+  if (t < e && *t++ == '\r' && t < e && *t == '\n') ++t;
+  *ps = t; return d;
+}
+
 static int tigetch(tifile_t *tp) {
   int c; retry: c = unextc_check(tp->next); 
   if (c != 0 || tp->next <= tp->cb.fill) return c; 
@@ -682,11 +747,11 @@ static int tigetch(tifile_t *tp) {
     return EOF; 
   } else { /* refill with next line from fp */
     cbuf_t *pcb = cbclear(&tp->cb); FILE *fp = tp->fp; 
-    char *line = fgets(cballoc(pcb, 256), 256, fp);
-    if (!line) { cbclear(pcb); tp->flags |= TIF_EOF; }
+    char *line = cballoc(pcb, 256); size_t len = fgetsn(line, 256, fp);
+    if (!len) { cbclear(pcb); tp->flags |= TIF_EOF; }
     else { /* manually add the rest of the line */
-      size_t len = strlen(line); pcb->fill = pcb->buf + len;
-      if (len > 0 && line[len-1] != '\n') {
+      pcb->fill = pcb->buf + len;
+      if (line[len-1] != '\n') {
         do { c = getc(fp); if (c == EOF) break; cbputc(c, pcb); } while (c != '\n');
         if (c == EOF) tp->flags |= TIF_EOF;
       }
@@ -711,18 +776,15 @@ static int tictl(ctlop_t op, tifile_t *tp, ...) {
       return 0;
     } break;
     case CTLOP_RDLN: {
-      va_list args; int c, n, **pd;
+      va_list args; int c, **pd;
       va_start(args, tp); 
       pd = va_arg(args, int **);
       c = tigetch(tp);
       if (c == EOF) {
         *pd = NULL;
       } else {
-        char *s; tiungetch(c, tp);
-        s = tp->next; n = (int)(tp->cb.fill - s);
-        if (n > 0 && s[n-1] == '\n') --n;
-        *pd = newsdatan(s, n);
-        tp->next = tp->cb.fill;
+        tiungetch(c, tp);
+        *pd = nextline(&tp->next, tp->cb.fill);
       }  
       va_end(args);
       return 0;
@@ -758,18 +820,27 @@ static int sigetch(sifile_t *fp) {
   if (fp->p >= fp->e) return EOF; c = unextc(fp->p); return c; }
 
 static int siungetch(int c, sifile_t *fp) {
-  assert(fp && fp->p); --(fp->p); assert(c == *(fp->p)); return c; }
+  char buf[4]; /* uencode gives the length c occupies, in both builds */
+#ifndef NDEBUG
+  const char *p;
+#endif
+  assert(fp && fp->p);
+  /* mirror unextc: step back over the whole encoding of c, as uungetch does
+   * for buffered ports.  sigetch uses the unchecked decoder, so c is never
+   * the 0xFFFD that uungetch has to special-case. [cco] */
+  fp->p -= uencode(buf, c);
+  assert((p = fp->p, unextc(p) == c && p == fp->p + uencode(buf, c)));
+  return c; }
 
 static int sictl(ctlop_t op, sifile_t *sp, ...) {
   switch (op) {
     case CTLOP_RDLN: {
       va_list args; int **pd; va_start(args, sp); 
       pd = va_arg(args, int **);
-      if (*(sp->p) == 0) *pd = NULL;
+      if (sp->p >= sp->e) *pd = NULL;
       else {
-        const char *s = strchr(sp->p, '\n');
-        if (s) { *pd = newsdatan(sp->p, (int)(s-sp->p)); sp->p = s+1; }
-        else { *pd = newsdata(sp->p); sp->p += strlen(sp->p); }
+        char *s = (char *)sp->p;
+        *pd = nextline(&s, (char *)sp->e); sp->p = s;
       }  
       va_end(args);
       return 0;
@@ -943,7 +1014,7 @@ cxtype_port_t cxt_port_types[PORTTYPES_MAX] = {
     (int (*)(void*))nogetch, (int (*)(int, void*))noungetch,
     (int (*)(int, void*))noputch, (int (*)(ctlop_t, void *, ...))noctl },
 #define IPORT_FILE_PTINDEX       1
-  { "file-input-port", (void (*)(void*))tifree, SPT_INPUT,
+  { "file-input-port", (void (*)(void*))tifree, SPT_INPUT|SPT_TEXT,
     (int (*)(void*))tigetch, (int (*)(int, void*))tiungetch,
     (int (*)(int, void*))noputch, (int (*)(ctlop_t, void *, ...))tictl },
 #define IPORT_BYTEFILE_PTINDEX   2
@@ -951,7 +1022,7 @@ cxtype_port_t cxt_port_types[PORTTYPES_MAX] = {
     (int (*)(void*))(fgetc), (int (*)(int, void*))(ungetc),
     (int (*)(int, void*))noputch, (int (*)(ctlop_t, void *, ...))bfctl },
 #define IPORT_STRING_PTINDEX     3
-  { "string-input-port", (void (*)(void*))sifree, SPT_INPUT,
+  { "string-input-port", (void (*)(void*))sifree, SPT_INPUT|SPT_TEXT,
     (int (*)(void*))sigetch, (int (*)(int, void*))siungetch,
     (int (*)(int, void*))noputch, (int (*)(ctlop_t, void *, ...))sictl },
 #define IPORT_BYTEVECTOR_PTINDEX 4
@@ -963,7 +1034,7 @@ cxtype_port_t cxt_port_types[PORTTYPES_MAX] = {
     (int (*)(void*))nogetch, (int (*)(int, void*))noungetch,
     (int (*)(int, void*))noputch, (int (*)(ctlop_t, void *, ...))noctl },
 #define OPORT_FILE_PTINDEX       6
-  { "file-output-port", ffree, SPT_OUTPUT,
+  { "file-output-port", ffree, SPT_OUTPUT|SPT_TEXT,
     (int (*)(void*))nogetch, (int (*)(int, void*))noungetch,
     (int (*)(int, void*))(ufputc), (int (*)(ctlop_t, void *, ...))fctl },
 #define OPORT_BYTEFILE_PTINDEX   7
@@ -971,7 +1042,7 @@ cxtype_port_t cxt_port_types[PORTTYPES_MAX] = {
     (int (*)(void*))nogetch, (int (*)(int, void*))noungetch,
     (int (*)(int, void*))(fputc), (int (*)(ctlop_t, void *, ...))bfctl },
 #define OPORT_STRING_PTINDEX     8
-  { "string-output-port", (void (*)(void*))freecb, SPT_OUTPUT,
+  { "string-output-port", (void (*)(void*))freecb, SPT_OUTPUT|SPT_TEXT,
     (int (*)(void*))nogetch, (int (*)(int, void*))noungetch,
     (int (*)(int, void*))ucbputc, (int (*)(ctlop_t, void *, ...))noctl },
 #define OPORT_BYTEVECTOR_PTINDEX 9
@@ -980,11 +1051,11 @@ cxtype_port_t cxt_port_types[PORTTYPES_MAX] = {
     (int (*)(int, void*))cbputc, (int (*)(ctlop_t, void *, ...))bvoctl },
 #ifdef OPT_ENHTTY /* + tty */
 #define IPORT_TTY_PTINDEX 10
-  { "tty-input-port", (void (*)(void*))ttfree, SPT_INPUT,
+  { "tty-input-port", (void (*)(void*))ttfree, SPT_INPUT|SPT_TEXT,
     (int (*)(void*))ttgetch, (int (*)(int, void*))ttungetch,
     (int (*)(int, void*))noputch, (int (*)(ctlop_t, void *, ...))ttctl },
 #define OPORT_TTY_PTINDEX 11
-  { "tty-output-port", (void (*)(void*))ttfree, SPT_OUTPUT,
+  { "tty-output-port", (void (*)(void*))ttfree, SPT_OUTPUT|SPT_TEXT,
     (int (*)(void*))nogetch, (int (*)(int, void*))noungetch,
     (int (*)(int, void*))ttputch, (int (*)(ctlop_t, void *, ...))ttctl },
 #endif
@@ -1018,14 +1089,16 @@ static stab_t *stabfree(stab_t *p) {
   if (p) { free(p->v); free(p->r); free(p); }
   return NULL; 
 }
-static int stabnew(obj o, stab_t *p, int circ) {
+/* [cco] *pwas answers "was there and unmarked", i.e. still on the path -- notes.md [40] */
+static int stabnew(obj o, stab_t *p, int circ, int *pwas) {
+  if (pwas) *pwas = 0;
   if (!o || notaptr(o) || notobjptr(o) || (circ && isaptr(objptr_from_obj(o)[-1]))) return 0;
   /* a closure is opaque; cell 0 is payload in an PACKED_MTAG block, not a tag */
   else if (circ && obj_is_blkhdr(objptr_from_obj(o)[-1], CLOSURE_MTAG)) return 0;
   else { /* v[i] is 0 or heap obj, possibly with lower bit set if it's not new */
     unsigned long h = (unsigned long)o; size_t sz = p->sz, i, j;
     for (i = h & (sz-1); p->v[i]; i = (i-1) & (sz-1))
-      if ((p->v[i] & ~1) == o) { p->v[i] |= 1; return 0; }
+      if ((p->v[i] & ~1) == o) { if (pwas && !(p->v[i] & 1)) *pwas = 1; p->v[i] |= 1; return 0; }
     if (p->u == p->maxu) { /* rehash */
       size_t nsz = sz * 2; obj *nv = cxm_cknull(calloc(nsz, sizeof(obj)), "stabnew");
       for (i = 0; i < sz; ++i) if (p->v[i] & ~1) {
@@ -1053,28 +1126,39 @@ static void stabpushp(obj o, stab_t *p) {
 static void stabpopp(stab_t *p) {
   obj *r = p->r; assert(r && r[0] > 0); r[0] -= 1;
 }
-static void stabcircular(obj o, stab_t *p) {
-  tail: if (stabnew(o, p, 1)) {
+/* [cco] how deep the four car-direction walks go; a block's last slot is a loop in all
+ * four, so length and width cost nothing and only nesting counts -- notes.md [32] */
+#ifndef CX_MAX_DEPTH            /* [cco] lower it for a target with less stack */
+#define CX_MAX_DEPTH 4096
+#endif
+
+/* [cco] answers 1 if it stopped short; circular? needs that, the printer does not -- notes.md [32] */
+static int stabcircular(obj o, stab_t *p, int d) {
+  int deep = 0, onpath = 0;
+  if (d >= CX_MAX_DEPTH) return 1;
+  tail: if (stabnew(o, p, 1, &onpath)) {
     obj *op = objptr_from_obj(o), fo = op[-1];
     if (notaptr(fo)) { 
       obj *fop = op + size_from_obj(fo);
-      stabpushp(0, p); while (op+1 < fop) stabcircular(*op++, p); stabpopp(p); 
+      stabpushp(0, p); while (op+1 < fop) deep |= stabcircular(*op++, p, d+1); stabpopp(p); 
       if (op+1 == fop) { stabpushp(o, p); o = *op; goto tail; }
     } 
-  } else {
+  } else { /* [cco] o's chain stays in the table when o is on the path -- notes.md [40] */
     obj *r = p->r; if (r) {
       obj *op = r+2, *fop = op+r[0];
-      while (fop > op && fop[-1] != 0) stabdelifu(*--fop, p); 
+      while (fop > op && fop[-1] != 0) { --fop; if (!onpath) stabdelifu(*fop, p); }
       r[0] = fop - op;
     }
   }
+  return deep;
 }
-static void stabshared(obj o, stab_t *p) {
-  tail: if (stabnew(o, p, 0)) {
+static void stabshared(obj o, stab_t *p, int d) {
+  if (d >= CX_MAX_DEPTH) return; /* [cco] as stabcircular above */
+  tail: if (stabnew(o, p, 0, NULL)) {
     obj *op = objptr_from_obj(o), fo = op[-1];
     if (notaptr(fo)) { 
       obj *fop = op + size_from_obj(fo); 
-      while (op+1 < fop) stabshared(*op++, p);
+      while (op+1 < fop) stabshared(*op++, p, d+1);
       if (op+1 == fop) { o = *op; goto tail; }
     } 
   }
@@ -1107,17 +1191,24 @@ static long stabref(obj o, stab_t *p, int upd) {
     return 0;
   }
 }
+/* [cco] 0 if x and y have just been joined, 1 if they were already, and -1 if stabshared
+ * stopped at its depth limit before it got to one of them -- notes.md [32] */
 static int stabufind(obj x, obj y, stab_t *p) {
-  size_t sz = p->sz, i, ix=0, iy=0; /* bogus 0 inits to silence gcc */ obj *r = p->r;
-  for (i = (unsigned long)x & (sz-1); p->v[i]; i = (i-1) & (sz-1)) if ((p->v[i] & ~1) == x) { ix = i; break; }
-  for (i = ix; r[i] >= 0; ) i = (size_t)r[i]; if (i != ix) ix = (size_t)(r[ix] = i);  
-  for (i = (unsigned long)y & (sz-1); p->v[i]; i = (i-1) & (sz-1)) if ((p->v[i] & ~1) == y) { iy = i; break; }
-  for (i = iy; r[i] >= 0; ) i = (size_t)r[i]; if (i != iy) iy = (size_t)(r[iy] = i);
+  size_t sz = p->sz, i, ix, iy; obj *r = p->r;
+  for (i = (unsigned long)x & (sz-1); p->v[i]; i = (i-1) & (sz-1)) if ((p->v[i] & ~1) == x) break;
+  if (!p->v[i]) return -1;
+  for (ix = i; r[i] >= 0; ) i = (size_t)r[i]; if (i != ix) ix = (size_t)(r[ix] = i);  
+  for (i = (unsigned long)y & (sz-1); p->v[i]; i = (i-1) & (sz-1)) if ((p->v[i] & ~1) == y) break;
+  if (!p->v[i]) return -1;
+  for (iy = i; r[i] >= 0; ) i = (size_t)r[i]; if (i != iy) iy = (size_t)(r[iy] = i);
   if (ix == iy) return 1; /* same class, assumed to be equal */ 
   if (r[ix] < r[iy]) { r[ix] += r[iy]; r[iy] = ix; } else { r[iy] += r[ix]; r[ix] = iy; } return 0;
 }
-static int stabequal(obj x, obj y, stab_t *p) {
-  obj h; int i, n; loop: if (x == y) return 1;
+/* [cco] -1 unknown, 0 not equal, 1 equal -- notes.md [32] */
+static int stabequal(obj x, obj y, stab_t *p, int d) {
+  obj h; int i, n, res;
+  if (d >= CX_MAX_DEPTH) return -1;
+  loop: if (x == y) return 1;
   if (!x || !y || notaptr(x) || notaptr(y) || notobjptr(x) || notobjptr(y)) return 0;
   if ((h = objptr_from_obj(x)[-1]) != objptr_from_obj(y)[-1]) return 0;
 #ifdef FLONUMS_BOXED
@@ -1129,6 +1220,9 @@ static int stabequal(obj x, obj y, stab_t *p) {
 #endif
   if (h == (obj)STRING_NTAG) return sdatacmp(string_data(x), string_data(y)) == 0;
   if (h == (obj)BYTEVECTOR_NTAG) return bytevectoreq(bytevector_data(x), bytevector_data(y));
+  /* [cco] R7RS 6.1: equal? answers as eqv? for procedures, and x == y is settled above,
+   * so two distinct closures are unequal however their captures compare -- notes.md [31] */
+  if (obj_is_blkhdr(h, CLOSURE_MTAG)) return 0;
   if (isaptr(h)) return 0;
   n = size_from_obj(h);
   /* a cell-less block, such as #(), is settled by the headers alone */
@@ -1136,8 +1230,11 @@ static int stabequal(obj x, obj y, stab_t *p) {
   /* cell 0 is the descriptor in an R block, and payload in any other kind */
   i = obj_is_blkhdr(h, TYPED_MTAG) ? 1 : 0;
   if (i && block_ref(x, 0) != block_ref(y, 0)) return 0;
-  if (stabufind(x, y, p)) return 1; /* seen before and decided to be equal */
-  for (; i < n-1; ++i) if (!stabequal(block_ref(x, i), block_ref(y, i), p)) return 0;
+  if ((res = stabufind(x, y, p)) != 0) return res; /* seen before and decided to be equal, or unknown */
+  for (; i < n-1; ++i) {
+    res = stabequal(block_ref(x, i), block_ref(y, i), p, d+1);
+    if (res <= 0) return res; /* 0 settles it, -1 means nothing below can settle it */
+  }
   if (i == n-1) { x = block_ref(x, i); y = block_ref(y, i); goto loop; } else return 1;
 }
 static int boundequal(obj x, obj y, int fuel) { /* => remaining fuel or <0 on failure */
@@ -1153,6 +1250,8 @@ static int boundequal(obj x, obj y, int fuel) { /* => remaining fuel or <0 on fa
 #endif
   if (h == (obj)STRING_NTAG) return sdatacmp(string_data(x), string_data(y)) == 0 ? fuel-1 : -1;
   if (h == (obj)BYTEVECTOR_NTAG) return bytevectoreq(bytevector_data(x), bytevector_data(y)) ? fuel-1 : -1;
+  /* [cco] as stabequal; mind the convention -- negative means NOT EQUAL here, not unknown */
+  if (obj_is_blkhdr(h, CLOSURE_MTAG)) return -1;
   if (isaptr(h)) return -1;
   n = size_from_obj(h);
   if (!n) return obj_is_blkhdr(h, TYPED_MTAG) ? -1 : fuel-1; /* #() and the like */
@@ -1165,9 +1264,12 @@ static int boundequal(obj x, obj y, int fuel) { /* => remaining fuel or <0 on fa
 
 /* base predicates */
 
+/* [cco] -1 cannot tell; a cycle found above the cut is still a definite yes */
 int is_circular(obj x) {
   if (!x || notaptr(x) || notobjptr(x)) return 0;
-  else { stab_t *p = staballoc(); stabcircular(x, p); p = stabend(p); stabfree(p); return p != NULL; }
+  else { stab_t *p = staballoc(); int deep = stabcircular(x, p, 0);
+    p = stabend(p); stabfree(p);
+    return p != NULL ? 1 : (deep ? -1 : 0); }
 }
 
 int iseqv(obj x, obj y) {
@@ -1208,92 +1310,89 @@ obj ismemv(obj x, obj l) {
   } return 0;
 }
 
+/* [cco] an element that is not a pair is passed over, here and in isassoc, as assq does */
 obj isassv(obj x, obj l) {
   if (!x || notaptr(x) || notobjptr(x)) {
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l); if (pair_car(p) == x) return p; }
+      { obj p = pair_car(l); if (is_pair(p) && pair_car(p) == x) return p; }
   } else if (is_flonum(x)) {
     flobits_t fx = get_flobits(x); 
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_flonum(y) && fx == get_flobits(y)) return p; }
+      { obj p = pair_car(l), y; if (is_pair(p) && (y = pair_car(p), is_flonum(y)) && fx == get_flobits(y)) return p; }
 #ifdef OPT_TOWER
   } else if (is_bignum(x)) {
     bignum_t *fx = get_bignum(x); 
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_bignum(y) && bneq(fx, get_bignum(y))) return p; }
+      { obj p = pair_car(l), y; if (is_pair(p) && (y = pair_car(p), is_bignum(y)) && bneq(fx, get_bignum(y))) return p; }
   } else if (is_fatnum(x)) {
     fatnum_t *fx = get_fatnum(x); 
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_fatnum(y) && fneqv(fx, get_fatnum(y))) return p; }
+      { obj p = pair_car(l), y; if (is_pair(p) && (y = pair_car(p), is_fatnum(y)) && fneqv(fx, get_fatnum(y))) return p; }
 #endif
   } else { /* for others, assv == assq */
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l); if (pair_car(p) == x) return p; }
+      { obj p = pair_car(l); if (is_pair(p) && pair_car(p) == x) return p; }
   } return 0;
 }
 
+/* [cco] -1 unknown, 0 not equal, 1 equal; boundequal's fuel already bounds its own depth */
 int isequal(obj x, obj y) {
   stab_t *p; obj *r; size_t i; int res = boundequal(x, y, 500);
   if (res != 0) return res > 0; /* small/non-circular/easy */
-  p = staballoc(); stabshared(x, p); stabshared(y, p);
+  p = staballoc(); stabshared(x, p, 0); stabshared(y, p, 0);
   r = p->r = cxm_cknull(calloc(p->sz, sizeof(obj)), "isequal");
   for (i = 0; i < p->sz; ++i) if (p->v[i] & ~1) r[i] = -1; 
-  res = stabequal(x, y, p); stabfree(p); return res;
+  res = stabequal(x, y, p, 0); stabfree(p); return res;
 }
 
-obj ismember(obj x, obj l) {
+/* [cco] -1 unknown, 0 absent, 1 found and left in *pres -- notes.md [32] */
+int ismember(obj x, obj l, obj *pres) {
   if (!x || notaptr(x) || notobjptr(x)) {
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { if (pair_car(l) == x) return l; }
+      { if (pair_car(l) == x) { *pres = l; return 1; } }
   } else if (is_flonum(x)) {
     flobits_t fx = get_flobits(x); 
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj y = pair_car(l); if (is_flonum(y) && fx == get_flobits(y)) return l; }
+      { obj y = pair_car(l); if (is_flonum(y) && fx == get_flobits(y)) { *pres = l; return 1; } }
 #ifdef OPT_TOWER
   } else if (is_bignum(x)) {
     bignum_t *fx = get_bignum(x); 
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj y = pair_car(l); if (is_bignum(y) && bneq(fx, get_bignum(y))) return l; }
+      { obj y = pair_car(l); if (is_bignum(y) && bneq(fx, get_bignum(y))) { *pres = l; return 1; } }
   } else if (is_fatnum(x)) {
     fatnum_t *fx = get_fatnum(x); 
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj y = pair_car(l); if (is_fatnum(y) && fneqv(fx, get_fatnum(y))) return l; }
+      { obj y = pair_car(l); if (is_fatnum(y) && fneqv(fx, get_fatnum(y))) { *pres = l; return 1; } }
 #endif
   } else if (is_string(x)) {
     const int *xd = string_data(x);
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj y = pair_car(l); if (is_string(y) && 0 == sdatacmp(xd, string_data(y))) return l; }
+      { obj y = pair_car(l); if (is_string(y) && 0 == sdatacmp(xd, string_data(y))) { *pres = l; return 1; } }
   } else {
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { if (isequal(pair_car(l), x)) return l; }
+      { int e = isequal(pair_car(l), x);
+        if (e < 0) return -1;
+        if (e) { *pres = l; return 1; } }
   } return 0;
 }
 
-obj isassoc(obj x, obj l) {
-  if (!x || notaptr(x) || notobjptr(x)) {
-    for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l); if (pair_car(p) == x) return p; }
-  } else if (is_flonum(x)) {
-    flobits_t fx = get_flobits(x); 
-    for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_flonum(y) && fx == get_flobits(y)) return p; }
+/* [cco] as ismember above */
+int isassoc(obj x, obj l, obj *pres) {
+  if (!x || notaptr(x) || notobjptr(x) || is_flonum(x)) {
+    obj p = isassv(x, l); if (p) { *pres = p; return 1; }
 #ifdef OPT_TOWER
-  } else if (is_bignum(x)) {
-    bignum_t *fx = get_bignum(x); 
-    for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_bignum(y) && bneq(fx, get_bignum(y))) return p; }
-  } else if (is_fatnum(x)) {
-    fatnum_t *fx = get_fatnum(x); 
-    for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_fatnum(y) && fneqv(fx, get_fatnum(y))) return p; }
+  } else if (is_bignum(x) || is_fatnum(x)) {
+    obj p = isassv(x, l); if (p) { *pres = p; return 1; }
 #endif
   } else if (is_string(x)) {
     const int *xd = string_data(x);
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l), y = pair_car(p); if (is_string(y) && 0 == sdatacmp(xd, string_data(y))) return p; }
+      { obj p = pair_car(l), y; if (is_pair(p) && (y = pair_car(p), is_string(y)) && 0 == sdatacmp(xd, string_data(y))) { *pres = p; return 1; } }
   } else {
     for (; l != null_obj(); l = pair_cdr(l)) 
-      { obj p = pair_car(l); if (isequal(pair_car(p), x)) return p; }
+      { obj p = pair_car(l); int e = is_pair(p) ? isequal(pair_car(p), x) : 0;
+        if (e < 0) return -1;
+        if (e) { *pres = p; return 1; } }
   } return 0;
 }
 
@@ -1401,7 +1500,7 @@ err:
 /* write */
 
 /* internal recursive write procedure */
-typedef struct { stab_t *pst; int disp; cxtype_oport_t *vt; void *pp; } wenv_t;
+typedef struct { stab_t *pst; int disp; int depth; int deep; cxtype_oport_t *vt; void *pp; } wenv_t;
 static void wrc(int c, wenv_t *e) { e->vt->putch(c, e->pp); }
 static void wrs(const char *s, wenv_t *e) {
   cxtype_oport_t *vt = e->vt; void *pp = e->pp;
@@ -1418,7 +1517,28 @@ static void wrd(double d, int prc, wenv_t *e) {
   assert(s == buf);
   wrs(buf, e);
 }
+/* [cco] R7RS 6.13.3: "Symbols that contain non-ASCII characters are escaped
+ * with vertical lines."  This cannot go into cleansymname, which answers for
+ * the READER too, at the in_numsym site: a unicode build's isnumsym consults
+ * uprop and so accepts a non-ASCII letter in an identifier, deliberately, and
+ * calling such a name unclean there would hand the token to strtonum4 and make
+ * it an error.  So the rule lives here, where the bars are decided.  An ascii
+ * build needs no test -- inisub_map is 0 from 0x80 up -- and gets one anyway.
+ * blen is the BYTE span, which is what sdatacspan answers in either build. */
+static int asciisymname(const char *s, int blen)
+{
+  while (blen-- > 0) if ((unsigned char)*s++ >= 0x80) return 0;
+  return 1;
+}
+
+static void wrdatum1(obj o, wenv_t *e);
+/* [cco] past the limit a stub replaces exactly one wrdatum call, so the brackets its
+ * caller opened still close and the rest of the datum prints -- notes.md [32] */
 static void wrdatum(obj o, wenv_t *e) {
+  if (e->depth >= CX_MAX_DEPTH) { e->deep = 1; wrs("###", e); return; }
+  ++e->depth; wrdatum1(o, e); --e->depth;
+}
+static void wrdatum1(obj o, wenv_t *e) {
   long ref;
   tail: ref = stabref(o, e->pst, 1); /* update ref after access */
   if (ref < 0) { char buf[30]; sprintf(buf, "#%ld#", -ref-1); wrs(buf, e); return; }
@@ -1451,7 +1571,7 @@ static void wrdatum(obj o, wenv_t *e) {
   } else if (is_symbol(o)) {
     const int *d = symsdata(get_symbol(o)); int n = sdatacspan(d);
     const char *s = sdatachars(d);
-    if (e->disp || cleansymname(s, n)) wrsn(s, n, e);
+    if (e->disp || (cleansymname(s, n) && asciisymname(s, n))) wrsn(s, n, e);
     else { 
       n = sdatalen(d);
       wrc('|', e);
@@ -1472,9 +1592,21 @@ static void wrdatum(obj o, wenv_t *e) {
   } else if (is_null(o)) {
     wrs("()", e);
   } else if (is_pair(o)) {
+    /* [cco] a labelled tail stays in the spine loop -- notes.md [37] */
+    long extra = 0;
     wrc('(', e); wrdatum(pair_car(o), e);
-    while (is_pair(pair_cdr(o)) && !stabref(pair_cdr(o), e->pst, 0)) { wrc(' ', e); o = pair_cdr(o);  wrdatum(pair_car(o), e); }
-    if (!is_null(pair_cdr(o))) { wrs(" . ", e); wrdatum(pair_cdr(o), e); }
+    for (;;) {
+      obj d = pair_cdr(o); long r;
+      if (!is_pair(d)) { if (!is_null(d)) { wrs(" . ", e); wrdatum(d, e); } break; }
+      r = stabref(d, e->pst, 1); /* 0 when not shared; updates as wrdatum1 would */
+      if (r == 0) { wrc(' ', e); o = d; wrdatum(pair_car(o), e); continue; }
+      wrs(" . ", e);
+      { char buf[30]; sprintf(buf, (r < 0) ? "#%ld#" : "#%ld=", (r < 0) ? -r-1 : r-1); wrs(buf, e); }
+      if (r < 0) break;
+      wrc('(', e); ++extra;
+      o = d; wrdatum(pair_car(o), e);
+    }
+    while (extra-- > 0) wrc(')', e);
     wrc(')', e);
   } else if (is_char(o)) {
     int c = get_char(o);
@@ -1612,21 +1744,27 @@ static void wrdatum(obj o, wenv_t *e) {
 }
 
 /* S-expression writers */
-void oportputsimple(obj x, obj p, int disp) {
+int oportputsimple(obj x, obj p, int disp) {
   wenv_t e; e.pst = NULL; e.disp = disp; e.vt = oportvt(p); e.pp = oportdata(p);
+  e.depth = 0; e.deep = 0;
   wrdatum(x, &e);
+  return e.deep;
 }
-void oportputcircular(obj x, obj p, int disp) {
+int oportputcircular(obj x, obj p, int disp) {
   wenv_t e; e.pst = staballoc(); e.disp = disp; e.vt = oportvt(p); e.pp = oportdata(p);
-  stabcircular(x, e.pst); e.pst = stabend(e.pst);
+  e.depth = 0; e.deep = 0;
+  stabcircular(x, e.pst, 0); e.pst = stabend(e.pst);
   wrdatum(x, &e);
   stabfree(e.pst);
+  return e.deep;
 }
-void oportputshared(obj x, obj p, int disp) {
+int oportputshared(obj x, obj p, int disp) {
   wenv_t e; e.pst = staballoc(); e.disp = disp; e.vt = oportvt(p); e.pp = oportdata(p);
-  stabshared(x, e.pst); e.pst = stabend(e.pst);
+  e.depth = 0; e.deep = 0;
+  stabshared(x, e.pst, 0); e.pst = stabend(e.pst);
   wrdatum(x, &e);
   stabfree(e.pst);
+  return e.deep;
 }
 
 
@@ -1768,15 +1906,16 @@ double po2b_atod(const char *s, char **endp, unsigned bbits)
 /* buffer must handle the worst-case scenario (binary, right before f->g switch) */
 #define GN_BUFSIZE (DBL_MANT_DIG + GN_DIG_MAX + 32)
 
-static int gn_digit(int x) { return (char)(x < 10 ? ('0' + x) : ('A' + (x - 10))); }
+/* [cco] upper case only in mode 'a', which is where SRFI 270 goes -- notes.md [39] */
+static int gn_digit(int x, int uc) { return (char)(x < 10 ? ('0' + x) : ((uc ? 'A' : 'a') + (x - 10))); }
 
 /* render the exponent in a specific radix (2 to 16) */
-static char *render_exp(long val, unsigned radix, char *out) 
+static char *render_exp(long val, unsigned radix, char *out, int uc) 
 {
   char tmp[64];
   int i = 0, j = 0, neg = 0;
   if (val < 0) { neg = 1; val = -val; }
-  do { tmp[i++] = gn_digit(val % radix); val /= radix; } while (val > 0);
+  do { tmp[i++] = gn_digit(val % radix, uc); val /= radix; } while (val > 0);
   if (neg) out[j++] = '-';
   while (i > 0) out[j++] = tmp[--i];
   out[j] = '\0';
@@ -1792,6 +1931,7 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
 {
   double f, adj;
   int neg, e, rem, i, pos, ndig;
+  int uc = (mode == 'a'); /* [cco] the case SRFI 270 wants */
   unsigned base = 1 << bbits;
   int dig[GN_DIG_MAX], last_nz;
   int len_std, len_shift, shift, fixed;
@@ -1922,7 +2062,7 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
   } else {
     /* 'e' format uses base-radix exponent */
     long base_exp = bin_exp_at_dot / (long)bbits;
-    render_exp(base_exp, base, val_part); /* does not print '+' */
+    render_exp(base_exp, base, val_part, uc); /* does not print '+' */
     strcpy(exp_part + 1, val_part);
   }
 
@@ -1952,7 +2092,7 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
   if (fixed) {
     if (shift >= 0) {
       for (i = 0; i <= shift || i <= last_nz; i++) {
-        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0);
+        buf[pos++] = gn_digit(i < GN_DIG_MAX ? dig[i] : 0, uc);
         if (i == shift) buf[pos++] = '.';
       }
       if (buf[pos-1] == '.') buf[pos++] = '0';
@@ -1960,14 +2100,14 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
       int abs_shift = -shift;
       buf[pos++] = '0'; buf[pos++] = '.';
       for (i = 0; i < abs_shift - 1; i++) buf[pos++] = '0';
-      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 0; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
   } else {
-    buf[pos++] = gn_digit(dig[0]);
+    buf[pos++] = gn_digit(dig[0], uc);
     if (last_nz > 0) {
       buf[pos++] = '.';
-      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i]);
+      for (i = 1; i <= last_nz; i++) buf[pos++] = gn_digit(dig[i], uc);
     }
     buf[pos] = '\0';
     strcat(buf, exp_part);
@@ -1979,6 +2119,15 @@ char *po2b_dtoa(double x, char *buf, size_t buflen, unsigned bbits, int echar, i
 
 /* double <-> string conversions */
 
+/* [cco] strtod for decimal digits only: it also takes blanks, hex and the names of infinities and nans */
+double strtodec(const char *str, char **ep)
+{
+  const char *s = str; if (*s == '+' || *s == '-') ++s;
+  if (*s != '.' && (*s < '0' || *s > '9')) { *ep = (char *)str; return 0.0; }
+  if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) { *ep = (char *)str; return 0.0; }
+  return strtod(str, ep);
+}
+
 /* clears errno and sets it to EDOM or ERANGE on error */
 double strtodn(const char *str, int radix, char **ep)
 {
@@ -1987,7 +2136,7 @@ double strtodn(const char *str, int radix, char **ep)
     case 2:  x = po2b_atod(str, &e, 1); break;
     case 4:  x = po2b_atod(str, &e, 2); break;
     case 8:  x = po2b_atod(str, &e, 3); break;
-    case 10: x = strtod(str, &e); break;
+    case 10: x = strtodec(str, &e); break;
     case 16: x = po2b_atod(str, &e, 4); break;
     default: x = HUGE_VAL-HUGE_VAL; assert(0);
   }
@@ -2041,14 +2190,15 @@ numt_t strtoreal(nump_t *zp, const char *str, char **endp, int radix)
 {
   const char *s = str, *e = NULL, *inex = NULL;
   int forceie = 0; /* -1=#i 1=#e */
+  int gotradix = 0; /* one of each kind, either order; a repeat is not a number */
   for (; s[0] == '#'; s += 2) {
     switch (s[1]) {
-      case 'b': case 'B': radix = 2; break;
-      case 'o': case 'O': radix = 8; break;
-      case 'd': case 'D': radix = 10; break;
-      case 'x': case 'X': radix = 16; break;
-      case 'e': case 'E': forceie = 1; break;
-      case 'i': case 'I': forceie = -1; break;
+      case 'b': case 'B': if (gotradix) goto err; gotradix = 1; radix = 2; break;
+      case 'o': case 'O': if (gotradix) goto err; gotradix = 1; radix = 8; break;
+      case 'd': case 'D': if (gotradix) goto err; gotradix = 1; radix = 10; break;
+      case 'x': case 'X': if (gotradix) goto err; gotradix = 1; radix = 16; break;
+      case 'e': case 'E': if (forceie) goto err; forceie = 1; break;
+      case 'i': case 'I': if (forceie) goto err; forceie = -1; break;
       default: goto err;
     }
   }
@@ -2111,8 +2261,7 @@ int dnsignless(double x)
 /* measure max. size of the buffer needed for printing */
 size_t dnfmtsize(int radix, int prc)
 {
-  assert(radix == 2 || radix == 4 || radix == 8 || radix == 10 || radix == 16);
-  /* prc will be clamped so as not to overflow buffer sizes below */
+  /* prc will be clamped so as not to overflow buffer sizes below; dntostr refuses other radices */
   if (radix == 10) return DN_DEC_BUFSIZE; /* estimated up */
   else return DN_MAX_BUFSIZE; /* largest of 2/8/16 estimated up */
 }
@@ -2139,8 +2288,9 @@ char *dntostr(char *buf, size_t len, double x, int radix, int mode, int prc)
       else if (mode == 'e' || mode == 'a') sprintf(buf, "%.*e", prc, x);
       else if (gotprc) sprintf(buf, "%.*g", prc, x);
       else { /* compatibility with sloppy old skint that used %.16g */
-        sprintf(buf, "%.*g", DBL_DECIMAL_DIG-1, x); /* fine as it was? */
-        if (strtod(buf, NULL) != x) sprintf(buf, "%.*g", DBL_DECIMAL_DIG, x); 
+        /* [cco] 15 digits, or as many more as it takes to read back as x -- notes.md [45] */
+        prc = (ax < DBL_MIN) ? 1 : DBL_DIG;
+        do sprintf(buf, "%.*g", prc, x); while (prc++ < DBL_DECIMAL_DIG && strtod(buf, NULL) != x);
       }
       for (s = buf; *s != 0; ++s) { if (*s == '.' || *s == 'e') break; }
       if (*s == '.' || *s == 'e') {

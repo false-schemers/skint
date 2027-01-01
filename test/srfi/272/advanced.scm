@@ -1,5 +1,5 @@
 (import (srfi 272 advanced))
-(import (scheme base) (scheme read) (scheme write))
+(import (scheme base) (scheme read) (scheme write) (scheme file))
 (import (only (skint print) print-width))
 (import (only (skint) make-numvector numvector-set!))
 (include "../test.scm")
@@ -81,5 +81,200 @@
   (test #t (roundtrips? 7))
   (test #t (roundtrips? 14))
   (test #t (roundtrips? 15)))
+
+;; ------------------------------------------------------- internal comments
+
+(define l1 '(b 1))
+(define l2 '(c 2))
+(define (deco . l) ; object, its comments, ...
+  (lambda (x)
+    (let loop ((l l))
+      (cond ((null? l) #f) ((eq? (car l) x) (cadr l)) (else (loop (cddr l)))))))
+
+; a line is broken around a comment, even if everything fits
+(test "(a (b 1) ; x\n   (c 2))\n"
+  (printed (list 'a l1 l2) pp-decorate (deco l1 '("; x"))))
+(test "(a (b 1)\n   ; y\n   (c 2))\n"
+  (printed (list 'a l1 l2) pp-decorate (deco l2 '(#f "; y"))))
+(test "(a\n  ; y\n  (b 1) (c 2))\n"
+  (printed (list 'a l1 l2) pp-decorate (deco l1 '(#f "; y"))))
+(test "(define x\n  ; y\n  (b 1)\n  (c 2))\n"
+  (printed (list 'define 'x l1 l2) pp-decorate (deco l1 '(#f "; y"))))
+(test "(cond\n  ((b 1) ; x\n   (c 2)))\n"
+  (printed `(cond (,l1 ,l2)) pp-decorate (deco l1 '("; x"))))
+(test "#((b 1) ; x\n  (c 2))\n"
+  (printed (vector l1 l2) pp-decorate (deco l1 '("; x"))))
+(test "((b 1) ; x\n . a)\n"
+  (printed (cons l1 'a) pp-decorate (deco l1 '("; x"))))
+
+; comment on the line of an operator does not move its arguments
+(test "(if ; x\n    (b 1)\n    (c 2))\n"
+  (printed (list 'if l1 l2) pp-decorate (deco 'if '("; x"))))
+(test "(or ; x\n    (b 1) (c 2))\n"
+  (printed (list 'or l1 l2) pp-decorate (deco 'or '("; x"))))
+(test "(if\n  ; x\n  (b 1)\n  (c 2))\n"
+  (printed (list 'if l1 l2) pp-decorate (deco l1 '(#f "; x"))))
+
+; closing parens go before the comment of the last element
+(test "(a (d (c 2))) ; y\n"
+  (printed (list 'a (list 'd l2)) pp-decorate (deco l2 '("; y"))))
+(test "(a (d (c 2)) ; y\n   (b 1))\n"
+  (printed (list 'a (list 'd l2) l1) pp-decorate (deco l2 '("; y"))))
+(let ((l3 (list 'd l2)))
+  (test "(a (d (c 2)) ; y\n   ; z\n   (b 1))\n"
+    (printed (list 'a l3 l1) pp-decorate (deco l2 '("; y") l3 '("; z")))))
+
+; comments of a quoted datum belong to the whole
+(test "(a\n  ; y\n  '(b 1) ; x\n  (c 2))\n"
+  (printed `(a ',l1 ,l2) pp-decorate (deco l1 '("; x" "; y"))))
+
+; shared parts keep their comments, and show them once
+(test "(a #0=(b 1) ; x\n   #0# (c 2))\n"
+  (printed (list 'a l1 l1 l2) pp-graph #t pp-decorate (deco l1 '("; x"))))
+
+; comments of atoms are found by the pairs that hold them; the first procedure
+; is not called for atoms then
+(define (deco/atoms ld . l) ; decorator for the rest, cell, its comments, ...
+  (cons (lambda (x) (if (symbol? x) (error "atom" x) (ld x))) (apply deco l)))
+(let ((x (list 'a 'b 'b 'c)))
+  (test "(a b ; x\n   b c)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cdr x) '("; x"))))
+  (test "(a b\n   ; x\n   b c)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cddr x) '(#f "; x"))))
+  (test "(a b b c) ; x\n"
+    (printed x pp-decorate (deco/atoms (deco) (cdddr x) '("; x"))))
+  (test "(#0=(b 1) #0# a b ; x\n  b c)\n" ; cells are copied here
+    (printed (cons l1 (cons l1 x)) pp-graph #t
+      pp-decorate (deco/atoms (deco) (cdr x) '("; x")))))
+(test-error (printed '(a) pp-decorate (cons (deco) 1)))
+
+; same for all objects printed by hooks as atoms, unless they can be labeled
+(define-record-type <thing> (make-thing name) thing? (name thing-name))
+(define (thing-hooks sh?)
+  (add-pp-hook (pp-hooks) thing?
+    (atom-pp-hook sh? (lambda (x) (string-length (thing-name x)))
+      (lambda (x radix) (list 'number (thing-name x))))))
+(let* ((t (make-thing "<t>")) (x (list 'a t 'b)))
+  (define (no-things x) (if (thing? x) (error "atom" x) #f))
+  (test "(a <t> ; x\n   b)\n"
+    (printed x pp-hooks (thing-hooks #f)
+      pp-decorate (cons no-things (deco (cdr x) '("; x")))))
+  (test "(a <t> ; x\n   b)\n"
+    (printed x pp-hooks (thing-hooks #t)
+      pp-decorate (cons (deco t '("; x")) (lambda (x) #f)))))
+
+; read macros defined by hooks do not change the way their elements are printed
+(let* ((mac (lambda (x) (make-thing x)))
+       (hs (add-pp-hook (pp-hooks) thing? (rmac-pp-hook "#;" thing-name mac)))
+       (x (mac '(if (aaaa) (bbbb) (cccc)))))
+  (test "(f #;(if (aaaa) (bbbb) (cccc)))\n" (printed (list 'f x) pp-hooks hs pp-code #t))
+  (test "#;(if (aaaa)\n      (bbbb)\n      (cccc))\n"
+    (printed x pp-hooks hs pp-code #t pp-width 20 pp-miser-width #f))
+  (test "'(#;a `(b ,#;c))\n"
+    (printed (list 'quote (list (mac 'a) (list 'quasiquote (list 'b (list 'unquote (mac 'c))))))
+      pp-hooks hs pp-code #t)))
+
+; registry of hooks: hook objects, #t for tests that return hooks, #f to remove
+(let* ((t (make-thing "abc")) (hs0 (pp-hooks))
+       (hook (lambda (s) (atom-pp-hook #f (lambda (x) (string-length s)) (lambda (x r) (list s)))))
+       (h1 (hook "<1>")) (h2 (hook "<2>"))
+       (test2 (lambda (x) (and (thing? x) h2)))
+       (hs1 (add-pp-hook hs0 thing? h1)) (hs2 (add-pp-hook hs1 test2 #t)))
+  (define (show hs) (printed t pp-hooks hs))
+  (test "<1>\n" (show hs1))
+  (test "<2>\n" (show hs2)) ; new ones are tested first
+  (test #t (eq? h1 (lookup-pp-hook hs2 thing?)))
+  (test #t (lookup-pp-hook hs2 test2))
+  (test #f (lookup-pp-hook hs1 test2)) ; not modified
+  (test "<1>\n" (show (add-pp-hook hs2 test2 #f)))
+  (test #f (lookup-pp-hook (add-pp-hook hs2 test2 #f) test2))
+  (test "<2>\n" (show (add-pp-hook hs2 thing? h2)))
+  (test "<2>\n" (show (add-pp-hook (add-pp-hook hs2 thing? #f) test2 #t)))
+  (test #t (equal? hs1 (add-pp-hook hs1 test2 #f))) ; nothing to remove
+  (test-error (add-pp-hook hs0 thing? 42))
+  ; the global one
+  (pretty-hook thing? h1)
+  (test #t (eq? h1 (pretty-hook thing?)))
+  (test "<1>\n" (printed t))
+  (pretty-hook test2 #t)
+  (test #t (pretty-hook test2))
+  (test "<2>\n" (printed t))
+  (pretty-hook test2 #f)
+  (test #f (pretty-hook test2))
+  (test "<1>\n" (printed t))
+  (pretty-hook thing? #f)
+  (test #f (pretty-hook thing?))
+  (test #t (equal? hs0 (pp-hooks))))
+; same for styles
+(let ((ss (add-pp-style (pp-styles) 'foo '(_ e . body))))
+  (test #t (equal? ss (add-pp-style ss 'no-such-style #f)))
+  (test #f (lookup-pp-style (add-pp-style (add-pp-style ss 'no-such-style #f) 'foo #f) 'foo)))
+
+; colors that come from hooks are used outside of colored regions only
+(define (tags sc start?)
+  (if start? (string-append "<" (symbol->string sc) ">") "</>"))
+(let ((t (make-thing "42")))
+  (test "(f <number>42</> <number>1</>)\n"
+    (printed (list 'f t 1) pp-code #t pp-color tags pp-hooks (thing-hooks #f)))
+  (test "<literal>'(42</> <literal>1</> <literal>a)</>\n"
+    (printed (list 'quote (list t 1 'a)) pp-code #t pp-color tags pp-hooks (thing-hooks #f))))
+
+; there is no notation to keep here
+(test "(255 1.5)\n" (printed '(255 1.5) pp-radix #t))
+(test "255\n" (parameterize ((pp-radix #t)) (printed 255)))
+(test-error (printed 255 pp-radix 'hex))
+
+; what fits without comments stays on the same line
+(let* ((hd (list 'f 'a 'b)) (x (list 'define hd 'b)))
+  (test "(define (f a ; x\n          b)\n  b)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cdr hd) '("; x"))))
+  (test "(define (f a b) ; x\n  b)\n"
+    (printed x pp-decorate (deco/atoms (deco) (cddr hd) '("; x")))))
+(test "(let ((b 1) ; x\n      (c 2))\n  a)\n"
+  (printed (list 'let (list l1 l2) 'a) pp-decorate (deco l1 '("; x"))))
+
+; no place for comments
+(test "(a (b 1) (c 2))"
+  (printed (list 'a l1 l2) pp-pretty #f pp-decorate (deco l1 '("; x"))))
+(test "(a (b 1))"
+  (printed (list 'a l1) pp-newline #f pp-decorate (deco l1 '("; x"))))
+
+;; -------------------------------------------------------------- odd shapes
+
+; an atom where the style of the form expects a list
+(test "(guard \"x\")\n" (printed '(guard "x")))
+(test "(guard #(1 2) y)\n" (printed '(guard #(1 2) y)))
+(test "(guard () y)\n" (printed '(guard () y)))
+
+; empty vector next to shared parts and cycles
+(test "(#0=(b 1) #0# #())\n" (printed (list l1 l1 (vector)) pp-graph #t))
+(test "#0=(1 #() . #0#)\n"
+  (printed (let ((x (list 1 (vector)))) (set-cdr! (cdr x) x) x)))
+
+; long lists of formals are aligned after the paren, and definition heads
+; use standard indent, like applications
+(test "(lambda\n  (alpha beta gamma\n   delta epsilon)\n  (bar))\n"
+  (printed '(lambda (alpha beta gamma delta epsilon) (bar)) pp-width 24))
+(test "(define\n  (foo alpha beta gamma\n    delta epsilon)\n  (bar))\n"
+  (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 24))
+(test "(define\n   (foo alpha beta gamma\n      delta epsilon)\n   (bar))\n"
+  (printed '(define (foo alpha beta gamma delta epsilon) (bar)) pp-width 26 pp-tab 2))
+
+; pprint-file applies pp-indent to the whole file: all lines but the first are
+; shifted by it
+(define in-name "272-adv.tmp")
+(define (reprinted s . kv)
+  (let ((op (open-output-string)))
+    (when (file-exists? in-name) (delete-file in-name))
+    (call-with-output-file in-name (lambda (p) (write-string s p)))
+    (parameterize ((current-output-port op)) (apply pprint-file in-name kv))
+    (delete-file in-name)
+    (get-output-string op)))
+(define top-forms "; a\n(define (f alpha beta) (body gamma delta))\n\n; c\n(g) ; d\nh")
+(test top-forms (reprinted top-forms))
+(test "; a\n    (define (f alpha beta)\n      (body gamma delta))\n\n    ; c\n    (g) ; d\n    h"
+  (reprinted top-forms pp-indent 4 pp-width 40))
+(test "(define (f alpha beta)\n      (body gamma delta))\n\n    (g)\n\n    h\n\n"
+  (reprinted top-forms pp-indent 4 pp-width 40 pp-decorate #f))
 
 (test-end)

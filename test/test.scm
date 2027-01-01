@@ -305,6 +305,36 @@
 
 (test "101" (number->string 5 2))
 
+; an inexact number spells the digits above nine in the same case as an exact one
+(test "ff.0" (number->string 255.0 16))
+
+(test "fe.8" (number->string 254.5 16))
+
+(test 255.0 (string->number (number->string 255.0 16) 16))
+
+; the fewest digits that read back as the same number
+(test '("9.2" "9.95" "8.41" "0.07" "100.0" "1e21" "1e23" "-9.2" "0.3333333333333333")
+      (map number->string (list 9.2 9.95 8.41 0.07 100.0 1e21 1e23 -9.2 (/ 1.0 3))))
+(test '("5e-324" "1.234e-310" "2.2250738585072014e-308" "1.7976931348623157e308" "-0.0")
+      (map number->string (list 5e-324 1.234e-310 2.2250738585072014e-308 1.7976931348623157e308 -0.0)))
+
+; no number has a null character in it
+(test '(#f #f #f #f) (map string->number '("1\x0;" "1\x0;2" "1.5\x0;x" "\x0;")))
+
+; parity and parts of flonums
+(define (fails? th) (call/cc (lambda (k) (with-exception-handler (lambda (e) (k #t)) (lambda () (th) #f)))))
+(test '(#f #f #t #f) (map even? '(5e-324 -5e-324 1e300 3.0)))
+(test '(#f #f #t) (map odd? '(5e-324 -5e-324 3.0)))
+(test '(1.0 -3.0 3.0 0.0) (map numerator '(0.5 -0.75 3.0 0.0)))
+(test '(2.0 4.0 1.0 1.0) (map denominator '(0.5 -0.75 3.0 0.0)))
+(test '(#t #t) (map (lambda (f) (nan? (f +nan.0))) (list numerator denominator)))
+
+; only a character code makes a character, only characters make a string
+(test '(#t #t #t) (map (lambda (n) (fails? (lambda () (integer->char n)))) '(-1 1114112 536870911)))
+(test #t (fails? (lambda () (list->string (list #\a 5)))))
+(test "abc" (list->string (list #\a #\b #\c)))
+(test "" (list->string '()))
+
 (test #f (not 3))
 
 (test #f (not (list 3)))
@@ -1221,6 +1251,100 @@
       ((_ (... string? s)) '(... string->list s))))
   (test '(#\F #\o #\o) (unstringed "Foo")))
 
+; esl+ -- every row of the pattern-escape and template-escape tables
+; (pre/t.scm: pattern-escape->test, template-escape->conv).  The rows above
+; cover string?, number?, string->id and string->list; these cover the rest,
+; because a table whose covered rows work says nothing about the others.
+; char?, char<=? and <= were each wrong and none of them was exercised.
+(let ()
+  (define-syntax pat-kind
+    (syntax-rules ()
+      ((_ (... number? v)) '(num v))
+      ((_ (... exact-integer? v)) '(exi v))
+      ((_ (... boolean? v)) '(bool v))
+      ((_ (... char? v)) '(chr v))
+      ((_ (... string? v)) '(str v))
+      ((_ (... bytevector? v)) '(bv v))
+      ((_ (... id? v)) '(id v))
+      ((_ v) '(other v))))
+  ; number? comes before exact-integer?, so an exact integer answers num
+  (test '(num 42) (pat-kind 42))
+  (test '(num 1.5) (pat-kind 1.5))
+  (test '(bool #t) (pat-kind #t))
+  (test '(chr #\a) (pat-kind #\a))
+  (test '(str "s") (pat-kind "s"))
+  (test '(bv #u8(1 2)) (pat-kind #u8(1 2)))
+  (test '(id abc) (pat-kind abc))
+  (test '(other (1 2)) (pat-kind (1 2))))
+
+(let ()
+  (define-syntax exi-only
+    (syntax-rules ()
+      ((_ (... exact-integer? v)) '(exi v))
+      ((_ v) '(other v))))
+  (test '(exi 7) (exi-only 7))
+  (test '(other 1.5) (exi-only 1.5)))
+
+(let ()
+  (define-syntax tpl1
+    (syntax-rules ()
+      ((_ num->str v) '(... number->string v))))
+  (test "42" (tpl1 num->str 42)))
+
+(let ()
+  (define-syntax tpl2 (syntax-rules () ((_ v) '(... string->number v))))
+  (test 42 (tpl2 "42")))
+
+(let ()
+  (define-syntax tpl3 (syntax-rules () ((_ v) '(... list->string v))))
+  (test "ab" (tpl3 (#\a #\b))))
+
+(let ()
+  (define-syntax tpl4 (syntax-rules () ((_ v) '(... list->bytevector v))))
+  (test #u8(1 2) (tpl4 (1 2))))
+
+(let ()
+  (define-syntax tpl5 (syntax-rules () ((_ v) '(... bytevector->list v))))
+  (test '(1 2) (tpl5 #u8(1 2))))
+
+(let ()
+  (define-syntax tpl6 (syntax-rules () ((_ v) '(... length v))))
+  (test 3 (tpl6 (a b c))))
+
+(let ()
+  (define-syntax tpl7 (syntax-rules () ((_ n v) '(... make-list n v))))
+  (test '(x x) (tpl7 2 x)))
+
+(let ()
+  (define-syntax tpl8 (syntax-rules () ((_ a b) '(... string-append a b))))
+  (test "ab" (tpl8 "a" "b")))
+
+(let ()
+  (define-syntax tpl9 (syntax-rules () ((_ a b) '(... id->string a b))))
+  (test "abc" (let-syntax () (let () (define-syntax t (syntax-rules () ((_ v) '(... id->string v)))) (t abc)))))
+
+; char<=? and <= are the two rows that were applying < instead, which only
+; shows on equal arguments: (... <= 1 2) was right and (... <= 2 2) was not
+(let ()
+  (define-syntax le (syntax-rules () ((_ a b) '(... <= a b))))
+  (test #t (le 1 2))
+  (test #t (le 2 2))
+  (test #f (le 3 2)))
+
+(let ()
+  (define-syntax chle (syntax-rules () ((_ a b) '(... char<=? a b))))
+  (test #t (chle #\a #\b))
+  (test #t (chle #\a #\a))
+  (test #f (chle #\b #\a)))
+
+(let ()
+  (define-syntax plus (syntax-rules () ((_ a b) '(... + a b))))
+  (test 3 (plus 1 2)))
+
+(let ()
+  (define-syntax minus (syntax-rules () ((_ a b) '(... - a b))))
+  (test 1 (minus 2 1)))
+
 
 ; these 2 tests presume that let-syntax is splicing, which is not a requirenment in r7rs
 #;(test 'ok (let ()
@@ -2095,6 +2219,20 @@
 (test #t (eof-object? (read-line (open-input-string ""))))
 (test "abc" (read-line (open-input-string "abc")))
 (test "abc" (read-line (open-input-string "abc\ndef\n")))
+; a line ends with a linefeed, a return, or both
+(define (all-lines p)
+  (let loop ((r '()))
+    (let ((l (read-line p))) (if (eof-object? l) (reverse r) (loop (cons l r))))))
+(test '("ab" "cd" "ef" "" "g" "" "h") (all-lines (open-input-string "ab\rcd\r\nef\n\ng\r\r\nh\r")))
+(test '("ab" #\c "cd") 
+  (let* ((p (open-input-string "ab\r\ncd")) (l1 (read-line p)) (c (peek-char p))) (list l1 c (read-line p))))
+; a null is a character like any other
+(test '(3 0 1) 
+  (let* ((s (string #\a (integer->char 0) #\b)) (p (open-input-string (string-append s "\nc"))) (l (read-line p)))
+    (list (string-length l) (char->integer (string-ref l 1)) (string-length (read-line p)))))
+(test 6 
+  (let ((s (string #\a (integer->char 0) #\b)) (p (open-output-string)))
+    (write-string s p) (display s p) (string-length (get-output-string p))))
 
 (test #t (eof-object? (read-string 3 (open-input-string ""))))
 (test "abc" (read-string 3 (open-input-string "abcd")))
@@ -2277,6 +2415,20 @@
 (test '(1 2 3 4 5) (read (open-input-string "(1 . (2 3 4 . (5)))")))
 (test '1 (cadr (read (open-input-string "#0=(1 . #0#)"))))
 (test '(1 2 3) (cadr (read (open-input-string "(#0=(1 2 3) #0#)"))))
+; a label whose datum is another label's reference
+(test '((1) (1) (1)) (read (open-input-string "(#0=(1) #1=#0# #1#)")))
+(test #t (let ([x (read (open-input-string "(#0=(1) #1=#0# #2=#1# #2#)"))])
+  (and (eq? (car x) (cadr x)) (eq? (car x) (caddr x)) (eq? (car x) (cadddr x)))))
+; labels with a common ending or a common beginning, a zero label, and leading zeros
+(test '(a b c b a c) (read (open-input-string "(#1000=a #2000=b #0=c #2000# #01000# #00#)")))
+(test '(a b c c b a) (read (open-input-string "(#1=a #12=b #123=c #123# #12# #1#)")))
+(test 1500 (let ([o (open-output-string)])
+  (write-char #\( o)
+  (do ([i 0 (+ i 1)]) [(= i 1500)] (write-string (format "#~a=(~a) " i i) o))
+  (do ([i 0 (+ i 1)]) [(= i 1500)] (write-string (format "#~a# " i) o))
+  (write-char #\) o)
+  (let loop ([a (read (open-input-string (get-output-string o)))] [n 0])
+    (cond [(= n 1500) n] [(eq? (car a) (list-ref a 1500)) (loop (cdr a) (+ n 1))] [else (list 'bad n)]))))
 
 (test '(quote (1 2)) (read (open-input-string "'(1 2)")))
 (test '(quote (1 (unquote 2))) (read (open-input-string "'(1 ,2)")))
@@ -2322,6 +2474,17 @@
 (test-read-error "(#; #;x . z)")
 (test-read-error "(#0#)")
 (test-read-error "(#0=#0#)")
+(test-read-error "(#1000=a #2000#)")
+(test-read-error "(#123=a #12#)")
+(test-read-error "(#12=a #123#)")
+(test-read-error "(#7=a #007=b)")
+
+; a directory is not a file, a device is; the tests run from the root of the repository
+(test #t (file-exists? "test/test.scm"))
+(test #f (file-exists? "test"))
+(test #f (file-exists? "."))
+(test #f (file-exists? "test/no-such-file"))
+(test #t (or (file-exists? "/dev/null") (file-exists? "NUL")))
 
 (test #\a (read (open-input-string "#\\a")))
 (test #\space (read (open-input-string "#\\space")))
@@ -2701,6 +2864,16 @@
                        (ls (list a b c)))
                   (set-cdr! (cddr ls) ls)
                   ls))
+
+; y = (x x), x = (a b . y): x is on the cycle, so write labels it too
+(test-cyclic-io "#0=(#1=(a b . #0#) #1#)"
+                (let* ((x (list 'a 'b)) (y (list x x)))
+                  (set-cdr! (cdr x) y)
+                  y))
+(test-io "#0=(#1=(a b . #0#) #1#)"
+         (let* ((x (list 'a 'b)) (y (list x x)))
+           (set-cdr! (cdr x) y)
+           y))
 
 (test-io "#0=#(#0#)"
          (let ((x (vector 1))) (vector-set! x 0 x) x))
@@ -3193,6 +3366,23 @@
 ; completely static quasiquote - entire structure is literal
 (define (foo-8) `(1 2 (3 4) 5))
 (test #t (eq? (foo-8) (foo-8))) ; entire structure is shared
+
+; string mutators and converters
+(define (mutated s f) (let ((s (string-copy s))) (f s) s))
+(test "axyde" (mutated "abcde" (lambda (s) (string-copy! s 1 "wxyz" 1 3))))
+(test "aabcd" (mutated "abcde" (lambda (s) (string-copy! s 1 s 0 4))))
+(test "bcdee" (mutated "abcde" (lambda (s) (string-copy! s 0 s 1))))
+(test "ab--e" (mutated "abcde" (lambda (s) (string-fill! s #\- 2 4))))
+(test "abcde" (mutated "abcde" (lambda (s) (string-fill! s #\- 2 2))))
+(test '((#\b #\c) #(#\b #\c) "bc")
+  (list (string->list "abcd" 1 3) (string->vector "abcd" 1 3) (vector->string #(#\a #\b #\c #\d) 1 3)))
+(test '("ab" "c" #t) (let ((p (open-input-string "abc"))) (let* ((a (read-string 2 p)) (b (read-string 9 p))) (list a b (eof-object? (read-string 1 p))))))
+(test '("AB" (#\b #\a)) (let ((r '())) (string-for-each (lambda (c) (set! r (cons c r))) "ab") (list (string-map char-upcase "ab") r)))
+
+; an underscore is not a pattern variable, so it may be repeated under an ellipsis
+(define-syntax seconds-of (syntax-rules () ((_ (_ x) ...) (list x ...))))
+(test '(2 4) (seconds-of (1 2) (3 4)))
+(test '() (seconds-of))
 
 
 (test-end)

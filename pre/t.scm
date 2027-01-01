@@ -364,10 +364,24 @@
 
 (define (xenv-ref env id) (xenv-lookup env id 'ref))
 
+; [cco] The spine is walked iteratively and only the cars recur.  A quoted
+; literal reaches this procedure as a datum like any other, and
+; (cons (conv (car sexp)) (conv (cdr sexp))) was a frame per element, so a
+; program carrying a quoted list of 90,000 elements could not be expanded --
+; the reader could read it and nothing after that could handle it.  What is
+; still recursive is nesting depth, which is what the recursion is for.
+; See doc/internals/notes.md, note 28.
 (define (xpand-sexp->datum sexp)
   (let conv ([sexp sexp])
     (cond [(id? sexp) (id->sym sexp)]
-          [(pair? sexp) (cons (conv (car sexp)) (conv (cdr sexp)))]
+          [(pair? sexp)
+           (let ([head (cons (conv (car sexp)) '())])
+             (let loop ([src (cdr sexp)] [last head])
+               (if (pair? src)
+                   (let ([cell (cons (conv (car src)) '())])
+                     (set-cdr! last cell)
+                     (loop (cdr src) cell))
+                   (begin (set-cdr! last (conv src)) head))))]
           [(vector? sexp) (list->vector (map conv (vector->list sexp)))]
           [else sexp])))
 
@@ -555,7 +569,7 @@
 (define (xpand-withcc tail env)
   (if (list2+? tail)
       (list 'withcc (xpand #f (car tail) env)
-        (xpand-body (cdr tail) env) #f)
+        (xpand-body (cdr tail) env #f))
       (x-error "improper withcc form" (cons 'withcc tail))))
 
 (define (preprocess-define head tail) ;=> (id sexp) or (sexp) for idless
@@ -742,7 +756,7 @@
     [(id-escape=? x 'boolean?)       
      boolean?]
     [(id-escape=? x 'char?)          
-     char? sexp]
+     char?]
     [(id-escape=? x 'string?)        
      string?]
     [(id-escape=? x 'bytevector?)    
@@ -782,10 +796,10 @@
        (apply string-append sexps))]
     [(id-escape=? x 'char<=?)
      (lambda (sexps) (check-syntax sexps '(<char> ...) "invalid char<=? template args")
-       (apply < sexps))]
+       (apply char<=? sexps))]
     [(id-escape=? x '<=)
      (lambda (sexps) (check-syntax sexps '(<number> ...) "invalid <= template args")
-       (apply < sexps))]
+       (apply <= sexps))]
     [(id-escape=? x '+)
      (lambda (sexps) (check-syntax sexps '(<number> ...) "invalid + template args")
        (apply + sexps))]
@@ -809,8 +823,6 @@
 (define (syntax-rules* mac-env ellipsis pat-literals rules)
 
   (define (pat-literal? id) (memq id pat-literals))
-
-  (define (not-pat-literal? id) (not (pat-literal? id)))
 
   (define (ellipsis-pair? x)
     (and (pair? x) (ellipsis? (car x))))
@@ -838,6 +850,9 @@
     (and (id? x) (not (pat-literal? x))
          (eq? (mac-env x 'peek) 
               (name-lookup *root-name-registry* s (lambda (n) (list 'ref s))))))
+
+  ; [cco] underscore matches anything and binds nothing, so it is not a variable
+  (define (pat-var? id) (not (or (pat-literal? id) (underscore? id))))
 
   ; List-ids returns a list of the non-ellipsis ids in a pattern or template for which 
   ; (pred? id) is true.  If include-scalars is false, we only include ids that are
@@ -896,7 +911,7 @@
                     [seq-len (fx- sexp-len tail-len)]
                     [sexp-tail (if (negative? seq-len) (fail) (list-tail sexp seq-len))]
                     [seq (list-head sexp seq-len)]
-                    [vars (list-ids (car pat) #t not-pat-literal?)])
+                    [vars (list-ids (car pat) #t pat-var?)])
                (define (match1 sexp)
                  (map cdr (match (car pat) sexp '() esc?)))
                (append
@@ -921,7 +936,7 @@
         nl))
 
     (define ellipsis-vars
-      (list-ids pat #f not-pat-literal?))
+      (list-ids pat #f pat-var?))
 
     (define (list-ellipsis-vars subtpl)
       (list-ids subtpl #t (lambda (id) (memq id ellipsis-vars))))
@@ -1672,16 +1687,27 @@
                (unless (null? (cdr args)) (write-char #\, port)))
              (write-string igc0 port)]
             [(#\p) ; (length args) >= 0
-             (if (null? args)
-                 (let ([igc1 (integrable-code ig 1)])
-                   (write-string igc1 port))
-                 (let ([opc (fx- (length args) 1)])
-                   (do ([args (reverse args) (cdr args)] [l l (cons #f l)]) 
-                     [(null? args)]
-                     (codegen (car args) l f s g #f port)
-                     (unless (null? (cdr args)) (write-char #\, port)))
-                   (do ([i 0 (fx+ i 1)]) [(fx>=? i opc)]
-                     (write-string igc0 port))))]
+             ;; No arguments gives the identity element, and one argument gives
+             ;; that element folded with the argument: (gcd x) is the absolute
+             ;; value of x, and (+ x) has to reject a non-number.  Emitting the
+             ;; lone argument by itself, which is what applying the operation
+             ;; (length args) - 1 times does, got both of those wrong. [cco]
+             (cond
+               [(null? args)
+                (write-string (integrable-code ig 1) port)]
+               [(null? (cdr args))
+                (write-string (integrable-code ig 1) port)
+                (write-char #\, port)
+                (codegen (car args) (cons #f l) f s g #f port)
+                (write-string igc0 port)]
+               [else
+                (let ([opc (fx- (length args) 1)])
+                  (do ([args (reverse args) (cdr args)] [l l (cons #f l)])
+                    [(null? args)]
+                    (codegen (car args) l f s g #f port)
+                    (unless (null? (cdr args)) (write-char #\, port)))
+                  (do ([i 0 (fx+ i 1)]) [(fx>=? i opc)]
+                    (write-string igc0 port)))])]
             [(#\m) ; (length args) >= 1
              (if (null? (cdr args))
                  (let ([igc1 (integrable-code ig 1)])
@@ -1850,7 +1876,7 @@
   (let ([l (string->list filename)])
     (cond [(null? l) #f]
           [(memv (car l) '(#\\ #\/)) #f]
-          [(and (> (length l) 3) (char-alphabetic? (car l)) (eqv? (cadr l) #\:) (eqv? (caddr l) #\\)) #f]
+          [(and (> (length l) 3) (char-alphabetic? (car l)) (eqv? (cadr l) #\:) (memv (caddr l) '(#\\ #\/))) #f]
           [else #t])))
 
 (define (file-resolve-relative-to-base-path filename basepath)
@@ -3110,7 +3136,7 @@
    [help           "-h" "--help" #f               "Display this help"]
 ))
 
-(define *skint-version* "0.8.6")
+(define *skint-version* "0.8.7")
 
 (define (implementation-version) *skint-version*)
 (define (implementation-name) "SKINT")
