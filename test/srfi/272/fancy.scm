@@ -154,8 +154,8 @@
 (test "(f 255 5 1.5 #u8(16))\n" (reprinted some-numbers pp-radix 10))
 (test "(f #xff #x5 1.5 #u8(#x10))\n" (reprinted some-numbers pp-radix 16))
 ; comments and notation are independent
-(test "(f 255 5 1.5 #u8(16))\n\n" (reprinted some-numbers pp-decorate #f))
-(test (string-append some-numbers "\n")
+(test "(f 255 5 1.5 #u8(16))\n" (reprinted some-numbers pp-decorate #f))
+(test some-numbers
   (reprinted some-numbers pp-decorate #f pp-radix #t))
 ; they can have comments as other atoms do
 (define commented-numbers "(f #x10 ; one\n   ; two\n   1.50)\n")
@@ -179,16 +179,16 @@
     "`#(1 #;2 #u8(3 #;4) ,(c #;(d e)))\n"
     "#;42 ; last\n"))
 (test datum-comments (reprinted datum-comments pp-width 60))
-(test "(a #;b #u8(1 #;2))\n" (reprinted "(a #;b #u8(#x1 #;2))" pp-radix 10))
-(test "(a #u8(1))\n\n" (reprinted "(a #;b #u8(1 #;2))" pp-decorate #f))
+(test "(a #;b #u8(1 #;2))" (reprinted "(a #;b #u8(#x1 #;2))" pp-radix 10))
+(test "(a #u8(1))" (reprinted "(a #;b #u8(1 #;2))" pp-decorate #f))
 ; there is no place for these
-(test "('b (a . b) (c . d))\n" (reprinted "('#;a b (a . #;x b) (c . d #;y))"))
+(test "('b (a . b) (c . d))" (reprinted "('#;a b (a . #;x b) (c . d #;y))"))
 
 ; numerical vectors are not built, so the host does not have to support them
 (define vectors
   "(f #u8(#xFF 1) #S16(-1) #u64(18446744073709551615))\n(f #f32(1.50) #c128(1+2i) #*0101 #*)\n")
 (test vectors (reprinted vectors))
-(test "(f #u8(#xff #x1) #u8() #f32(1.5) #*0101)\n"
+(test "(f #u8(#xff #x1) #u8() #f32(1.5) #*0101)"
   (reprinted "(f #u8(255 1) #u8() #f32(1.50) #*0101)" pp-radix 16))
 
 ; comments of atoms inside of vectors are kept as in lists
@@ -210,8 +210,8 @@
     "#(top ; two\n"
     "  x)\n"))
 (test commented-vectors (reprinted commented-vectors))
-(test "#(a ; one\n  #x10)\n" (reprinted "#(a ; one\n16)" pp-radix 16))
-(test "#(a b)\n\n" (reprinted "#(a ; one\nb)" pp-decorate #f))
+(test "#(a ; one\n  #x10)" (reprinted "#(a ; one\n16)" pp-radix 16))
+(test "#(a b)" (reprinted "#(a ; one\nb)" pp-decorate #f))
 
 ; all of the token should be used; input file is left open after an error, and
 ; some systems cannot delete it until the port is collected
@@ -228,26 +228,55 @@
 (test-error (reprint-bad "(a{b c)"))
 (test-error (reprint-bad "(#\\a{b c)"))
 (reprint-bad #f)
-(test "(#\\{ #\\( #\\A #\\space)\n" (reprinted "(#\\{ #\\( #\\A #\\space)"))
+(test "(#\\{ #\\( #\\A #\\space)" (reprinted "(#\\{ #\\( #\\A #\\space)"))
 
-; input can be a port; indentation applies to all lines of the output but comments
+; input can be a port; pp-indent tells where the first line starts, so only
+; the lines after it are padded
 (define (from-port s . kv)
   (let ((ip (open-input-string s)) (op (open-output-string)))
     (parameterize ((current-output-port op)) (apply pprint-file ip kv))
     (get-output-string op)))
-(test "; a\n(f #x10)\nb\n" (from-port "; a\n(f #x10)\nb"))
-(test "; a\n  (define (f)\n    ; b\n    c)\n  d\n"
+(test "; a\n(f #x10)\nb" (from-port "; a\n(f #x10)\nb"))
+(test "; a\n(define (f)\n    ; b\n    c)\nd"
   (from-port "; a\n(define (f)\n; b\nc)\nd" pp-indent 2))
-(test "  (define f 1)\n\n  d\n\n"
+(test "(define f 1)\n\nd"
   (from-port "; a\n(define f 1)\nd" pp-indent 2 pp-decorate #f))
+
+; everything outside top-level expressions is copied as is; in particular, there
+; is no newline at the end if the input does not have it
+(define (same? s) (equal? (from-port s) s))
+(test #t (same? ""))
+(test #t (same? "\n\n"))
+(test #t (same? "a"))
+(test #t (same? "(a)"))
+(test #t (same? "(a) \n\n"))
+(test #t (same? "(a) (b)(c) d 'e\n"))
+(test #t (same? "(a)   ;c"))
+(test #t (same? ";c\n\n  ;d"))
+(test #t (same? "#| a | # #|b|# ||#\n(a) #|c|# #;(b)\n#|d|#"))
+(test "(a)\n" (from-port "#!no-fold-case\n(a)\n"))
+(test "" (from-port "" pp-newline #t))
+(test "a\n" (from-port "a" pp-newline #t))
+(test "a\n" (from-port "a\n" pp-newline #t))
+(test "(a) ;c\n" (from-port "(a) ;c" pp-newline #t))
+(test "(a)" (from-port "(a)" pp-newline #f))
+(test "a\n\n(b)" (from-port "a ;c\n\n\n\n(b)" pp-decorate #f))
+(test "a\n\n(b)\n" (from-port "a (b) ;c\n" pp-decorate #f))
+(test "a\n\n(b)\n" (from-port "a (b)" pp-decorate #f pp-newline #t))
+(test "a\n\n(b)" (from-port "a (b)\n" pp-decorate #f pp-newline #f))
+
+; expressions that do not start the line are aligned accordingly
+(test "(a) (define (f)\n      ; b\n      c)\n" (from-port "(a) (define (f)\n; b\nc)\n"))
+(test "  (define (f)\n    ; b\n    c) (define (g)\n         ; d\n         e)"
+  (from-port "  (define (f)\n; b\nc) (define (g)\n; d\ne)"))
 
 ; comments of top-level atoms are kept, too
 (define top-atoms "#xFF ; one\n; two\nfoo\n\"bar\" ; three\n\n'baz ; four\n")
 (test top-atoms (reprinted top-atoms))
-(test "255\n\nfoo\n\n" (reprinted "255 ; one\n; two\nfoo" pp-decorate #f))
+(test "255\n\nfoo" (reprinted "255 ; one\n; two\nfoo" pp-decorate #f))
 
 ; there can be no space before quotes
-(test "(a ,b 'c 1 ,d #x10 'e #\\a `f #t ,@g)\n"
+(test "(a ,b 'c 1 ,d #x10 'e #\\a `f #t ,@g)"
   (reprinted "(a,b'c 1,d #x10'e #\\a`f #t,@g)"))
 
 (for-each (lambda (f) (when (file-exists? f) (delete-file f)))

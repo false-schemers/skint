@@ -108,11 +108,50 @@
                   (member (string-downcase (substring s 1 6)) '("inf.0" "nan.0"))
                   (rest? 6)))))
 
-    ; returns an object, comments of its parts, comments of atoms, comments of the
-    ; object itself if it is an atom, or #f, and a list of commented vectors; if lexical?
-    ; is true, numbers are returned as lexemes; if comments? is true, #; comments are
-    ; returned as elements of lists
-    (define (read-decorated port lexical? comments?)
+    ; helpers for reading text between expressions
+
+    (define (read-until p stop?)
+      (let loop ((l '()))
+        (let ((c (peek-char p)))
+          (if (or (eof-object? c) (stop? c))
+              (list->string (reverse l))
+              (loop (cons (read-char p) l))))))
+
+    (define (skip-line-end p) ; if there is nothing else on the line
+      (let ((c (peek-char p)))
+        (when (and (char? c) (char-whitespace? c))
+          (read-char p)
+          (unless (char=? c #\newline) (skip-line-end p)))))
+
+    ; called after #|, returns complete text of the comment
+    (define (read-block-comment p)
+      (define op (open-output-string))
+      (define (next)
+        (let ((c (read-char p)))
+          (when (eof-object? c)
+            (error "decorated reader:" "end of file in #| comment"))
+          (write-char c op)
+          c))
+      (write-string "#|" op)
+      (let loop ((c (next)) (depth 1))
+        (cond ((and (char=? c #\|) (eqv? (peek-char p) #\#))
+               (next)
+               (when (> depth 1) (loop (next) (- depth 1))))
+              ((and (char=? c #\#) (eqv? (peek-char p) #\|))
+               (next)
+               (loop (next) (+ depth 1)))
+              (else (loop (next) depth))))
+      (get-output-string op))
+
+    ; the reader returns this after a top-level directive such as #!fold-case
+    (define directive (list 'directive))
+
+    ; returns an object, comments of its parts, comments of atoms, and a list of
+    ; commented vectors; line comments around the object are left to the caller.
+    ; If hash? is true, # that starts the object is already read; if lexical? is true,
+    ; numbers are returned as lexemes; if comments? is true, #; comments are returned
+    ; as elements of lists
+    (define (read-decorated port hash? lexical? comments?)
       (define (r-error p msg . args)
         (apply error "decorated reader:" msg args))
 
@@ -258,8 +297,9 @@
       (define (sub-read p . opt)
         (define tail? (or (null? opt) (car opt)))
         (define hc* '())
+        (define top? (and (pair? opt) (pair? (cdr opt))))
         (define form
-          (let loop ((c (peek-char p)))
+          (let loop ((c (if (and top? hash?) #\# (peek-char p))))
             (cond ((eof-object? c) c)
                   ((char=? c #\newline)
                    (read-char p)
@@ -295,7 +335,7 @@
                   ((char=? c #\") (read p))
                   ((char=? c #\|) (read p))
                   ((char=? c #\#)
-                   (read-char p)
+                   (if (and top? hash?) (set! hash? #f) (read-char p))
                    (let ((c (peek-char p)))
                      (cond ((eof-object? c) (r-error p "end of file after #"))
                            ((char=? c #\!)
@@ -304,7 +344,7 @@
                                     ((string=? str "#!no-fold-case")
                                      (set! *fold-case* #f))
                                     (else (r-error p "unexpected directive" str))))
-                            (loop (peek-char p)))
+                            (if top? directive (loop (peek-char p))))
                            ((or (char-ci=? c #\t) (char-ci=? c #\f) (char-ci=? c #\b)
                                 (char-ci=? c #\o) (char-ci=? c #\d) (char-ci=? c #\x)
                                 (char-ci=? c #\i) (char-ci=? c #\e)
@@ -319,26 +359,7 @@
                                   (loop (peek-char p)))))
                            ((char=? c #\|) ; not used as a decoration
                             (read-char p)
-                            (let recur ()
-                              (let ((next (read-char p)))
-                                (cond ((eof-object? next)
-                                       (r-error p "end of file in #| comment"))
-                                      ((char=? next #\|)
-                                       (let ((next (peek-char p)))
-                                         (cond ((eof-object? next)
-                                                (r-error p "end of file in #| comment"))
-                                               ((char=? next #\#) (read-char p))
-                                               (else (recur)))))
-                                      ((char=? next #\#)
-                                       (let ((next (peek-char p)))
-                                         (cond ((eof-object? next)
-                                                (r-error p "end of file in #| comment"))
-                                               ((char=? next #\|)
-                                                (read-char p)
-                                                (recur)
-                                                (recur))
-                                               (else (recur)))))
-                                      (else (recur)))))
+                            (read-block-comment p)
                             (loop (peek-char p)))
                            ((char=? c lpar)
                             (read-char p)
@@ -356,7 +377,7 @@
                   (else (read p)))))
         (define tc
           (if (or (reader-token? form) (not tail?)) #f (ws-tail p)))
-        (unless (reader-token? form)
+        (unless (or (reader-token? form) top?)
           (decorate! form (reverse hc*) tc))
         form)
 
@@ -404,11 +425,9 @@
                          l)))))))
 
       ; body of read-decorated
-      (let ((form (sub-read port)))
+      (let ((form (sub-read port #f #t)))
         (if (not (reader-token? form))
-            (values form decorations atom-decorations
-              (and (atomic? form) last-atom-decoration)
-              commented-vectors)
+            (values form decorations atom-decorations commented-vectors)
             (r-error port "unexpected token:" (cdr form)))))
 
 
@@ -418,11 +437,9 @@
         (lambda (x) (cond ((assq x alist) => cdr) (else #f))))
       (cons (finder decs) (finder adecs)))
 
-    ; reads an object, ignoring comments
-    (define (read-plain ip keep?)
-      (if keep?
-          (let-values (((obj decs adecs odec vecs) (read-decorated ip #t #f))) obj)
-          (read ip)))
+    ; reads an object, ignoring comments but keeping notation of numbers
+    (define (read-plain ip hash?)
+      (let-values (((obj decs adecs vecs) (read-decorated ip hash? #t #f))) obj))
 
     ; pprint-file keeps numbers in their original notation if pp-radix is #t; if it is
     ; #f (the default), this is done if comments are kept, i.e. the reader above is used
@@ -504,10 +521,13 @@
     ; pretty-printer that optionally uses decorated reader
     ; NB: as an extension, input can be a textual port, which is left open
 
-    (define (call-with-input ifn proc)
-      (if (port? ifn) (proc ifn) (call-with-input-file ifn proc)))
+    (define (pprint-file ifn . rest) (print-file ifn rest #f))
 
-    (define (pprint-file ifn . rest)
+    ; if comments are kept, everything between top-level expressions is copied as is;
+    ; if they are not, expressions are separated by empty lines. In both cases there is
+    ; a newline at the end only if the input has it, or if there is an explicit
+    ; pp-newline #t argument (the parameter is #t by default, so it does not count)
+    (define (print-file ifn rest html?)
       (define-values (ofn kv*)
         (if (and (pair? rest) (string? (car rest)))
             (values (car rest) (cdr rest))
@@ -524,71 +544,130 @@
         (set! styles (add-pp-style styles (car t&f) (srcs (cdr t&f))))
         (set! changed-styles? #t))
       (define color (getpar pp-color))
-      (define cm
+      (define ccm
         (if (semantic-color-mapper? color)
             color
             default-semantic-color-mapper))
+      (define cm (if html? html-color-mapper ccm))
       (define decorate? (getpar pp-decorate))
       (define keep? (keep-notation? (getpar pp-radix) decorate?))
       (define nkv* (reader-kvs (or keep? decorate?) (getpar pp-hooks)))
-      (define emit write-string) ; ignore overrides
-      (define (emit-indent op) ; pp expects to start at this column
-        (emit (make-string (getpar pp-indent) #\space) op))
+      (define newline? (if (memq pp-newline kv*) (getpar pp-newline) 'as-is))
+      (define emit (if html? html-emit write-string)) ; ignore overrides
       (define tint write-string) ; ignore overrides
-      (define (copy-whitespace ip op)
-        (let loop ((c (peek-char ip)))
-          (when (and (char? c) (char-whitespace? c))
-            (write-char (read-char ip) op)
-            (loop (peek-char ip)))))
-      (define (copy-comment line op)
-        (when color
-          (tint (semantic-color->start-string 'comment cm) op))
-        (emit line op)
-        (when color
-          (tint (semantic-color->end-string 'comment cm) op))
-        (emit "\n" op))
-      (define (copy-top-line-comments ip op in-header?)
-        (copy-whitespace ip op)
-        (when (eqv? (peek-char ip) #\;)
-          (let ((line (read-line ip)))
-            (cond ((and in-header? (parse-magic-line line)) =>
-                   (lambda (kvs)
-                     (set! kv* (append kv* kvs))
-                     (set! in-header? #f)))
-                  ((parse-pretty-line line) =>
-                   (lambda (kvs) (for-each copy-style! kvs))))
-            (copy-comment line op)
-            (copy-top-line-comments ip op in-header?))))
-      (define (plain-pf ip op)
-        (let loop ()
-          (let ((obj (read-plain ip keep?)))
-            (unless (eof-object? obj)
-              (emit-indent op)
-              (pp* obj op pp-code #t pp-newline #t (append nkv* kv*))
-              (newline op)
-              (loop)))))
+      (define form-emit (if html? html-emit (getpar pp-emit)))
+
+      (define in-header? #t)
+      (define after-newline? #t) ; in the input
+      (define col 0) ; in the output
+      (define (track! s)
+        (string-for-each
+          (lambda (c)
+            (set! col
+              (case c
+                ((#\newline) 0)
+                ((#\tab) (* 8 (+ (quotient col 8) 1)))
+                (else (+ col 1)))))
+          s))
+      (define (tracking-emit s op) (track! s) (form-emit s op))
+
+      (define (copy-whitespace s op)
+        (when (> (string-length s) 0)
+          (set! after-newline?
+            (char=? (string-ref s (- (string-length s) 1)) #\newline))
+          (when decorate? (track! s) (emit s op))))
+      (define (copy-comment s op)
+        (set! after-newline? #f)
+        (when decorate?
+          (track! s)
+          (when (or color html?) ; as in expressions
+            (tint (semantic-color->start-string 'comment cm) op))
+          (emit s op)
+          (when (or color html?)
+            (tint (semantic-color->end-string 'comment cm) op))))
+      (define (process-line-comment! line)
+        (cond ((and in-header? (parse-magic-line line)) =>
+               (lambda (kvs)
+                 (set! kv* (append kv* kvs))
+                 (set! in-header? #f)))
+              ((parse-pretty-line line) =>
+               (lambda (kvs) (for-each copy-style! kvs)))))
+
+      ; copies everything up to the next expression; returns true if # that starts
+      ; it is already read, which is never the case when the host's reader is used
+      (define (copy-top-level-text ip op)
+        (copy-whitespace (read-until ip (lambda (c) (not (char-whitespace? c)))) op)
+        (case (peek-char ip)
+          ((#\;)
+           (let ((line (read-until ip (lambda (c) (char=? c #\newline)))))
+             (when decorate? (process-line-comment! line))
+             (copy-comment line op)
+             (copy-top-level-text ip op)))
+          ((#\#)
+           (and (or keep? decorate?)
+                (begin
+                  (read-char ip)
+                  (cond ((eqv? (peek-char ip) #\|)
+                         (read-char ip)
+                         (copy-comment (read-block-comment ip) op)
+                         (copy-top-level-text ip op))
+                        (else #t)))))
+          (else #f)))
+
+      (define (print-form obj decs adecs vecs ip op)
+        ; if the line goes on, the next expression has to know its column
+        (let* ((ws (read-until ip (lambda (c) (or (char=? c #\newline) (not (char-whitespace? c))))))
+               (track? (not (memv (peek-char ip) (list #\newline #\; (eof-object))))))
+          (pp* obj op pp-code #t pp-newline #f pp-decorate (decorator decs adecs)
+               pp-indent (+ col (getpar pp-indent))
+               pp-emit (if track? tracking-emit form-emit)
+               (append (if html? (list pp-color html-color-mapper) '())
+                 (add-reader-kvs vecs nkv*)
+                 (if changed-styles? (list pp-styles styles) '())
+                 kv*))
+          (set! after-newline? #f)
+          (copy-whitespace ws op)))
+
       (define (decorated-pf ip op)
-        (let loop ((in-header? #t))
-          (copy-top-line-comments ip op in-header?)
-          (let-values (((obj decs adecs odec vecs) (read-decorated ip keep? #t)))
-            (unless (eof-object? obj)
-              (when odec ; atoms: pp has no place for these
-                (for-each (lambda (c) (copy-comment c op)) (cdr odec)))
-              (emit-indent op)
-              (pp* obj op pp-code #t pp-newline (not (and odec (car odec))) pp-decorate
-                   (decorator decs adecs)
-                   (append (add-reader-kvs vecs nkv*)
-                     (if changed-styles? (cons pp-styles (cons styles kv*)) kv*)))
-              (when (and odec (car odec))
-                (emit " " op)
-                (copy-comment (car odec) op))
-              (loop #f)))))
-      (define pf (if decorate? decorated-pf plain-pf))
-      (call-with-input ifn
-        (lambda (ip)
-          (if (not ofn)
-              (pf ip (current-output-port))
-              (call-with-output-file ofn (lambda (op) (pf ip op)))))))
+        (let*-values (((hash?) (copy-top-level-text ip op))
+                      ((obj decs adecs vecs) (read-decorated ip hash? keep? #t)))
+          (cond ((eof-object? obj)
+                 (when (and (eq? newline? #t) (not after-newline?)) (emit "\n" op)))
+                ((eq? obj directive) ; does its job, but is not printed
+                 (when (= col 0) (skip-line-end ip))
+                 (decorated-pf ip op))
+                (else
+                 (set! in-header? #f)
+                 (print-form obj decs adecs vecs ip op)
+                 (decorated-pf ip op)))))
+
+      (define (plain-pf ip op)
+        (let loop ((first? #t))
+          (let* ((hash? (copy-top-level-text ip op))
+                 (obj (if keep? (read-plain ip hash?) (read ip))))
+            (cond ((eof-object? obj)
+                   (unless (or first? (not newline?)
+                               (and (eq? newline? 'as-is) (not after-newline?)))
+                     (emit "\n" op)))
+                  ((eq? obj directive) (loop first?))
+                  (else
+                   (unless first? (emit "\n\n" op))
+                   (pp* obj op pp-code #t pp-newline #f
+                        (append
+                          (if html? (list pp-emit html-emit pp-color html-color-mapper) '())
+                          nkv* kv*))
+                   (set! after-newline? #f)
+                   (loop #f))))))
+
+      (define (pf ip op)
+        (when html? (display-html-header ccm op))
+        (if decorate? (decorated-pf ip op) (plain-pf ip op))
+        (when html? (display-html-footer op)))
+      (define (pf-to-output ip)
+        (if (not ofn)
+            (pf ip (current-output-port))
+            (call-with-output-file ofn (lambda (op) (pf ip op)))))
+      (if (port? ifn) (pf-to-output ifn) (call-with-input-file ifn pf-to-output)))
 
 
     (define (html-emit s op)
@@ -713,93 +792,4 @@
 
     ; reads input file, pretty-prints it to output file or current output
     ; top-level line comments are preserved, -*- line is recognized in the header
-    (define (pprint-file/html ifn . rest)
-      (define-values (ofn kv*)
-        (if (and (pair? rest) (string? (car rest)))
-            (values (car rest) (cdr rest))
-            (values #f rest)))
-      (define (getpar pp-xxx)
-        (cond ((memq pp-xxx kv*) =>
-               (lambda (p) (and (pair? (cdr p)) (cadr p))))
-              (else (pp-xxx))))
-      (define styles (getpar pp-styles))
-      (define changed-styles? #f)
-      (define (copy-style! t&f)
-        (define (srcs s)
-          (if (symbol? s) (lookup-pp-style styles s) s))
-        (set! styles (add-pp-style styles (car t&f) (srcs (cdr t&f))))
-        (set! changed-styles? #t))
-      (define color (getpar pp-color))
-      (define ccm
-        (if (semantic-color-mapper? color)
-            color
-            default-semantic-color-mapper))
-      (define cm html-color-mapper)
-      (define decorate? (getpar pp-decorate))
-      (define keep? (keep-notation? (getpar pp-radix) decorate?))
-      (define nkv* (reader-kvs (or keep? decorate?) (getpar pp-hooks)))
-      (define emit html-emit)
-      (define (emit-indent op) ; pp expects to start at this column
-        (emit (make-string (getpar pp-indent) #\space) op))
-      (define tint write-string)
-      (define (copy-whitespace ip op)
-        (let loop ((c (peek-char ip)))
-          (when (and (char? c) (char-whitespace? c))
-            (write-char (read-char ip) op)
-            (loop (peek-char ip)))))
-      (define (copy-comment line op)
-        (when color
-          (tint (semantic-color->start-string 'comment cm) op))
-        (emit line op)
-        (when color
-          (tint (semantic-color->end-string 'comment cm) op))
-        (emit "\n" op))
-      (define (copy-top-line-comments ip op in-header?)
-        (copy-whitespace ip op)
-        (when (eqv? (peek-char ip) #\;)
-          (let ((line (read-line ip)))
-            (cond ((and in-header? (parse-magic-line line)) =>
-                   (lambda (kvs)
-                     (set! kv* (append kv* kvs))
-                     (set! in-header? #f)))
-                  ((parse-pretty-line line) =>
-                   (lambda (kvs) (for-each copy-style! kvs))))
-            (copy-comment line op)
-            (copy-top-line-comments ip op in-header?))))
-      (define (plain-pf ip op)
-        (display-html-header ccm op)
-        (let loop ()
-          (let ((obj (read-plain ip keep?)))
-            (unless (eof-object? obj)
-              (emit-indent op)
-              (pp* obj op pp-code #t pp-newline #t pp-emit html-emit pp-color
-                   html-color-mapper (append nkv* kv*))
-              (newline op)
-              (loop))))
-        (display-html-footer op))
-      (define (decorated-pf ip op)
-        (display-html-header ccm op)
-        (let loop ((in-header? #t))
-          (copy-top-line-comments ip op in-header?)
-          (let-values (((obj decs adecs odec vecs) (read-decorated ip keep? #t)))
-            (unless (eof-object? obj)
-              (when odec ; atoms: pp has no place for these
-                (for-each (lambda (c) (copy-comment c op)) (cdr odec)))
-              (emit-indent op)
-              (pp* obj op pp-code #t pp-newline (not (and odec (car odec))) pp-decorate
-                   (decorator decs adecs) pp-emit
-                   html-emit pp-color html-color-mapper
-                   (append (add-reader-kvs vecs nkv*)
-                     (if changed-styles? (cons pp-styles (cons styles kv*)) kv*)))
-              (when (and odec (car odec))
-                (emit " " op)
-                (copy-comment (car odec) op))
-              (loop #f))))
-        (display-html-footer op))
-      (define pf (if decorate? decorated-pf plain-pf))
-      (call-with-input ifn
-        (lambda (ip)
-          (if (not ofn)
-              (pf ip (current-output-port))
-              (call-with-output-file ofn (lambda (op) (pf ip op)))))))))
-
+    (define (pprint-file/html ifn . rest) (print-file ifn rest #t))))
