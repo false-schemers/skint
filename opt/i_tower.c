@@ -1019,7 +1019,7 @@ define_instruction(intos) {
     radix = get_fixnum(y);
     if (radix < 2 || radix > 10 + 'z' - 'a') failtype(y, "valid radix");
     if (m != bool_obj(0)) { ckc(m); mode = get_char(m); }
-    if (p != bool_obj(0)) { ckk(p); prc = get_fixnum(p); }
+    if (p != bool_obj(0)) { ckk(p); prc = get_fixnum(p); if (prc < 0) prc = -1; }
     pcb = newcb();
     if (is_flonum(x)) err = wrdn(get_flonum(x), radix, mode, prc, pf, pcb); 
     else if (is_fatnum(x)) err = wrfn(get_fatnum(x), radix, mode, prc, pf, pcb);

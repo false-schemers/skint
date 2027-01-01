@@ -159,6 +159,20 @@
 (test 1.79769313486231e308 (f64vector-ref #f64(1.79769313486231e308) 0))
 (test -2.225074e-308 (f64vector-ref #f64(-2.225074e-308) 0))
 
+; what is written can be read back: inexact elements look inexact, and have enough digits
+(define (written v)
+  (let ((p (open-output-string))) (write v p) (get-output-string p)))
+(define (reread v) (read (open-input-string (written v))))
+(test "#f32(1.5 2.0 -0.0 0.1 16777216.0 1e10 1e30 3.4028235e38 1.1754944e-38 1e-45 +inf.0 -inf.0 +nan.0)"
+  (written (f32vector 1.5 2.0 -0.0 0.1 16777216.0 1e10 1e30 3.4028234663852886e38 1.1754943508222875e-38 
+                      1.401298464324817e-45 +inf.0 -inf.0 +nan.0)))
+(test "#f64(1.5 2.0 -0.0 0.1 1e300 5e-324 +inf.0 -inf.0 +nan.0)"
+  (written (f64vector 1.5 2.0 -0.0 0.1 1e300 5e-324 +inf.0 -inf.0 +nan.0)))
+(let ((v (f32vector 2.0 -0.0 0.1 0.3 100.0 33554430.0 7.038531e-26 3.4028234663852886e38 1.401298464324817e-45 +inf.0)))
+  (test v (reread v)))
+(let ((v (f64vector 2.0 -0.0 0.1 0.3 100.0 9007199254740991.0 1e23 5e-324 +inf.0)))
+  (test v (reread v)))
+
 (cond-expand ((not full-numeric-tower) (test-end)))
 
 (test #t (u32vector? (u32vector)))
@@ -264,6 +278,13 @@
 (test 'read-error (read-vector-literal "#c64(a)"))
 (test 'read-error (read-vector-literal "#c128(#t)"))
 (test #u32(1 2) (read-vector-literal "#u32(1 2)"))
+(test 'read-error (read-vector-literal "#c64(1)"))
+(test "#c64(1.5+2.0i 2.0+0.0i 0.1-0.0i +inf.0+1.0i)" (written '#c64(1.5+2.0i 2.0+0.0i 0.1-0.0i +inf.0+1.0i)))
+(test "#c128(1.5+2.0i 2.0+0.0i 0.1-0.0i 1e300-inf.0i)" (written '#c128(1.5+2.0i 2.0+0.0i 0.1-0.0i 1e300-inf.0i)))
+(let ((v '#c64(2.0+3.0i 0.1-0.0i 1e30+1e-45i)))
+  (test v (reread v)))
+(let ((v '#c128(2.0+3.0i 0.1-0.0i 1e300+5e-324i)))
+  (test v (reread v)))
 
 ; an index or a length whose size in bytes does not fit an int
 (define-syntax fails? (syntax-rules () ((_ e) (guard (x (#t #t)) e #f))))

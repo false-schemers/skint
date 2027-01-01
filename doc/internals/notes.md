@@ -1555,6 +1555,11 @@ Some powers of two, such as 2^-24, are still written with 17 digits where 16 are
 power of two the doubles are twice as close as above it.  The nearest decimal with 16 digits
 can fall below and not read back, while the next one above does.
 
+The elements of an f32 or c64 vector are floats, and the same search works for them with the limits
+of a float: 6 digits at first and 9 at most.  The writer asks for it with the precision
+`DN_FLOAT_PREC`.  Giving a number of digits instead would leave out the `.0` of a whole number, as
+`%g` does and `format` needs it, and the reader takes `2` for an exact number.
+
 ### [46] The root before the power
 
 `opt/n_tower.c`, `bnctrypow`, `bnrtrypow`.

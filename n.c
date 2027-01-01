@@ -1696,14 +1696,14 @@ static void wrdatum1(obj o, wenv_t *e) {
         case 6:  sprintf(buf, "%"PRIu64, *(uint64_t *)p); wrs(buf, e); break; 
         case 7:  sprintf(buf, "%"PRId64, *(int64_t *)p);  wrs(buf, e); break; 
 #endif 
-        case 10: wrd((double)*(float *)p, FLT_DECIMAL_DIG, e); break; /* shorten */
+        case 10: wrd((double)*(float *)p, DN_FLOAT_PREC, e); break; /* shorten */
         case 11: wrd((double)*(double *)p, -1, e); break; /* 'natural' precision */
 #ifdef OPT_TOWER
         case 14: case 15: {
           int prc; fatnum4_t fn4; fn4.t = NUMT_MKCOM(NUMT_FLO, NUMT_FLO);
           fn4.p[0].flo = (t == 14) ? (double)((float *)p)[0] : ((double *)p)[0];
           fn4.p[2].flo = (t == 14) ? (double)((float *)p)[1] : ((double *)p)[1];
-          prc = (t == 14) ? FLT_DECIMAL_DIG : DBL_DECIMAL_DIG;
+          prc = (t == 14) ? DN_FLOAT_PREC : -1;
           wrfn((fatnum_t*)&fn4, 10, 0, prc, e->vt->putch, e->pp);
         } break;
 #endif      
@@ -2278,7 +2278,7 @@ char *dntostr(char *buf, size_t len, double x, int radix, int mode, int prc)
   switch (radix) {
     case 10: {
       /* make sure either . or e is always there */
-      int gotprc = (prc >= 0); char *s; double ax = fabs(x);
+      int gotprc = (prc >= 0), flt = (prc == DN_FLOAT_PREC); char *s; double ax = fabs(x);
       const double amax = (double)(1LL << DBL_MANT_DIG);
       if (prc < 0 || prc > DBL_DECIMAL_DIG) prc = DBL_DECIMAL_DIG;
       /* make sure we don't get a buffer overflow on really long fixed padding */
@@ -2287,6 +2287,10 @@ char *dntostr(char *buf, size_t len, double x, int radix, int mode, int prc)
       else if (mode == 'f' && prc < DBL_DECIMAL_DIG) sprintf(buf, "%.*g", DBL_DECIMAL_DIG-1, x);
       else if (mode == 'e' || mode == 'a') sprintf(buf, "%.*e", prc, x);
       else if (gotprc) sprintf(buf, "%.*g", prc, x);
+      else if (flt) { /* [cco] the same as below for a float -- notes.md [45] */
+        prc = (ax < FLT_MIN) ? 1 : FLT_DIG;
+        do sprintf(buf, "%.*g", prc, x); while (prc++ < FLT_DECIMAL_DIG && (float)strtod(buf, NULL) != (float)x);
+      }
       else { /* compatibility with sloppy old skint that used %.16g */
         /* [cco] 15 digits, or as many more as it takes to read back as x -- notes.md [45] */
         prc = (ax < DBL_MIN) ? 1 : DBL_DIG;

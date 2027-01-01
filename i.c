@@ -2096,7 +2096,7 @@ define_instruction(jtos) {
   char buffer[DN_MAX_BUFSIZE], *s; double x; 
   int mode = 'f', prc = -1;
   obj arg = spop(); ckj(ac); x = get_flonum(ac);
-  if (is_fixnum(arg)) prc = (int)get_fixnum(arg);
+  if (is_fixnum(arg)) { prc = (int)get_fixnum(arg); if (prc < 0) prc = -1; }
   else if (arg == bool_obj(1)) mode = 'g';
   else mode = 'g'; /* default: old %.16g loses bits */
   s = dntostr(buffer, DN_MAX_BUFSIZE, x, 10, mode, prc);
@@ -3446,7 +3446,7 @@ define_instruction(intos) {
   ckj(n); ckk(y); x = get_flonum(n); 
   radix = get_fixnum(y);
   if (m != bool_obj(0)) { ckc(m); mode = get_char(m); }
-  if (p != bool_obj(0)) { ckk(p); prc = get_fixnum(p); }
+  if (p != bool_obj(0)) { ckk(p); prc = get_fixnum(p); if (prc < 0) prc = -1; }
   s = dntostr(buffer, DN_MAX_BUFSIZE, x, radix, mode, prc);
   if (s == NULL) failtype(y, "valid radix for inexact number");
   ac = hp_string_obj(newsdata(s));

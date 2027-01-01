@@ -305,55 +305,51 @@
      ((syntax-lambda (id ok) ((syntax-rules () [(_ b) (id)]) ok))
       (syntax-rules () [(_) kf]) (syntax-rules () [(_) kt]))]))
 
-(define-syntax %id-assq??
+; [cco] The index of a field is the length of the list of fields before it. In the
+; helpers below (g ...) is that list, and it must hold field names only: with an index
+; kept beside each name, every index would contain all the earlier ones.
+
+(define-syntax %drt-index
   (syntax-rules ()
-    [(_ id () kt kf) 
-     kf]
-    [(_ id ([id0 . r0] . idr*) kt kf) 
-     (%id-eq?? id id0 (kt . r0) (%id-assq?? id idr* kt kf))]))
- 
+    [(_ id (g ...)) 
+     (syntax-error "id in define-record-type constructor is not a field:" id)]
+    [(_ id (g ...) f . f*) 
+     (%id-eq?? id f (syntax-length (g ...)) (%drt-index id (g ... f) . f*))]))
+
 (define-syntax %drt-init
   (syntax-rules ()
-    [(_  r () fi* (x ...)) 
-     (begin x ... r)]
-    [(_  r (id0 . id*) fi* (x ...))
-     (%id-assq?? id0 fi* 
-       (syntax-rules () [(_ i0) (%drt-init r id* fi* (x ... (record-set! r i0 id0)))]) 
-       (syntax-error "id in define-record-type constructor is not a field:" id0))]))
+    [(_ r f* id ...) 
+     (begin (record-set! r (%drt-index id () . f*) id) ... r)]))
 
-(define-syntax %drt-unroll
+(define-syntax %drt-defs
   (syntax-rules ()
-    [(_ rtn (consn id ...) predn () ([f i] ...) ([a ia] ...) ([m im] ...))
+    [(_ rtn predn (g ...))
+     (define predn 
+       (lambda (obj) (record? obj rtn)))]
+    [(_ rtn predn (g ...) [f a] fam ...)
+     (begin
+       (define a 
+         (lambda (obj) (record-ref obj (syntax-length (g ...)))))
+       (%drt-defs rtn predn (g ... f) fam ...))]
+    [(_ rtn predn (g ...) [f a m] fam ...)
+     (begin
+       (define a 
+         (lambda (obj) (record-ref obj (syntax-length (g ...)))))
+       (define m 
+         (lambda (obj val) (record-set! obj (syntax-length (g ...)) val)))
+       (%drt-defs rtn predn (g ... f) fam ...))]))
+
+(define-syntax define-record-type
+  (syntax-rules ()
+    [(_ rtn (consn id ...) predn (f . am) ...)
      (begin
        (define rtn 
          (new-record-type 'rtn '(f ...)))
        (define consn 
          (lambda (id ...) 
            (let ([r (make-record rtn (syntax-length (f ...)))])
-             (%drt-init r (id ...) ([f i] ...) ()))))
-       (define predn 
-         (lambda (obj) (record? obj rtn)))
-       (define a 
-         (lambda (obj) (record-ref obj ia)))
-       ...
-       (define m 
-         (lambda (obj val) (record-set! obj im val)))
-       ...)]
-    [(_ rtn cf* predn ([fn accn] fam ...) (fi ...) (ai ...) (mi ...))
-     (%drt-unroll rtn cf* predn (fam ...) 
-       (fi ... [fn (syntax-length (fi ...))]) 
-       (ai ... [accn (syntax-length (fi ...))]) 
-       (mi ...))]
-    [(_  rtn cf* predn ([fn accn modn] fam ...) (fi ...) (ai ...) (mi ...))
-     (%drt-unroll rtn cf* predn (fam ...) 
-       (fi ... [fn (syntax-length (fi ...))]) 
-       (ai ... [accn (syntax-length (fi ...))]) 
-       (mi ... [modn (syntax-length (fi ...))]))]))
-
-(define-syntax define-record-type
-  (syntax-rules ()
-    [(_ rtn (consn id ...) predn (fn . am) ...)
-     (%drt-unroll rtn (consn id ...) predn ((fn . am) ...) () () ())]))
+             (%drt-init r (f ...) id ...))))
+       (%drt-defs rtn predn () (f . am) ...))]))
 
 
 ;---------------------------------------------------------------------------------------------

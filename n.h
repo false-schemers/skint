@@ -759,6 +759,8 @@ extern int oportputshared(obj x, obj p, int disp);
 extern double strtodec(const char *str, char **ep);
 /* 'generic' writer for flonums; returns 0 or -1 on invalid radix */
 extern int wrdn(double n, int radix, int mode, int prc, int (*pf)(int, void*), void *pd);
+/* [cco] a precision for the writers below: as many digits as a float needs (radix 10) */
+#define DN_FLOAT_PREC (-2)
 /* floating-point formatter wit support for radices 10, 2, 4, 8, 16 */
 extern char *dntostr(char *buf, size_t len, double x, int radix, int mode, int prc);
 /* safe for fixed printing at the end of f range */

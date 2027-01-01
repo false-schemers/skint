@@ -2161,6 +2161,26 @@
           (set-kar! k 3)
           (kar k)))
 
+; no fields; a constructor for some of the fields, in another order; an internal definition
+(define-record-type <nothing> (make-nothing) nothing?)
+(test '(#t #f) (list (nothing? (make-nothing)) (nothing? (kons 1 2))))
+(define-record-type <some> (make-some c a) some? (a some-a) (b some-b set-some-b!) (c some-c))
+(test '(1 2 3) (let ((s (make-some 3 1))) (set-some-b! s 2) (list (some-a s) (some-b s) (some-c s))))
+(test '(7 #f) (let () (define-record-type t (make-t x) t? (x t-x)) (list (t-x (make-t 7)) (t? 7))))
+
+; expanding this must not take time exponential in the number of fields
+(define-record-type <many>
+  (make-many a b c d e f g h i j k l m n o p q r s t u v w x y z)
+  many?
+  (a many-a) (b many-b) (c many-c) (d many-d) (e many-e) (f many-f) (g many-g) (h many-h)
+  (i many-i) (j many-j) (k many-k) (l many-l) (m many-m set-many-m!) (n many-n) (o many-o)
+  (p many-p) (q many-q) (r many-r) (s many-s) (t many-t) (u many-u) (v many-v) (w many-w)
+  (x many-x) (y many-y) (z many-z set-many-z!))
+(test '(1 130 14 25 260)
+    (let ((r (make-many 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26)))
+      (set-many-m! r 130) (set-many-z! r 260)
+      (list (many-a r) (many-m r) (many-n r) (many-y r) (many-z r))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 
