@@ -18,6 +18,10 @@ what the host's libm provides.
 [ivset.md](ivset.md) — *(skint ivset)*, sets of integers held as sorted intervals,
 for when the membership is dense in runs.
 
+### Tables
+
+[eqtab.md](eqtab.md) — *(skint eqtab)*, hash tables for `eq?` and `eqv?` as plain vectors.
+
 ### Time and dates
 
 [time.md](time.md) — *(skint time)*, points in time and durations.

@@ -1,6 +1,6 @@
 ;;; Tests for SRFI 126 [cco]
 
-(import (scheme base) (scheme char) (scheme write) (srfi 126))
+(import (scheme base) (scheme char) (scheme write) (srfi 126) (only (skint hidden) %gc-count))
 (include "test.scm")
 
 (test-begin "srfi-126")
@@ -89,6 +89,29 @@
     (for-each (lambda (k) (hashtable-set! ht k #t)) (list p s v b))
     (set-car! p 5) (string-set! s 0 #\b) (vector-set! v 0 p) (bytevector-u8-set! b 0 7)
     (map (lambda (k) (hashtable-ref ht k #f)) (list p s v b))))
+;; keys that move: after garbage collections, and when a procedure of the user searches
+(define (collect!) (do ((n (%gc-count))) ((> (%gc-count) n)) (make-vector 1000 0)))
+(define moving (append (map list (iota 50)) (map number->string (iota 50)) (map (lambda (i) (lambda () i)) (iota 50))))
+(define (all-found? ht) (let loop ((l moving) (i 0)) (or (null? l) (and (eqv? (hashtable-ref ht (car l) #f) i) (loop (cdr l) (+ i 1))))))
+(define (fill-moving! ht) (let loop ((l moving) (i 0)) (when (pair? l) (hashtable-set! ht (car l) i) (loop (cdr l) (+ i 1)))) ht)
+(define mt (fill-moving! (make-eqv-hashtable)))
+(test '(#t #t #t) (let* ((a (all-found? mt)) (b (begin (collect!) (all-found? mt))) (c (begin (collect!) (all-found? (hashtable-copy mt))))) (list a b c)))
+(test '(150 none #t) ; set after a collection: the same keys, and not new ones
+  (begin (collect!) (fill-moving! mt) (collect!)
+         (list (hashtable-size mt) (hashtable-ref mt (list 0) 'none) (all-found? mt))))
+(test '(150 #t) ; the table is rehashed during a walk
+  (let ((n 0) (ok #t))
+    (hashtable-walk mt (lambda (k v) (if (= (modulo n 40) 0) (collect!)) (set! n (+ n 1))
+                                     (if (hashtable-contains? mt (list v)) (set! ok #f))
+                                     (if (not (eqv? (hashtable-ref mt k #f) v)) (set! ok #f))))
+    (list n ok)))
+(test '(75 #f #t)
+  (begin (hashtable-prune! mt (lambda (k v) (if (= (modulo v 40) 0) (collect!)) (hashtable-ref mt (list v) #f) (odd? v)))
+         (collect!)
+         (list (hashtable-size mt) (hashtable-contains? mt (list-ref moving 149)) (hashtable-contains? mt (list-ref moving 148)))))
+(test '(74 #f) (begin (collect!) (hashtable-delete! mt (car moving)) (list (hashtable-size mt) (hashtable-contains? mt (car moving)))))
+(test '(74 0) (let loop ((n 0)) (if (hashtable-empty? mt) (list n (hashtable-size mt))
+                (begin (if (= (modulo n 30) 0) (collect!)) (hashtable-pop! mt) (loop (+ n 1))))))
 (define-record-type point (make-point x) point? (x point-x set-point-x!))
 (test '(1 2 3 none)
   (let ((ht (make-eqv-hashtable)) (p1 (make-point 1)) (p2 (make-point 1)))

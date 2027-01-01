@@ -14,6 +14,7 @@ print
 apropos
 disasm
 debug
+eqtab
 ))
 
 (define *results* '())

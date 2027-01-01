@@ -167,3 +167,4 @@ The `skint` subtree contains SKINT-specific libraries:
 | `(skint print)` | Configurable `write`, and a Chez-style pretty-printer for code and data | [doc/skint/print.md](../doc/skint/print.md) |
 | `(skint apropos)` | Finding bound identifiers and library exports by name, as in Chez Scheme | [doc/skint/apropos.md](../doc/skint/apropos.md) |
 | `(skint disasm)` | Disassembling compiled code back to Core Scheme and to readable Scheme | [doc/skint/disasm.md](../doc/skint/disasm.md) |
+| `(skint eqtab)` | Minimal hash tables for `eq?` and `eqv?`, as plain vectors | [doc/skint/eqtab.md](../doc/skint/eqtab.md) |

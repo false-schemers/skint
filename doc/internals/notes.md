@@ -1602,3 +1602,34 @@ About `(skint compile)`, which this branch does not have. The text is in the bra
 ### [50] What a character is, in one module of the compiled runtime
 
 About `(skint compile)`, which this branch does not have. The text is in the branches that do.
+
+### [51] When another thread may run
+
+About `OPT_THREADS`, which this branch does not have. The text is in the branch that does.
+
+### [52] Hashing by address
+
+`n.c`, `eqtabfind`, `eqtablink`, `eqtabmove`; `i.c`, `%eqtab-find` and its neighbours;
+`lib/srfi/126.sld`, `lib/skint/eqtab.sld`.
+
+A table for `eq?` has to find a key after its contents change, so it can use only the address of a
+key in the heap, and that changes with every garbage collection.  The table therefore remembers the
+count of collections at its last rehashing.  A key that is found is the right one, whatever the
+count is.  If a key is not found, can move, and the count is not the current one, the table is
+rehashed and searched again.  That happens at most once after a collection, which has copied the
+whole table anyway.
+
+None of this allocates, so no address changes while it runs: rehashing only links the cells of
+the chains anew.  A table that is out of date may also get a new key at its present address.  The
+table stays out of date, and the next search that fails puts all in order.
+
+Keys that do not move are in the right bucket at any time: immediate objects, and the numbers
+in the heap, which are hashed by value because `eqv?` compares them so.  The hash of a number must
+agree with `iseqv`: all NaNs that are parts of a complex number are the same.
+
+A search may thus change the order of the chains.  Code that walks a table and calls a procedure of
+the user has to take a list of the entries first, since that procedure may search in the table.
+
+The bucket is the remainder of the two halves of the address, xor-ed.  The number of buckets should
+be odd, as addresses are multiples of 8.  A multiplicative hash was slower: it scatters fixnums that
+follow each other, and after a collection their entries are as scattered in the heap.

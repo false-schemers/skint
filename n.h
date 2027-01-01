@@ -742,6 +742,11 @@ extern size_t bvolen(bvofile_t *fp);
 /* internal list functions */
 extern int is_circular(obj x);
 extern int iseqv(obj x, obj y);
+/* [cco] tables of eq? and eqv?, rehashed when the keys have moved */
+extern int iseqtab(obj t);
+extern obj *eqtabfind(obj t, obj key);
+extern void eqtablink(obj t, obj c);
+extern void eqtabmove(obj from, obj to);
 extern obj ismemv(obj x, obj l);
 extern obj isassv(obj x, obj l);
 /* [cco] all three answer -1 unknown / 0 no / 1 yes; see n.c */

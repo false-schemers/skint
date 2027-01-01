@@ -9781,6 +9781,32 @@ int fneqv(const fatnum_t *fx, const fatnum_t *fy)
   { int res = gnumeqv(fx->t, fx->p, fy->t, fy->p);
     return (errno = 0), res; }
 
+/* [cco] hashes that agree with bneq and fneqv, in which all NaNs are the same */
+unsigned long bnhash(const bignum_t *n)
+{
+  uint32_t h = (uint32_t)(n->isneg != 0); size_t i;
+  for (i = 0; i < n->size; ++i) h = h * 16777619u + (uint32_t)n->limb[i];
+  return h;
+}
+
+unsigned long fnhash(const fatnum_t *fx)
+{
+  uint32_t h = fx->t; numt_t t = fx->t; const nump_t *p = fx->p;
+  for (; t; t >>= 2, ++p) {
+    uint32_t v = 0;
+    switch (t & NUMT_SS_MASK) {
+      case NUMT_FIX: v = (uint32_t)getfix(p); break;
+      case NUMT_BIG: v = (uint32_t)bnhash(getbig(p)); break;
+      case NUMT_FLO: {
+        union { double d; uint64_t u; } x; x.d = getflo(p);
+        if (x.d == x.d) v = (uint32_t)(x.u ^ (x.u >> 32));
+      } break;
+    }
+    h = h * 16777619u + v;
+  }
+  return h;
+}
+
 int fncmpc(const fatnum_t *fx, const fatnum_t *fy, ncmp_t c)
   { int res = gnumcmpc(fx->t, fx->p, fy->t, fy->p, c);
     return (errno = 0), res; }

@@ -273,6 +273,9 @@ words:
 (%heap-size)   ; semispace size in words
 ```
 
+A hash table whose keys are objects in the heap is out of date after a collection; note [52]
+of [notes.md](notes.md) tells how the tables of SRFI 126 use the count.
+
 ### Allocating safely
 
 The contract every allocation site must honour follows from the fact that a

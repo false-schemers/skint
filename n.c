@@ -1286,6 +1286,74 @@ int iseqv(obj x, obj y) {
   return 0;
 }
 
+/* [cco] hash tables for eq? and eqv?, where a key that can move is hashed by its address -- notes.md [52] */
+/* slot 0: count of collections at the last rehash, #f if no key moves; slot 1: #f for eq?; then the buckets */
+#define EQTAB_HDR 2
+extern int cxg_gccount;
+
+int iseqtab(obj t) { return is_vector(t) && vector_len(t) > EQTAB_HDR; }
+
+static uint32_t eqtabhash(obj x, int *pmoves)
+{
+  uint64_t v = (uint64_t)x; *pmoves = 0;
+  if (is_flonum(x)) v = (uint64_t)get_flobits(x);
+  else if (isobjptr(x)) {
+#ifdef OPT_TOWER
+    obj h = objptr_from_obj(x)[-1];
+    if (h == (obj)BIGNUM_NTAG) v = bnhash(get_bignum(x));
+    else if (h == (obj)FATNUM_NTAG) v = fnhash(get_fatnum(x));
+    else
+#endif
+    *pmoves = 1;
+  }
+  return (uint32_t)(v ^ (v >> 32));
+}
+
+#define eqtabslot(t, h) (&vector_ref(t, EQTAB_HDR + (int)((h) % (uint32_t)(vector_len(t) - EQTAB_HDR))))
+
+/* moves all entries, maybe in place; a cell that goes to a later bucket is then just seen twice */
+void eqtabmove(obj from, obj to)
+{
+  int i, n = vector_len(from), moves, any = 0;
+  if (from != to && vector_ref(to, 0)) { /* has keys that move: these have to be right, too */
+    if (vector_ref(to, 0) != fixnum_obj(cxg_gccount)) eqtabmove(to, to);
+    any = vector_ref(to, 0) != 0;
+  }
+  for (i = EQTAB_HDR; i < n; ++i) {
+    obj l = vector_ref(from, i); vector_ref(from, i) = null_obj();
+    while (is_pair(l)) {
+      obj c = l, e = pair_car(c), *p; l = pair_cdr(c);
+      p = eqtabslot(to, eqtabhash(is_pair(e) ? pair_car(e) : e, &moves)); any |= moves;
+      pair_cdr(c) = *p; *p = c;
+    }
+  }
+  vector_ref(to, 0) = any ? fixnum_obj(cxg_gccount) : bool_obj(0);
+}
+
+/* the place that holds the cell with the entry, or NULL */
+obj *eqtabfind(obj t, obj key)
+{
+  int moves, byval = vector_ref(t, 1) && isobjptr(key);
+  for (;;) {
+    uint32_t h = eqtabhash(key, &moves); obj *p;
+    if (moves && !vector_ref(t, 0)) return NULL;
+    for (p = eqtabslot(t, h); is_pair(*p); p = &pair_cdr(*p)) {
+      obj e = pair_car(*p), k; if (!is_pair(e)) continue;
+      k = pair_car(e); if (k == key || (byval && !moves && iseqv(k, key))) return p;
+    }
+    if (!moves || vector_ref(t, 0) == fixnum_obj(cxg_gccount)) return NULL;
+    eqtabmove(t, t);
+  }
+}
+
+/* adds a cell with a new key; no rehashing, as a table that is out of date just stays so */
+void eqtablink(obj t, obj c)
+{
+  int moves; obj *p = eqtabslot(t, eqtabhash(pair_car(pair_car(c)), &moves));
+  if (moves && !vector_ref(t, 0)) vector_ref(t, 0) = fixnum_obj(cxg_gccount);
+  pair_cdr(c) = *p; *p = c;
+}
+
 obj ismemv(obj x, obj l) {
   if (!x || notaptr(x) || notobjptr(x)) {
     for (; l != null_obj(); l = pair_cdr(l)) 

@@ -5,22 +5,19 @@
 ;;; Weak and ephemeral hashtables and the external representation, all optional, are
 ;;; not supported: a weakness other than #f is an error.
 ;;;
-;;; There is no hash by address in SKINT, as the garbage collector moves objects. The
-;;; tables for eq? and eqv? have to find a key after its contents change, so they can
-;;; use only what never does: a number, a symbol or a character is hashed as such, but
-;;; a string or a vector by its length, and all pairs are in one bucket. With many
-;;; keys of that kind a table is as fast as an association list.
+;;; A key of a table for eq? or eqv? is hashed by its address, if it can move, and the table is
+;;; rehashed when a key is not found and there was a garbage collection since the last
+;;; time; (skint hidden) has the operations for that. So a search may change the order in
+;;; such a table, and what calls a procedure of the user for each association has to take a
+;;; list of them first.
 
 (define-library (srfi 126)
   (import (scheme base) (scheme case-lambda) (scheme char) (scheme inexact)
           (scheme process-context) (scheme time)
-          (only (skint) fixnum? flonum? fxmodulo fxxor record? record-length
-                record-type-descriptor id? id->string)
-          (only (skint hidden) immediate-hash)
+          (only (skint) fixnum? fxmodulo fxxor id? id->string)
+          (only (skint hidden) immediate-hash
+                %eqtab-find %eqtab-link! %eqtab-unlink! %eqtab-move!)
           (only (srfi 69) hash string-hash))
-  (cond-expand
-    (full-numeric-tower (import (only (scheme complex) real-part imag-part)))
-    (else))
   (export
     make-eq-hashtable make-eqv-hashtable make-hashtable
     alist->eq-hashtable alist->eqv-hashtable alist->hashtable weakness
@@ -48,28 +45,6 @@
   (unless (symbol? symbol) (error "not a symbol" symbol))
   (immediate-hash symbol))
 
-(define (eqv-hash obj)
-  (cond ((number? obj) (number-hash obj))
-        ((string? obj) (string-length obj))
-        ((vector? obj) (vector-length obj))
-        ((bytevector? obj) (bytevector-length obj))
-        ((record? obj)
-         (let ((type (record-type-descriptor obj)))
-           (if (symbol? type) (immediate-hash type) (record-length obj))))
-        (else (immediate-hash obj)))) ; 0 for any other object in the heap
-
-(define (number-hash obj)
-  (cond ((or (fixnum? obj) (flonum? obj)) (immediate-hash obj))
-        ((real? obj) (immediate-hash (inexact obj)))
-        (else (complex-hash obj))))
-
-(cond-expand
-  (full-numeric-tower
-    (define (complex-hash z)
-      (fxxor (number-hash (real-part z)) (number-hash (imag-part z)))))
-  (else
-    (define (complex-hash z) 0)))
-
 (define salt
   (let ((seed (get-environment-variable "SRFI_126_HASH_SEED")))
     (if (and seed (not (string=? seed "")))
@@ -83,10 +58,12 @@
 
 ;;; Representation
 
-;; Buckets is a vector of association lists, and find is assq, assv, assoc, or a
-;; procedure like them. Hash is the hash function in use, and given is what
-;; hashtable-hash-function returns. No bucket after the one with index last has
-;; anything in it, as far as hashtable-pop! knows.
+;; Buckets is a vector of association lists after two other slots, which are for the
+;; %eqtab procedures: #f or a number in the first one, and in the second one #f if the
+;; equivalence is eq?. In a table for eq? or eqv?, hash and find are #f. In another table,
+;; hash is the hash function in use, and find is assq, assv, assoc, or a procedure like
+;; them. Given is what hashtable-hash-function returns. No bucket after the one with index
+;; last has anything in it, as far as hashtable-pop! knows.
 (define-record-type <hashtable>
   (%make-hashtable buckets size last find hash equiv given mutable?)
   hashtable?
@@ -120,35 +97,69 @@
            (if (even? length) (+ length 1) length)))
         (else (error "invalid capacity" capacity))))
 
-(define (new-hashtable length find hash equiv given)
-  (%make-hashtable (make-vector length '()) 0 0 find hash equiv given #t))
+(define header 2)
 
-(define (bucket-index ht key length)
-  (let ((h ((hash-procedure ht) key)))
-    (if (fixnum? h) (fxmodulo h length) (exact (modulo h length)))))
+(define (make-buckets length equiv)
+  (let ((v (make-vector (+ header length) '())))
+    (vector-set! v 0 #f)
+    (vector-set! v 1 (eq? equiv eqv?))
+    v))
+
+(define (new-hashtable length find hash equiv given)
+  (%make-hashtable (make-buckets length equiv) 0 0 find hash equiv given #t))
+
+(define (count-buckets v) (- (vector-length v) header))
+
+(define (bucket-index ht key v)
+  (let ((h ((hash-procedure ht) key)) (length (count-buckets v)))
+    (+ header (if (fixnum? h) (fxmodulo h length) (exact (modulo h length))))))
 
 (define (find-entry ht key)
   (let ((v (buckets ht)))
-    ((find-procedure ht) key (vector-ref v (bucket-index ht key (vector-length v))))))
+    (if (hash-procedure ht)
+        ((find-procedure ht) key (vector-ref v (bucket-index ht key v)))
+        (%eqtab-find v key))))
 
 (define (add-to-bucket! ht entry)
-  (let* ((v (buckets ht)) (i (bucket-index ht (car entry) (vector-length v))))
+  (let* ((v (buckets ht)) (i (bucket-index ht (car entry) v)))
     (vector-set! v i (cons entry (vector-ref v i)))
     (if (> i (last-bucket ht)) (set-last-bucket! ht i))))
 
 (define (add-entry! ht key value)
-  (let ((size (+ (%size ht) 1)) (v (buckets ht)))
-    (when (> size (vector-length v))
-      (set-buckets! ht (make-vector (+ 1 (* 2 (vector-length v))) '()))
-      (set-last-bucket! ht 0)
-      (vector-for-each
-        (lambda (l) (for-each (lambda (entry) (add-to-bucket! ht entry)) l))
-        v))
+  (let ((size (+ (%size ht) 1)))
+    (if (> size (count-buckets (buckets ht))) (grow! ht))
     (set-size! ht size)
-    (add-to-bucket! ht (cons key value))))
+    (let ((entry (cons key value)))
+      (if (hash-procedure ht)
+          (add-to-bucket! ht entry)
+          (%eqtab-link! (buckets ht) (list entry))))))
 
-(define (for-each-entry proc ht)
-  (vector-for-each (lambda (l) (for-each proc l)) (buckets ht)))
+(define (grow! ht)
+  (let* ((old (buckets ht))
+         (new (make-buckets (+ 1 (* 2 (count-buckets old))) (%equivalence-function ht))))
+    (set-buckets! ht new)
+    (cond ((hash-procedure ht)
+           (set-last-bucket! ht 0)
+           (for-each-entry (lambda (entry) (add-to-bucket! ht entry)) old))
+          (else (%eqtab-move! old new)))))
+
+;; proc must not search in the table
+(define (for-each-entry proc v)
+  (let ((length (vector-length v)))
+    (do ((i header (+ i 1)))
+        ((= i length))
+      (for-each proc (vector-ref v i)))))
+
+(define (entry-list ht)
+  (let ((entries '()))
+    (for-each-entry (lambda (entry) (set! entries (cons entry entries))) (buckets ht))
+    entries))
+
+;; for procedures of the user, which may search in it
+(define (walk-entries proc ht)
+  (if (vector-ref (buckets ht) 0)
+      (for-each proc (entry-list ht))
+      (for-each-entry proc (buckets ht))))
 
 (define (remove-entry entry l)
   (if (eq? (car l) entry)
@@ -163,7 +174,7 @@
     ((capacity) (make-eq-hashtable capacity #f))
     ((capacity weakness)
      (check-weakness weakness)
-     (new-hashtable (capacity->length capacity) assq eqv-hash eq? #f))))
+     (new-hashtable (capacity->length capacity) #f #f eq? #f))))
 
 (define make-eqv-hashtable
   (case-lambda
@@ -171,7 +182,7 @@
     ((capacity) (make-eqv-hashtable capacity #f))
     ((capacity weakness)
      (check-weakness weakness)
-     (new-hashtable (capacity->length capacity) assv eqv-hash eqv? #f))))
+     (new-hashtable (capacity->length capacity) #f #f eqv? #f))))
 
 (define make-hashtable
   (case-lambda
@@ -269,11 +280,14 @@
 
 (define (hashtable-delete! ht key)
   (check-mutable ht)
-  (let* ((v (buckets ht)) (i (bucket-index ht key (vector-length v)))
-         (l (vector-ref v i)) (entry ((find-procedure ht) key l)))
-    (when entry
-      (vector-set! v i (remove-entry entry l))
-      (set-size! ht (- (%size ht) 1)))))
+  (let ((v (buckets ht)))
+    (if (if (hash-procedure ht)
+            (let* ((i (bucket-index ht key v)) (l (vector-ref v i))
+                   (entry ((find-procedure ht) key l)))
+              (if entry (vector-set! v i (remove-entry entry l)))
+              entry)
+            (%eqtab-unlink! v key))
+        (set-size! ht (- (%size ht) 1)))))
 
 (define (hashtable-contains? ht key)
   (check-hashtable ht)
@@ -325,18 +339,26 @@
      (check-hashtable ht)
      (check-weakness weakness)
      (%make-hashtable
-       (vector-map (lambda (l) (map (lambda (entry) (cons (car entry) (cdr entry))) l))
-                   (buckets ht))
+       (copy-buckets (buckets ht))
        (%size ht) (last-bucket ht) (find-procedure ht) (hash-procedure ht)
        (%equivalence-function ht) (%hash-function ht) (and mutable #t)))))
+
+(define (copy-buckets old)
+  (let* ((length (vector-length old)) (new (make-vector length)))
+    (vector-set! new 0 (vector-ref old 0)) ; when that was right, so was the copy
+    (vector-set! new 1 (vector-ref old 1))
+    (do ((i header (+ i 1)))
+        ((= i length) new)
+      (vector-set! new i
+        (map (lambda (entry) (cons (car entry) (cdr entry))) (vector-ref old i))))))
 
 (define hashtable-clear!
   (case-lambda
     ((ht) (hashtable-clear! ht #f))
     ((ht capacity)
      (check-mutable ht)
-     (let ((length (if capacity (capacity->length capacity) (vector-length (buckets ht)))))
-       (set-buckets! ht (make-vector length '()))
+     (let ((length (if capacity (capacity->length capacity) (count-buckets (buckets ht)))))
+       (set-buckets! ht (make-buckets length (%equivalence-function ht)))
        (set-last-bucket! ht 0)
        (set-size! ht 0)))))
 
@@ -352,7 +374,7 @@
 (define (hashtable-sum ht init proc)
   (check-hashtable ht)
   (let ((acc init))
-    (for-each-entry (lambda (entry) (set! acc (proc (car entry) (cdr entry) acc))) ht)
+    (walk-entries (lambda (entry) (set! acc (proc (car entry) (cdr entry) acc))) ht)
     acc))
 
 (define (hashtable-map->lset ht proc)
@@ -376,23 +398,28 @@
 
 (define (hashtable-walk ht proc)
   (check-hashtable ht)
-  (for-each-entry (lambda (entry) (proc (car entry) (cdr entry))) ht))
+  (walk-entries (lambda (entry) (proc (car entry) (cdr entry))) ht))
 
 (define (hashtable-update-all! ht proc)
   (check-mutable ht)
-  (for-each-entry (lambda (entry) (set-cdr! entry (proc (car entry) (cdr entry)))) ht))
+  (walk-entries (lambda (entry) (set-cdr! entry (proc (car entry) (cdr entry)))) ht))
 
 (define (hashtable-prune! ht proc)
   (check-mutable ht)
-  (let ((v (buckets ht)))
-    (do ((i 0 (+ i 1)))
-        ((= i (vector-length v)))
-      (for-each
-        (lambda (entry)
-          (when (proc (car entry) (cdr entry))
-            (vector-set! v i (remove-entry entry (vector-ref v i)))
-            (set-size! ht (- (%size ht) 1))))
-        (vector-ref v i)))))
+  (let* ((v (buckets ht)) (moving? (vector-ref v 0))
+         (prune-list
+           (lambda (l remove!)
+             (for-each (lambda (entry)
+                         (when (proc (car entry) (cdr entry))
+                           (remove! entry)
+                           (set-size! ht (- (%size ht) 1))))
+                       l))))
+    (if moving?
+        (prune-list (entry-list ht) (lambda (entry) (%eqtab-unlink! v (car entry))))
+        (do ((i header (+ i 1)))
+            ((= i (vector-length v)))
+          (prune-list (vector-ref v i)
+            (lambda (entry) (vector-set! v i (remove-entry entry (vector-ref v i)))))))))
 
 (define (hashtable-merge! dest source)
   (check-mutable dest)
@@ -401,22 +428,26 @@
 
 (define (hashtable-find ht proc)
   (check-hashtable ht)
-  (let ((v (buckets ht)))
+  (let* ((v (buckets ht)) (moving? (vector-ref v 0)) (length (if moving? 1 (count-buckets v))))
     (let bucket-loop ((i 0))
-      (if (= i (vector-length v))
+      (if (= i length)
           (values #f #f #f)
-          (let loop ((l (vector-ref v i)))
+          (let loop ((l (if moving? (entry-list ht) (vector-ref v (+ header i)))))
             (cond ((null? l) (bucket-loop (+ i 1)))
                   ((proc (caar l) (cdar l)) (values (caar l) (cdar l) #t))
                   (else (loop (cdr l)))))))))
+
+(define (pop-start ht v)
+  (if (zero? (last-bucket ht)) (- (vector-length v) 1) (last-bucket ht)))
 
 (define (hashtable-pop! ht)
   (check-mutable ht)
   (if (zero? (%size ht)) (error "hashtable is empty" ht))
   (let ((v (buckets ht)))
-    (let loop ((i (last-bucket ht)))
-      (let ((l (vector-ref v i)))
-        (cond ((null? l) (loop (- i 1)))
+    (let loop ((i (if (hash-procedure ht) (last-bucket ht) (pop-start ht v))))
+      (let ((l (if (< i header) '() (vector-ref v i))))
+        (cond ((< i header) (loop (- (vector-length v) 1))) ; they have moved
+              ((null? l) (loop (- i 1)))
               (else
                 (vector-set! v i (cdr l))
                 (set-last-bucket! ht i)

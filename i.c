@@ -4474,6 +4474,38 @@ define_instruction(hshim) {
   gonexti();
 }
 
+/* [cco] (%eqtab-find tab key) => entry or #f */
+define_instruction(eqtget) {
+  obj k = spop(), *p; if (!iseqtab(ac)) failtype(ac, "hash table vector");
+  p = eqtabfind(ac, k);
+  ac = p ? pair_car(*p) : bool_obj(0);
+  gonexti();
+}
+
+/* [cco] (%eqtab-link! tab (list entry)) */
+define_instruction(eqtput) {
+  obj c = spop(); if (!iseqtab(ac)) failtype(ac, "hash table vector");
+  ckp(c); ckp(pair_car(c));
+  eqtablink(ac, c);
+  gonexti();
+}
+
+/* [cco] (%eqtab-unlink! tab key) => entry or #f */
+define_instruction(eqtdel) {
+  obj k = spop(), *p; if (!iseqtab(ac)) failtype(ac, "hash table vector");
+  p = eqtabfind(ac, k); ac = bool_obj(0);
+  if (p) { ac = pair_car(*p); *p = pair_cdr(*p); }
+  gonexti();
+}
+
+/* [cco] (%eqtab-move! from to) */
+define_instruction(eqtmov) {
+  obj t = spop(); if (!iseqtab(ac)) failtype(ac, "hash table vector");
+  if (!iseqtab(t)) failtype(t, "hash table vector");
+  eqtabmove(ac, t);
+  gonexti();
+}
+
 
 define_instruction(rdsx) {
   cks(ac); 

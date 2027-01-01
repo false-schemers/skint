@@ -676,6 +676,10 @@ declare_instruction(libdir,     "Zd",           0,  "base-library-directory",   
 declare_instruction(cfh,        "Zr",           0,  "%failure-handler",         '0', AUTOGL)
 declare_instruction(setcfh,     "Zv",           0,  "%set-failure-handler!",    '1', AUTOGL)
 declare_instruction(hshim,      "Zi\0f",        0,  "immediate-hash",           'b', AUTOGL)
+declare_instruction(eqtget,     "Ze",           0,  "%eqtab-find",              '2', AUTOGL)
+declare_instruction(eqtput,     "Zl",           0,  "%eqtab-link!",             '2', AUTOGL)
+declare_instruction(eqtdel,     "Zu",           0,  "%eqtab-unlink!",           '2', AUTOGL)
+declare_instruction(eqtmov,     "Zm",           0,  "%eqtab-move!",             '2', AUTOGL)
 
 /* serialization, deserialization, compilation-related instructions */             
 declare_instruction(igp,        "U0",           0,  "integrable?",              '1', AUTOGL)

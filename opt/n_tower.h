@@ -78,6 +78,9 @@ typedef struct fatnum4r { numt_t t; union { nump_t p[4]; const char *msg; } u; }
 /* return values: 1 = true, 0 = false */
 extern int fneqn(const fatnum_t *fx, const fatnum_t *fy);
 extern int fneqv(const fatnum_t *fx, const fatnum_t *fy);
+/* [cco] hashes that agree with bneq and fneqv */
+extern unsigned long bnhash(const bignum_t *n);
+extern unsigned long fnhash(const fatnum_t *fx);
 extern int fncmpc(const fatnum_t *fx, const fatnum_t *fy, ncmp_t c);
 extern int fnodd(const fatnum_t *fx);
 extern int fneven(const fatnum_t *fx);
