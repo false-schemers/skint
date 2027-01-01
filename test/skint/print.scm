@@ -1256,6 +1256,25 @@
 (test "(#0=(a) #0# #())\n" (pp 40 "(#0=(a) #0# #())" print-graph #t))
 (test "#0=(1 #() . #0#)\n" (pp 40 "#0=(1 #() . #0#)"))
 
+; a larger object: all shared parts are marked, and only they are, also if garbage
+; is collected in the process; reading it back gives the same structure
+(define (shared-list n)
+  (let loop ((i 0) (l '()))
+    (if (= i n) l (loop (+ i 1) (cons (let ((x (list i))) (list x x (list i))) l)))))
+(define (same-sharing? l n)
+  (or (and (null? l) (= n 0))
+      (let ((x (car l)))
+        (and (eq? (car x) (cadr x)) (not (eq? (car x) (caddr x)))
+             (equal? x (list (list (- n 1)) (list (- n 1)) (list (- n 1))))
+             (same-sharing? (cdr l) (- n 1))))))
+(define (printed obj . kv)
+  (let ((p (open-output-string)))
+    (apply pretty-print obj p kv)
+    (get-output-string p)))
+(test #t (same-sharing?
+  (read (open-input-string (printed (shared-list 2000) print-graph #t))) 2000))
+(test #f (memv #\= (string->list (printed (shared-list 2000) print-circle #t))))
+
 (display "\n--- All tests complete. ---\n")
 
 (test-end)

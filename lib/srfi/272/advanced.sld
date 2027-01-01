@@ -29,6 +29,11 @@
      (import (only (skint) numvector? numvector-length numvector-ref
        make-numvector numvector-set!)))
     (else))
+  ; hash tables for eq?, if there are any; see make-eq-table below
+  (cond-expand
+    ((library (skint eqtab))
+     (import (only (skint eqtab) make-eqtab eqtab-get! eqtab-put! eqtab-optimize!)))
+    (else))
 
 
   ; procedures
@@ -272,20 +277,38 @@
             (pp-hooks (add-pp-hook hooks pred (car args))))))
 
 
-    ; portable eq table, similar to R6RS(?) eq-hashtable
+    ; eq table, similar to R6RS(?) eq-hashtable; the portable one is an alist
     ; NB: better use native eq hash table if available!
+    ) ; begin
 
-    (define (make-eq-table) (cons 'table '()))
+  (cond-expand
+    ((library (skint eqtab))
+     (begin
+       ; eqtab with the number of additions left before it is checked for size
+       (define (make-eq-table) (cons 17 (make-eqtab)))
 
-    (define (table-ref ht key default)
-      (cond ((assq key (cdr ht)) => cdr) (else default)))
+       (define (table-ref ht key default) (eqtab-get! (cdr ht) key default))
 
-    (define (table-set! ht key val)
-      (let ((pair (assq key (cdr ht))))
-        (if pair
-            (set-cdr! pair val)
-            (set-cdr! ht (cons (cons key val) (cdr ht))))))
+       (define (table-set! ht key val)
+         (eqtab-put! (cdr ht) key val)
+         (set-car! ht (- (car ht) 1))
+         (when (= (car ht) 0)
+           (set-cdr! ht (eqtab-optimize! (cdr ht)))
+           (set-car! ht (quotient (vector-length (cdr ht)) 2))))))
+    (else
+     (begin
+       (define (make-eq-table) (cons 'table '()))
 
+       (define (table-ref ht key default)
+         (cond ((assq key (cdr ht)) => cdr) (else default)))
+
+       (define (table-set! ht key val)
+         (let ((pair (assq key (cdr ht))))
+           (if pair
+               (set-cdr! pair val)
+               (set-cdr! ht (cons (cons key val) (cdr ht))))))))) ; else, cond-expand
+
+  (begin
 
     ; functional modifications of alists
 
@@ -488,9 +511,9 @@
                  (lambda (pfx lenf reff sfx) #f)
                  (lambda (sh? widf wrtf) (not sh?))))))
       ; copies made by mark-shared, paired with the original objects
-      (define origins '())
+      (define origins (make-eq-table))
       (define (add-origin! copy x)
-        (when decorate (set! origins (cons (cons copy x) origins)))
+        (when decorate (table-set! origins copy x))
         copy)
       ; printed as a prefix followed by a single element?
       (define (prefix-list? lst sfx)
@@ -522,7 +545,7 @@
       ; this procedure returns either #f or a pair of lists of comments
       ; (tails . heads); cell is a pair that has x in its car, or #f
       (define (original x)
-        (cond ((assq x origins) => cdr) (else x)))
+        (table-ref origins x x))
       (define (decorations x cell)
         (cond ((or (not decorate) no-comments?) #f)
               ((and decorate-atom (atomic? x)) ; most of the elements go here

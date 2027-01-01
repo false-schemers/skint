@@ -21,6 +21,11 @@
   (cond-expand
     (skint (import (only (skint) box? box unbox)))
     (else))
+  ; hash tables for eq?, if there are any; see make-finder below
+  (cond-expand
+    ((library (skint eqtab))
+     (import (only (skint eqtab) make-eqtab eqtab-get! eqtab-put!)))
+    (else))
 
   ; procedures
   (export pp pp* pprint pprint-shared pprint-simple pprint-file
@@ -36,6 +41,20 @@
     pp-level pp-lines pp-indent pp-tab pp-max-tab pp-miser-width
     pp-inline-width pp-brackets pp-code pp-pretty pp-newline
     pp-color pp-emit pp-tint pp-decorate pp-styles pp-hooks)
+
+  ; takes an alist, returns a procedure that finds a value for the key, or #f
+  (cond-expand
+    ((library (skint eqtab))
+     (begin
+       (define (make-finder alist)
+         (define tab (make-eqtab #f (+ (* 2 (length alist)) 1)))
+         ; if there are several entries for the key, the first one counts
+         (for-each (lambda (p) (eqtab-put! tab (car p) (cdr p))) (reverse alist))
+         (lambda (x) (eqtab-get! tab x)))))
+    (else
+     (begin
+       (define (make-finder alist)
+         (lambda (x) (cond ((assq x alist) => cdr) (else #f)))))))
 
   (begin
     (define *fold-case* #f)
@@ -79,11 +98,12 @@
     ; are converted to lists, pairs should be the ones known to be keys for comments;
     ; commented numerical vectors are also here, as regular vectors with other prefix
     (define (commented-vector-hook vecs)
+      (define find (make-finder vecs))
       (lambda (x)
         (and (vector? x)
-             (let ((p (assq x vecs)))
+             (let ((p (find x)))
                (and p
-                    (glst-pp-hook (cadr p) (lambda (x) (cddr p)) list->vector ")"))))))
+                    (glst-pp-hook (car p) (lambda (x) (cdr p)) list->vector ")"))))))
 
     ; does this token look like a decimal number? It should not reject numbers;
     ; accepting a malformed one is ok, as it is going to be printed as is
@@ -433,9 +453,7 @@
 
     ; value for pp-decorate parameter
     (define (decorator decs adecs)
-      (define (finder alist)
-        (lambda (x) (cond ((assq x alist) => cdr) (else #f))))
-      (cons (finder decs) (finder adecs)))
+      (cons (make-finder decs) (make-finder adecs)))
 
     ; reads an object, ignoring comments but keeping notation of numbers
     (define (read-plain ip hash?)

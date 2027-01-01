@@ -9,6 +9,8 @@
            numvector? numvector-length numvector-ref
            make-numvector numvector-set!))
 
+  (import (only (skint eqtab) make-eqtab eqtab-get! eqtab-put! eqtab-optimize!))
+
   ; procedures
   (export print pretty-print)
 
@@ -134,20 +136,20 @@
 (define (atom-print-hook sh? widf wrtf)
   (list 'at sh? widf wrtf))
 
-; portable eq table, similar to R6RS(?) eq-hashtable   
+; eq hash table: an eqtab with the number of additions left before it is checked for size. [cco]
 
 (define (make-eq-table)
-  (cons 'table '()))
+  (cons 17 (make-eqtab)))
 
 (define (table-ref ht key default)
-  (cond [(assq key (cdr ht)) => cdr]
-        [else default]))
+  (eqtab-get! (cdr ht) key default))
 
 (define (table-set! ht key val)
-  (let ([pair (assq key (cdr ht))])
-    (if pair
-        (set-cdr! pair val)
-        (set-cdr! ht (cons (cons key val) (cdr ht))))))
+  (eqtab-put! (cdr ht) key val)
+  (set-car! ht (- (car ht) 1))
+  (when (= (car ht) 0)
+    (set-cdr! ht (eqtab-optimize! (cdr ht)))
+    (set-car! ht (quotient (vector-length (cdr ht)) 2))))
 
 
 ; formatting style registry (private)

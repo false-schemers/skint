@@ -293,4 +293,29 @@
 (test "(define (f alpha beta)\n      (body gamma delta))\n\n    (g)\n\n    h\n\n"
   (reprinted top-forms pp-indent 4 pp-width 40 pp-decorate #f))
 
+; a larger object: all shared parts are marked, and only they are, also if garbage
+; is collected in the process; reading it back gives the same structure
+(define (shared-list n)
+  (let loop ((i 0) (l '()))
+    (if (= i n) l (loop (+ i 1) (cons (let ((x (list i))) (list x x (list i))) l)))))
+(define (same-sharing? l n)
+  (or (and (null? l) (= n 0))
+      (let ((x (car l)))
+        (and (eq? (car x) (cadr x)) (not (eq? (car x) (caddr x)))
+             (equal? x (list (list (- n 1)) (list (- n 1)) (list (- n 1))))
+             (same-sharing? (cdr l) (- n 1))))))
+(test #t (same-sharing?
+  (read (open-input-string (printed (shared-list 2000) pp-graph #t pp-code #f))) 2000))
+(test #f (memv #\= (string->list (printed (shared-list 2000) pp-circle #t pp-code #f))))
+
+; comments are found by the original object, though there are shared parts inside
+(define commented (shared-list 200))
+(define (count-char c s)
+  (let loop ((l (string->list s)) (n 0))
+    (if (null? l) n (loop (cdr l) (if (char=? (car l) c) (+ n 1) n)))))
+(test 200
+  (count-char #\;
+    (printed commented pp-graph #t
+      pp-decorate (lambda (x) (and (memq x commented) '("; c"))))))
+
 (test-end)
