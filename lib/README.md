@@ -53,6 +53,7 @@ This directory contains additional external libraries in a form of .sld files. T
 95
 98
 111
+112
 113
 115+
 116
@@ -80,16 +81,19 @@ This directory contains additional external libraries in a form of .sld files. T
 156
 158
 160+
+161
 162
 165
 166
 171
 172
 173
+174
 175
 176
 178
 180+
+185
 189
 192
 193
@@ -99,6 +103,7 @@ This directory contains additional external libraries in a form of .sld files. T
 207
 209
 214
+215
 217
 219
 221
@@ -129,7 +134,8 @@ Note: SRFIs marked with an asterisk are implemented in abridged form: parts that
 tower (both features are not required by R7RS Small) are omitted. SRFIs marked with a plus are implemented in abridged form in basic 
 configuration, but automatically provide full functionality if the corresponding option (`OPT_TOWER` / `OPT_UNICODE`) was configured
 or selected at SKINT build time. SRFI-19 is exact-integer-closed under OPT_TOWER configurations, falling back to inexact integers in tower-less ones.
-In the same way, SRFI-180 reads JSON integers that are not fixnums as exact integers under OPT_TOWER configurations, and as inexact ones otherwise. 
+In the same way, SRFI-180 reads JSON integers that are not fixnums as exact integers under OPT_TOWER configurations, and as inexact ones otherwise.
+The components of SRFI-174 timespecs are exact integers under OPT_TOWER configurations; otherwise, they can also be inexact integers, as in SRFI-19.
 SRFI-207 is provided without the `#u8"..."` notation in the Scheme reader; `read-textual-bytestring` reads it from a port.
 
 The `skint` subtree contains SKINT-specific libraries:
