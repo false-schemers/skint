@@ -9,13 +9,14 @@
 ;;; Fields of a record have names only if it is made by (srfi 99).
 
 (define-library (srfi 279)
-  (import (scheme base) (scheme case-lambda) (scheme char) (scheme complex) (scheme inexact) (scheme write)
+  (import (scheme base) (scheme case-lambda) (scheme char) (scheme complex) (scheme file) (scheme inexact)
+          (scheme write)
           (only (skint) record-length record-ref
                 failure-object? failure-object-message failure-object-irritants)
           (rename (only (skint) record? record-type-descriptor)
             (record? base:record?) (record-type-descriptor base:record-rtd))
           (only (skint disasm) da)
-          (srfi 4) (only (srfi 69) hash-table? hash-table-size hash-table->alist
+          (srfi 4) (srfi 14) (only (srfi 69) hash-table? hash-table-size hash-table->alist
                          hash-table-equivalence-function hash-table-hash-function)
           (srfi 99 records procedural) (srfi 99 records inspection)
           (only (srfi 111) box? unbox)
@@ -60,6 +61,7 @@
         ((error-object? obj) 'error-object)
         ((hash-table? obj) 'hash-table)
         ((hashtable? obj) 'hashtable)
+        ((char-set? obj) 'char-set)
         ((rtd? obj) 'record-type)
         ((numeric-vector-tag obj) 'numeric-vector)
         ((base:record? obj) 'record)
@@ -95,6 +97,7 @@
        (table-properties (hashtable-size obj) (hashtable-mutable? obj)
          (hashtable-equivalence-function obj) (hashtable-hash-function obj))
        (hashtable-map->lset obj list)))
+    ((char-set) (char-set-properties obj))
     ((record-type) (rtd-properties obj))
     ((numeric-vector) (numeric-vector-properties obj))
     ((record) (record-properties obj))
@@ -225,6 +228,7 @@
             (list 'string->symbol (string->symbol s))
             (list 'string->utf8 bytes))
       (optional 'string->number (lambda () (string->number s)))
+      (list (list 'file-exists? (guard (e (#t #f)) (file-exists? s))))
       (index (string->list s)))))
 
 (define (bytevector->list b)
@@ -328,6 +332,31 @@
     (lambda ()
       (cond ((assq proc known-procedures) => cdr)
             (else (let ((name (da proc))) (and (symbol? name) name)))))))
+
+;;; Character sets
+
+(define known-char-sets
+  (list (cons char-set:lower-case 'char-set:lower-case)
+        (cons char-set:upper-case 'char-set:upper-case)
+        (cons char-set:title-case 'char-set:title-case)
+        (cons char-set:letter 'char-set:letter) (cons char-set:digit 'char-set:digit)
+        (cons char-set:letter+digit 'char-set:letter+digit)
+        (cons char-set:graphic 'char-set:graphic)
+        (cons char-set:printing 'char-set:printing)
+        (cons char-set:whitespace 'char-set:whitespace)
+        (cons char-set:iso-control 'char-set:iso-control)
+        (cons char-set:punctuation 'char-set:punctuation)
+        (cons char-set:symbol 'char-set:symbol)
+        (cons char-set:hex-digit 'char-set:hex-digit)
+        (cons char-set:blank 'char-set:blank) (cons char-set:ascii 'char-set:ascii)
+        (cons char-set:empty 'char-set:empty) (cons char-set:full 'char-set:full)))
+
+(define (char-set-properties cs)
+  (let ((name (assq cs known-char-sets)))
+    (append
+      (list (list 'char-set-size (char-set-size cs)))
+      (if name (list (list 'char-set-name (cdr name))) '())
+      (map (lambda (c) (list c c)) (reverse (char-set->list cs))))))
 
 ;;; Records
 

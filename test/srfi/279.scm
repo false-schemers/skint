@@ -2,7 +2,7 @@
 
 (import (except (scheme base) define-record-type) (scheme char) (scheme complex) (scheme eval) (scheme inexact)
         (rename (only (scheme base) define-record-type) (define-record-type define-base-record-type))
-        (scheme write) (srfi 4) (srfi 69) (srfi 99) (srfi 111) (only (srfi 126) alist->eq-hashtable)
+        (scheme write) (srfi 4) (srfi 14) (srfi 69) (srfi 99) (srfi 111) (only (srfi 126) alist->eq-hashtable)
         (srfi 229) (srfi 279))
 (include "test.scm")
 
@@ -121,6 +121,12 @@
 (test '(1 eq? 1) (get (alist->eq-hashtable '((a . 1))) 'hash-table-size 'hash-table-equivalence-function 'a))
 (test '(s8 2 -1 2) (get '#s8(-1 2) 'vector-tag 's8vector-length 0 1))
 (test '(f64 1 2.5) (get (f64vector 2.5) 'vector-tag 'f64vector-length 0))
+
+;; character sets, and files
+(test '(char-set 3 none #\a #\b #\c none) (get (string->char-set "cab") 'type 'char-set-size 'char-set-name #\a #\b #\c #\d))
+(test '(10 char-set:digit #\7) (if (char-set-contains? char-set:digit (integer->char 255)) '() (cons 10 (get char-set:digit 'char-set-name #\7))))
+(test '(char-set:empty 0) (get char-set:empty 'char-set-name 'char-set-size))
+(test '(#t #f #f) (map (lambda (s) (car (get s 'file-exists?))) '("test/srfi/279.scm" "test/srfi/no such file" "")))
 
 ;;; Description
 

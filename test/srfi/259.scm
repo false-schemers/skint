@@ -1,4 +1,4 @@
-;;; Tests for SRFI 259; the transcript of the SRFI and some more [cco]
+;;; Tests for SRFI 259 [cco]
 
 (import (scheme base) (srfi 229) (srfi 259)
         (only (skint) failure-object? failure-object-message failure-object-irritants))
@@ -166,6 +166,177 @@
   (test 9 (area (square 3)))
   (test 36 (area (scale (square 3) 2)))
   (test 'none (area 1))
+  (test-error ((square 3))))
+
+;;; Tests of the SRFI: the transcript in its text, which is suitable for use as a test
+;;; suite, as it says. [cco]
+;;;
+;;; SPDX-FileCopyrightText: 2025 Daphne Preston-Kendal
+;;; SPDX-License-Identifier: MIT
+;;;
+;;; Permission is hereby granted, free of charge, to any person obtaining a copy of this
+;;; software and associated documentation files (the "Software"), to deal in the
+;;; Software without restriction, including without limitation the rights to use, copy,
+;;; modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+;;; and to permit persons to whom the Software is furnished to do so, subject to the
+;;; following conditions:
+;;;
+;;; The above copyright notice and this permission notice shall be included in all
+;;; copies or substantial portions of the Software.
+;;;
+;;; THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+;;; INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+;;; PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+;;; HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+;;; CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+;;; OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+;; A single procedure tag
+
+(define-procedure-tag make-a-tagged a-tagged? a-tag)
+
+(define (greet whom) (list 'hello whom))
+
+(define greet-a (make-a-tagged 12 greet))
+
+(test #t (a-tagged? greet-a))
+(test #f (a-tagged? greet))
+(test #f (a-tagged? 'a))
+
+(test 12 (a-tag greet-a))
+(test-error (a-tag greet))
+(test-error (a-tag 'a))
+
+(test '(hello world) (greet 'world))
+(test '(hello world) (greet-a 'world))
+
+(define greet-a* (make-a-tagged 12 greet))
+(test #f (eqv? greet-a greet-a*))
+(test #f (eq? greet-a greet-a*))
+
+(test '(hello world) (greet-a* 'world))
+
+;; A second procedure tag
+
+(define-procedure-tag make-b-tagged b-tagged? b-tag)
+
+(define greet-b (make-b-tagged 34 greet))
+
+(test #f (a-tagged? greet-b))
+(test #t (b-tagged? greet-b))
+
+(test 34 (b-tag greet-b))
+
+;; Two tags on a single procedure
+
+(define greet-ab (make-b-tagged 56 greet-a))
+
+(test #t (a-tagged? greet-ab))
+(test #t (b-tagged? greet-ab))
+
+(test 12 (a-tag greet-ab))
+(test 56 (b-tag greet-ab))
+
+;; Replacing an existing tag
+
+(define greet-ab* (make-a-tagged 1234 greet-ab))
+
+(test #t (a-tagged? greet-ab*))
+(test #t (b-tagged? greet-ab*))
+
+(test 1234 (a-tag greet-ab*))
+(test 56 (b-tag greet-ab*))
+
+(test 12 (a-tag greet-ab))
+
+;; Define-procedure-tag is generative
+
+(define (make-procedure-tag)
+  (define-procedure-tag make is-a? ref)
+  (values make is-a? ref))
+
+(define-values (make-c-tagged c-tagged? c-tag) (make-procedure-tag))
+(define-values (make-d-tagged d-tagged? d-tag) (make-procedure-tag))
+
+(define greet-c (make-c-tagged 'alpha greet))
+(define greet-d (make-d-tagged 'beta greet))
+
+(test #t (c-tagged? greet-c))
+(test #f (d-tagged? greet-c))
+(test #f (c-tagged? greet-d))
+(test #t (d-tagged? greet-d))
+
+(test 'alpha (c-tag greet-c))
+(test 'beta (d-tag greet-d))
+
+
+;;; The object system in the text of the SRFI, and tests of it [cco]
+
+(define (assertion-violation who message . irritants)
+  (apply error message irritants))
+
+(define-procedure-tag make-object object? object-vtable)
+
+(define-syntax object
+  (syntax-rules ()
+    ((_ proc-expr ((operation . formals) body_0 body_1 ...) ...)
+     (letrec*
+         ((proc
+           (cond (proc-expr)
+                 (else (lambda ignored
+                         (assertion-violation #f
+                                              "object not callable"
+                                              proc)))))
+          (obj
+           (make-object
+            (lambda (op)
+              (cond ((eqv? op operation)
+                     (lambda formals body_0 body_1 ...)) ...
+                    (else #f)))
+            proc)))
+       obj))))
+
+(define-syntax operation
+  (syntax-rules ()
+    ((_ default-expr ((operation . formals) body_0 body_1 ...) ...)
+     (letrec
+         ((default default-expr)
+          (op
+           (object
+               (case-lambda
+                 (()
+                  (if default
+                      (default)
+                      (assertion-violation #f
+                                           "operation not defined")))
+                 ((obj . args)
+                  (cond ((and (object? obj)
+                              ((object-vtable obj) op))
+                         => (lambda (method)
+                              (apply method obj args)))
+                        (default (apply default obj args))
+                        (else (assertion-violation #f
+                                                   "operation not defined")))))
+             ((operation? self) #t)
+             ((operation . formals) body_0 body_1 ...) ...)))
+       op))))
+
+(define operation? (operation (lambda (obj) #f)))
+
+(let ()
+  (define area (operation (lambda (obj) 'none)))
+  (define scale (operation #f))
+  (define answer (operation #f ((area self) 'operation)))
+  (define (square a)
+    (object #f ((area self) (* a a)) ((scale self k) (square (* a k)))))
+  (define callable (object (lambda (x) (+ x 1)) ((area self) (self 1))))
+  (test '(#t #t #f #f) (map operation? (list area scale (square 1) car)))
+  (test '(#t #t #f) (map object? (list area (square 1) car)))
+  (test '(9 36) (list (area (square 3)) (area (scale (square 3) 2))))
+  (test '(3 2) (list (callable 2) (area callable)))
+  (test '(none none operation) (list (area 1) (area car) (area answer)))
+  (test-error (scale 1 2))
+  (test-error (scale))
   (test-error ((square 3))))
 
 (test-end)

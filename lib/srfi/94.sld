@@ -71,10 +71,10 @@
 (define (real-atan y . rest)
   (if (null? rest) (real-atan1 y) (apply real-atan2 y rest)))
 
-;; logarithm of x to the base y; there is none to the base 1
+;; logarithm of x to the base y; the quotient that defines it is infinite for the base 1
 (define real-log
   (real-only2 'real-log
-    (lambda (y x) (and (not (= y 1)) (log x y)))))
+    (lambda (y x) (if (= y 1) (/ (log x) 0.0) (log x y)))))
 
 (define real-expt
   (real-only2 'real-expt
