@@ -1619,10 +1619,10 @@ char *t_code[] = {
   "e r5rs null environment),@(y5:error)[21",
 
   "P", "environment",
-  "%!0,,,,#0#1#2#3.4,'(y6:import)c.!0@(y16:root-environment).!1${.3^,.3^,"
-  "@(y22:preprocess-import-sets)[02}.!2${'1,.5^d,@(y18:eal->name-registry"
-  ")[02}.!3${.4^a,@(y25:compile-and-run-core-expr)[01}.3^,@(y25:make-read"
-  "only-environment)[51",
+  "%!0,,,,#0#1#2#3.4,'(y6:import)c.!0${@(y20:*root-name-registry*),@(y20:"
+  "make-sld-environment)[01}.!1${.3^,.3^,@(y22:preprocess-import-sets)[02"
+  "}.!2${'1,.5^d,@(y18:eal->name-registry)[02}.!3${.4^a,@(y25:compile-and"
+  "-run-core-expr)[01}.3^,@(y25:make-readonly-environment)[51",
 
   "C", 0,
   "f@!(y9:*verbose*)",

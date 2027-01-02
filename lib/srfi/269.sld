@@ -21,12 +21,18 @@
   (error "no test runner is set: see set-default-test-runner! in SRFI 269"
          (cdr (assq 'type message))))
 
-(define current-test-runner (make-parameter no-test-runner))
+(define default-test-runner no-test-runner)
 
-;; within parameterize, this is for the extent of that only
-(define (set-default-test-runner! runner)
+;; The default runner applies wherever there is no parameterize around, even if it is set
+;; inside of one. So it is not the value of the parameter, but what that calls.
+(define current-test-runner
+  (make-parameter (lambda (message) (default-test-runner message))))
+
+(define (set-default-test-runner! runner) ; => the previous one
   (unless (procedure? runner) (error "test runner is not a procedure" runner))
-  (current-test-runner runner))
+  (let ((previous default-test-runner))
+    (set! default-test-runner runner)
+    previous))
 
 (define (send-message type key entity . rest)
   ((current-test-runner) (cons (cons 'type type) (cons (cons key entity) rest))))
@@ -110,9 +116,8 @@
      (define name (suite-loader (symbol->string 'name) . rest)))))
 
 (define (make-loader type key entity)
-  (case-lambda
-    (() (send-message type key entity))
-    ((alist) (send-message type key entity (cons 'load/metadata alist)))))
+  (define (load alist) (send-message type key entity (cons 'load/metadata alist)))
+  (case-lambda (() (load '())) ((alist) (load alist))))
 
 (define (make-test-loader procedure description alist)
   (check-description description)

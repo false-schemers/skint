@@ -3342,6 +3342,12 @@
 
 (test "FooBar" (symbol->string (eval '(string->symbol "FooBar") (scheme-report-environment 5))))
 
+; [cco] environment loads the libraries that are not loaded yet
+(test 2 (eval '(vec:vector-count even? #(1 2 4)) (environment '(scheme base) '(prefix (only (srfi 133) vector-count) vec:))))
+(test '(2 1) (eval '(receive (a b) (values 1 2) (list b a)) (environment '(scheme base) '(srfi 8))))
+(test "library not found"
+  (guard (e [(error-object? e) (error-object-message e)]) (environment '(no such library))))
+
 ; extra tests for compliant quasiquote
 
 ; basic unquote at head

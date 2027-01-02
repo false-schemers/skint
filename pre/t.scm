@@ -2569,7 +2569,7 @@
 ; this freaking thing breaks expand-time -- run-time barrier!
 (define (environment . isets)
   (define iform (cons 'import isets)) ; incredibly stupid, but whatcha gonna do
-  (define ienv root-environment) ; it's a procedure, so there you go...
+  (define ienv (make-sld-environment *root-name-registry*)) ; [cco] loads libraries, as import does
   (define ic&eal (preprocess-import-sets iform ienv)) ;=> (init-core . exports-eal)
   (define ir (eal->name-registry (cdr ic&eal) 1)) ; handmade import registry from ial
   ; initialization code got to be run, so we may as well do it right now

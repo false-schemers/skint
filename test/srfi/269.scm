@@ -23,10 +23,22 @@
 
 ;;; Runner
 
-(test #t (eq? (current-test-runner) simple-test-runner))
+(define (run what) ((current-test-runner) what))
 (test-error (set-default-test-runner! 'runner))
-(test #t (let ((r (lambda (m) 1))) (set-default-test-runner! r)
-           (let ((same (eq? (current-test-runner) r))) (set-default-test-runner! simple-test-runner) same)))
+(define (r1 m) (list 1 m))
+(define (r2 m) (list 2 m))
+(define (r3 m) (list 3 m))
+(test '(#t #t (2 m)) ; the result is the previous one
+  (let* ((old (set-default-test-runner! r1)) (previous (set-default-test-runner! r2)) (v (run 'm)))
+    (set-default-test-runner! old)
+    (list (eq? old simple-test-runner) (eq? previous r1) v)))
+(test '((1 a) (3 b) (3 c) (2 d)) ; set inside of parameterize, it is for the outside
+  (let* ((old (set-default-test-runner! r1)) (a (run 'a))
+         (l (parameterize ((current-test-runner r3))
+              (let ((b (run 'b))) (set-default-test-runner! r2) (list b (run 'c)))))
+         (d (run 'd)))
+    (set-default-test-runner! old)
+    (cons a (append l (list d)))))
 
 ;;; Assertions
 
@@ -62,7 +74,7 @@
 ;;; Tests
 
 (define t1 (car (logged nothing (t:test "one" () 1 2))))
-(test '((type test) runner/load-test) (list (keys t1) (key 'type t1)))
+(test '((type test load/metadata) runner/load-test) (list (keys t1) (key 'type t1)))
 (test '((test/body-procedure test/description test/metadata) "one" () 2 #t)
   (let ((t (key 'test t1)))
     (list (keys t) (key 'test/description t) (key 'test/metadata t) ((key 'test/body-procedure t) 'c) (test? t))))
@@ -76,16 +88,16 @@
 (test #t (procedure? (key 'test/body-procedure (key 'test (car (logged nothing (t:test "empty" ())))))))
 
 (define loader (test-loader "later" () (meta '((a . 1))) (check #t)))
-(test '(0 (type test) (type test load/metadata) ((b . 2)) ((a . 1)) #t)
+(test '(0 (type test load/metadata) () ((b . 2)) ((a . 1)) #t)
   (let ((l0 (logged nothing #t)) (l1 (logged nothing (loader))) (l2 (logged nothing (loader '((b . 2))))))
-    (list (length l0) (keys (car l1)) (keys (car l2)) (key 'load/metadata (car l2))
+    (list (length l0) (keys (car l1)) (key 'load/metadata (car l1)) (key 'load/metadata (car l2))
           (key 'test/metadata (key 'test (car l2)))
           (eq? (key 'test (car l1)) (key 'test (car l2))))))
 
 ;;; Suites
 
 (define s1 (car (logged nothing (suite "s" (meta '((k . v))) (t:test "one" () 1) (suite "inner")))))
-(test '((type suite) runner/load-suite) (list (keys s1) (key 'type s1)))
+(test '((type suite load/metadata) runner/load-suite) (list (keys s1) (key 'type s1)))
 (test '((suite/body-thunk suite/description suite/metadata) "s" ((k . v)) #t #f)
   (let ((s (key 'suite s1))) (list (keys s) (key 'suite/description s) (key 'suite/metadata s) (suite? s) (test? s))))
 (test '(runner/load-test runner/load-suite)
