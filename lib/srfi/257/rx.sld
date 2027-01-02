@@ -27,15 +27,19 @@
     (reverse acc))
   (regexp-fold re kons '() str finish))
 
-(define (regexp-search-all/list-of-submatch-lists re str)
-  (define (empty-lists) ; returned on no matches 
-    (let ((el (list '()))) (set-cdr! el el) el))
+; returns #f on no matches
+(define (regexp-search-all/list-of-submatch-lists+ re str)
   (define (kons i m str acc) 
     (let ((l (regexp-match->list m)))
       (if (null? acc) (map list l) (map cons l acc))))
   (define (finish i m str acc) 
-    (if (null? acc) (empty-lists) (map reverse acc)))
+    (and (pair? acc) (map reverse acc)))
   (regexp-fold re kons '() str finish))
+
+(define (regexp-search-all/list-of-submatch-lists re str)
+  (define (empty-lists) ; returned on no matches 
+    (let ((el (list '()))) (set-cdr! el el) el))
+  (or (regexp-search-all/list-of-submatch-lists+ re str) (empty-lists)))
 
 (define-match-pattern ~/ ()
   ((~/ x) 
@@ -70,8 +74,8 @@
 
 (define-match-pattern ~/all+ ()
   ((~/+ x s*pat ...) ; $0*, $1*, ...
-   (~string? (~prop (lambda (s) (regexp-search-all (ssorx x) s)) => 
-                (~pair? (~list* s*pat ... _))))))
+   (~string? (~test (lambda (s) (regexp-search-all/list-of-submatch-lists+ (ssorx x) s)) => 
+                (~list* s*pat ... _)))))
 
 (define-match-pattern ~/etc ()
   ((~/etc x spat ...) ; $0, $1, ...

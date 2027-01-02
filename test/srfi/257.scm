@@ -1125,4 +1125,79 @@
 (test-equal '("abc" "123" "def" "456" "ghi" "789")
   (match "abc123def456ghi789" ((~/partitioned "{d}*" l) l)))
 
+; [cco] bodies and expressions in patterns may have ellipses of their own
+
+(define-syntax test-ellipsis
+  (syntax-rules ()
+    ((_ res in pat arg ...)
+     (test res (match in (pat (let-syntax ((m (syntax-rules () ((_ x (... ...)) (list x (... ...)))))) (m arg ...))))))))
+
+(test '(1 2 1) (match '(1 2) (`(,a ,b) (let-syntax ((m (syntax-rules () ((_ x ...) (list x ...))))) (m a b a)))))
+(test '((2 3 1) (5 4))
+  (match 0 (_ (let-syntax ((m (syntax-rules () ((_ (x y ...) ...) '((y ... x) ...))))) (m (1 2 3) (4 5))))))
+(test-ellipsis '((1 2) (1 2)) '(1 2) (~etc a) a a)
+(test-ellipsis '(1 2) '(1 2) (~or `(,a) `(,a ,b)) a b)
+(test '(x y (p ... q)) (match '(x ... y) ((~list a '... b) (list a b '(p ... q)))))
+(test 'five (match 5 ((~value (let-syntax ((m (syntax-rules () ((_ x ...) (+ x ...))))) (m 2 3))) 'five)))
+(test '((1 2) (1 2))
+  (sr-match '(1 2) () ((a ...) (let-syntax ((m (syntax-rules () ((_ x ...) (list x ...))))) (m a a)))))
+
+; [cco] failure of a pattern makes the iterative ones before it try their next solutions
+
+(define-syntax test-match ; all solutions in order
+  (syntax-rules ()
+    ((_ res in pat exp)
+     (test 'res (let ((l '())) (match in (pat (=> next back) (set! l (cons exp l)) (back)) (_ (reverse l))))))))
+
+(test-match (((1) (2))) '((1 2) (1)) (~cons (~append a b) `(,a)) (list a b))
+(test-match (((1) (2))) '((1 2) (1)) (~list (~append a b) a) (list a b))
+(test-match (((1 2) (3))) '((1 2 3) (3)) (~list (~append/ng a b) b) (list a b))
+(test-match (((1) (2))) '(1 2) (~and (~append a b) (~prop cdr => b)) (list a b))
+(test-match ((b a)) '((a b) b) (~list (~list-no-order x y) x) (list x y))
+(test-match (("ab" "cd")) '("ab-cd" "cd") (~list (~string-append a "-" b) b) (list a b))
+(test-match ((#(1 2) #(3))) '(#(1 2 3) #(3)) (~list (~vector-append a b) b) (list a b))
+(test-match (((1) (2) 3)) '((1 2) 3 (2)) (~append/t 2 (~list (~append a b)) (~list c b)) (list a b c))
+(test-match (((1) () (2)) ((1) (2) ()) (() () (2)) (() (2) ()))
+  '((1) (2)) (~list (~append a _) (~append/ng b c)) (list a b c))
+(test-match () '((1 2) (1)) (~list (~cut! (~append a b)) a) (list a b))
+(test-match ((no)) '(1 2) (~not (~cons _ 1)) '(no))
+(test-match () '(1 2) (~not (~cons (~append/ng a b) '(2))) 'no)
+(test-match (((1 3))) '((1 . 2) (3 . 4) (3 . 2)) (~etcse (~cons x 2)) (list x))
+
+; [cco] ~or gives solutions of all its sub-patterns
+
+(test-match ((1 #f) (#f 1)) '1 (~or a b) (list a b))
+(test-match (1 2) '(1 2) (~or `(,a ,_) `(,_ ,a)) a)
+(test-match (2) '((1 2) 2) (~list (~or `(,a ,_) `(,_ ,a)) a) a)
+(test-match ((() (1 2) #f) ((1) (2) #f) ((1 2) () #f) (#f #f (1 2))) '(1 2) (~or (~append/ng a b) c) (list a b c))
+
+; [cco] variables bound by ~or, ~etc and ~etcse are compared with those that follow
+
+(test-match () '((a 1) 2) (~list (~or `(a ,x) `(b ,x)) x) x)
+(test-match (1) '((a 1) 1) (~list (~or `(a ,x) `(b ,x)) x) x)
+(test-match () '((1 2) 5) (~list (~etc x) x) x)
+(test-match ((1 2)) '((1 2) (1 2)) (~list (~etc x) x) x)
+(test-match () '((1 2) (3 4)) (~list (~etc x) (~etc x)) x)
+(test-match () '((1 a 2) (1 a 2)) (~list (~etcse (~number? x)) x) x)
+(test-match ((1 2)) '((1 a 2) (1 2)) (~list (~etcse (~number? x)) x) x)
+
+; [cco] patterns for sequences fail on other objects
+
+(test '(no no no no no no)
+  (map (lambda (x)
+         (match x
+           ((~string-append a) a) ((~string-append a b) a) ((~string-append/ng a b c) a) 
+           ((~vector-append a) a) ((~vector-append a b) a) ((~vector-append/ng a b c) a) 
+           (_ 'no)))
+       (list 5 'a '(1 2) #\a '() car)))
+
+; [cco] atoms in sr-match; ~/all+
+
+(test '(2 s (3)) 
+  (map (lambda (x) (sr-match x () ((1 b) b) ((a "s") a) (#(#\a b ...) b))) '((1 2) (s "s") #(#\a 3))))
+(test '(("1" "22") no no) 
+  (map (lambda (x) (match x ((~/all+ "\\d+" x) x) (_ 'no))) '("a1b22" "ab" 5)))
+(test '(("a1" "b22") ("a" "b") ("1" "22")) (match "a1b22" ((~/all+ "([a-z])(\\d+)" x y z) (list x y z))))
+(test #t (match "ab" ((~/all "\\d+" x) (list? x)) (_ 'no)))
+
 (test-end)

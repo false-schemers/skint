@@ -68,13 +68,17 @@
      (let-syntax ((u? (syntax-rules (var) ((_ var t f) t) ((_ x t f) f))))
        (u? _ ku kv)))))
 
+; NB: code supplied by the user may contain ellipsis (...) identifiers, e.g. in its own
+; syntax-rules, so it should never be inserted into templates of the local syntax-rules
+; below; it is passed to them as an argument instead [cco]
+
 ; check if v is not among vars in (a ...) list, using free-id= rules for comparison
 ; NB: neither v, nor any of a-s should be ellipsis (...) or underscore (_) identifiers
 
 (define-syntax if-new-var
   (syntax-rules ()
     ((_ v (a ...) kt kf)
-     (let-syntax ((ck (syntax-rules (a ...) ((_ a) kf) ... ((_ x) kt)))) (ck v)))))
+     (let-syntax ((ck (syntax-rules (a ...) ((_ a t f) f) ... ((_ x t f) t)))) (ck v kt kf)))))
 
 ; calculate set minus on two set of vars, using free-id= rules for comparison
 ; NB: neither set should contain ellipsis (...) and underscore (_) identifiers
@@ -177,7 +181,12 @@
 ; and b is the name of the lexically closest backtracking point (also a thunk).
 ; In this mode, submatch'es task is to build the matching code; it does that on
 ; its own for primitive patterns, but needs cooperation from external matchers for
-; all non-primitive patterns
+; all non-primitive patterns.
+; kf always has the same effect as (b) where submatch is used, and kt is expanded in the
+; scope of the backtracking points of p; so a matcher that puts code for one sub-pattern
+; into kt of another one should use (b), not its own kf, as kf there: it allows the first
+; one to try its next solution. A matcher that wants p to fail in any other way should
+; bind b accordingly around the submatch for p [cco]
 
 (define-syntax submatch
   (syntax-rules (quote quasiquote)
@@ -198,32 +207,49 @@
      (classify a
        (syntax-error "... used as a variable name")
        kt ; _ is not a var
-       (let-syntax
-         ((k (syntax-rules ()
-               ((_ v* t*)
-                (if-new-var a v*
-                  ; rebind n to a syntax 'thunk' returning extended name-temp alist
-                  (let-syntax ((n (syntax-rules () ((_ k . args) (k (a . v*) (t . t*) . args)))))
-                    kt)
-                  kt)))))
-         (n k))
+       (n match:scan-var a n kt)
        kt))
     ; generate atom code
     ((_ xv a (b n) kt kf)
      (classify a
        (syntax-error "... used as a variable name")
        kt ; _ matches anything
-       (let-syntax
-         ((k (syntax-rules ()
-               ((_ v*)
-                (if-new-var a v*
-                  (let ((a xv))
-                    ; rebind n to a syntax 'thunk' returning extended name list
-                    (let-syntax ((n (syntax-rules () ((_ k . args) (k (a . v*) . args)))))
-                      kt))
-                  (if (equal? xv a) kt kf)))))) ; non-linear check ror repeated vars
-         (n k))
+       (n match:bind-var xv a n kt kf)
        (if (equal? xv (quote a)) kt kf)))))
+
+; helpers for the above, called via n; kt is used once, as the branches are exclusive
+
+(define-syntax match:scan-var
+  (syntax-rules ()
+    ((_ v* t* a n kt)
+     (if-new-var a v*
+       ; rebind n to a syntax 'thunk' returning extended name-temp alist
+       (let-syntax ((n (syntax-rules () ((_ k . args) (k (a . v*) (t . t*) . args)))))
+         kt)
+       kt))))
+
+(define-syntax match:bind-var
+  (syntax-rules ()
+    ((_ v* xv a n kt kf)
+     (if-new-var a v*
+       (let ((a xv))
+         ; rebind n to a syntax 'thunk' returning extended name list
+         (let-syntax ((n (syntax-rules () ((_ k . args) (k (a . v*) . args)))))
+           kt))
+       (if (equal? xv a) kt kf))))) ; non-linear check for repeated vars
+
+; add names bound by a matcher itself (see ~or and ~etc) to the list, for the sake of
+; non-linear checks downstream [cco]
+
+(define-syntax match:add-names
+  (syntax-rules ()
+    ((_ v* () n kt)
+     (let-syntax ((n (syntax-rules () ((_ k . args) (k v* . args)))))
+       kt))
+    ((_ v* (a . a*) n kt)
+     (if-new-var a v*
+       (match:add-names (a . v*) a* n kt)
+       (match:add-names v* a* n kt)))))
 
 ; quasiquote matcher expands into a combination of specific matchers defined below;
 ; multiple splicing patterns at the same level do greedy matching, maximizing lengths
@@ -258,13 +284,14 @@
     ((_ p (rk . a*))
      (let-syntax ((n (syntax-rules () ((_ k . args) (k () () . args)))))
        (submatch () p (n) ; scan for vars protocol
-         (let-syntax
-           ((k (syntax-rules ()
-                 ((_ v* t*) (extract-pattern-vars p v* t* (rk . a*))))))
-           (n k))
+         (n match:extract-found p (rk . a*))
          ())))
-     ((_ p v* t* (rk . a*)) ; rescan to get colors right (in bound-id=? sense)
+    ((_ p v* t* (rk . a*)) ; rescan to get colors right (in bound-id=? sense)
       (extract* v* p (rk () t* . a*)))))
+
+(define-syntax match:extract-found
+  (syntax-rules ()
+    ((_ v* t* p c) (extract-pattern-vars p v* t* c))))
 
 (define-syntax extract-new-pattern-vars
   (syntax-rules () ; (_ p n (rk . a*)) ==> (rk () nv* . a*)
@@ -283,10 +310,10 @@
   (syntax-rules ()
     ((_ () (ap dp) (n) kt ()) ; scan ap, dp for vars
      (submatch () ap (n) (submatch () dp (n) kt ()) ()))
-    ((_ xv (ap dp) c kt kf)
+    ((_ xv (ap dp) (b n) kt kf)
      (if (pair? xv)
          (let ((axv (car xv)) (dxv (cdr xv)))
-           (submatch axv ap c (submatch dxv dp c kt kf) kf))
+           (submatch axv ap (b n) (submatch dxv dp (b n) kt (b)) kf))
          kf))))
 
 (define-syntax ~list
@@ -387,10 +414,10 @@
   (syntax-rules ()
     ((_ () (t hp tp) (n) kt ()) ; scan for vars
      (submatch () (~and hp tp) (n) kt ())) ; union
-    ((_ xv (t hp tp) c kt kf)
+    ((_ xv (t hp tp) (b n) kt kf)
      (let ((f (lambda () kf)))
        (match:append-tail-start xv (if (integer? 't) 't (match:append-tail-length 't)) f
-         (lambda (hxv txv) (submatch hxv hp c (submatch txv tp c kt (f)) (f))))))))
+         (lambda (hxv txv) (submatch hxv hp (b n) (submatch txv tp (b n) kt (b)) (f))))))))
 
 ; general-purpose parameterized backtracking matcher
 
@@ -432,15 +459,18 @@
     ((_ xv (x? x-length subx nullx) c kt kf)
      (submatch xv nullx c kt kf))
     ((_ xv (x? x-length subx nullx p) c kt kf)
-     (submatch xv p c kt kf))
+     (if (x? xv) (submatch xv p c kt kf) kf))
     ((_ xv (x? x-length subx nullx hp tp) (b n) kt kf)
-     (let ((l (x-length xv)) (f (lambda () kf)))
-       (let loop ((i l))
-         (define (b) (if (> i 0) (loop (- i 1)) (f)))
-         (let ((hxv (subx xv 0 i))) ; match head first
-           (submatch hxv hp (b n)
-             (let ((txv (subx xv i l)))
-               (submatch txv tp (b n) kt (b))) (b))))))
+     (let ((f (lambda () kf))) ; in scope of 'parent' b
+       (if (x? xv)
+         (let ((l (x-length xv)))
+           (let loop ((i l))
+             (define (b) (if (> i 0) (loop (- i 1)) (f)))
+             (let ((hxv (subx xv 0 i))) ; match head first
+               (submatch hxv hp (b n)
+                 (let ((txv (subx xv i l)))
+                   (submatch txv tp (b n) kt (b))) (b)))))
+         (f))))
   ((_ xv (x? x-length subx nullx p . p*) c kt kf)
    (submatch xv (~seq-append x? x-length subx nullx p
       (~seq-append x? x-length subx nullx . p*)) c kt kf))))
@@ -452,15 +482,18 @@
     ((_ xv (x? x-length subx nullx) c kt kf)
      (submatch xv nullx c kt kf))
     ((_ xv (x? x-length subx nullx p) c kt kf)
-     (submatch xv p c kt kf))
+     (if (x? xv) (submatch xv p c kt kf) kf))
     ((_ xv (x? x-length subx nullx hp tp) (b n) kt kf)
-    (let ((l (x-length xv)) (f (lambda () kf)))
-      (let loop ((i 0))
-        (define (b) (if (< i l) (loop (+ i 1)) (f)))
-        (let ((hxv (subx xv 0 i))) ; match head first
-          (submatch hxv hp (b n)
-            (let ((txv (subx xv i l)))
-              (submatch txv tp (b n) kt (b))) (b))))))
+     (let ((f (lambda () kf))) ; in scope of 'parent' b
+       (if (x? xv)
+         (let ((l (x-length xv)))
+           (let loop ((i 0))
+             (define (b) (if (< i l) (loop (+ i 1)) (f)))
+             (let ((hxv (subx xv 0 i))) ; match head first
+               (submatch hxv hp (b n)
+                 (let ((txv (subx xv i l)))
+                   (submatch txv tp (b n) kt (b))) (b)))))
+         (f))))
   ((_ xv (x? x-length subx nullx p . p*) c kt kf)
    (submatch xv (~seq-append/ng x? x-length subx nullx p
       (~seq-append/ng x? x-length subx nullx . p*)) c kt kf))))
@@ -478,8 +511,10 @@
      kt)
     ((_ xv (p) c kt kf)
      (submatch xv p c kt kf))
-    ((_ xv (p . p*) c kt kf)
-     (submatch xv p c (submatch xv (~and . p*) c kt kf) kf))))
+    ((_ () (p . p*) (n) kt ()) ; scan for vars
+     (submatch () p (n) (submatch () (~and . p*) (n) kt ()) ()))
+    ((_ xv (p . p*) (b n) kt kf)
+     (submatch xv p (b n) (submatch xv (~and . p*) (b n) kt (b)) kf))))
 
 ; 'or'-matcher (on success, all pattern vars are bound to #f except for those in the matching case)
 
@@ -493,9 +528,9 @@
      (submatch xv p c kt kf))
     ((_ xv p* (b n) kt kf)
      (extract-new-pattern-vars (~and . p*) n (~or xv p* (b n) kt kf)))
-    ((_ () (v ...) xv p* c kt kf)
-     (let ((v #f) ... (lkt (lambda (v ...) kt)))
-       (submatch xv (match:or-aux . p*) c (lkt v ...) kf)))))
+    ((_ () (v ...) xv p* (b n) kt kf) ; kt gets the backtracking point of the matching case
+     (let ((v #f) ... (lkt (lambda (b v ...) (n match:add-names (v ...) n kt))))
+       (submatch xv (match:or-aux . p*) (b n) (lkt b v ...) kf)))))
 
 (define-syntax match:or-aux ; helper for ~or
   (syntax-rules ()
@@ -512,9 +547,9 @@
 (define-syntax ~not
   (syntax-rules ()
     ((_ () p* (n) kt ()) kt) ; scan for vars: no vars escape
-    ((_ xv (p) c kt kf)
-     (let ((t (lambda () kt)) (f (lambda () kf)))
-       (submatch xv p c (f) (t))))
+    ((_ xv (p) (b n) kt kf)
+     (let ((b (lambda () kt)) (f (lambda () kf))) ; p fails to kt
+       (submatch xv p (b n) (f) (b))))
     ((_ xv (p ...) c kt kf)
      (submatch xv (~and (~not p) ...) c kt kf))))
 
@@ -529,7 +564,7 @@
 ; is built that compares their values with the existing values of
 ; common variables of p and patterns upstream and triggers a failure
 ; if they are different; then the 'n' lists are merged for the patterns
-; downstream (this part is easy -- just scan p in the usual manner)
+; downstream
 
 (define-syntax match:etc-nl-test
   (syntax-rules ()
@@ -550,7 +585,7 @@
      (let loop ((lxv xv) (t '()) ...)
        (cond ((null? lxv)
               (if (n match:etc-nl-test (v ...) (t ...) ())
-                  (let ((v (reverse t)) ...) kt)
+                  (let ((v (reverse t)) ...) (n match:add-names (v ...) n kt))
                   kf))
              ((pair? lxv)
               (let ((axv (car lxv)) (dxv (cdr lxv)))
@@ -568,13 +603,13 @@
      (let loop ((lxv xv) (t '()) ...)
        (cond ((null? lxv)
               (if (n match:etc-nl-test (v ...) (t ...) ())
-                  (let ((v (reverse t)) ...) kt)
+                  (let ((v (reverse t)) ...) (n match:add-names (v ...) n kt))
                   kf))
              ((pair? lxv)
               (let ((axv (car lxv)) (dxv (cdr lxv)))
-                (let-syntax ((n (syntax-rules () ((_ k . a*) (k () . a*)))))
-                  (submatch axv p (b n) ; just skip failed submatches
-                    (loop dxv (cons v t) ...) (loop dxv t ...)))))
+                (let ((b (lambda () (loop dxv t ...)))) ; just skip failed submatches
+                  (let-syntax ((n (syntax-rules () ((_ k . a*) (k () . a*)))))
+                    (submatch axv p (b n) (loop dxv (cons v t) ...) (b))))))
              (else kf))))))
 
 
@@ -640,7 +675,7 @@
        (syntax-error "... used as a variable name")
        (syntax-error "_ used as a variable name")
        (if-new-var a (l ...) (submatch xv pf c kt kf) (submatch xv pt c kt kf))
-       (submatch yv pt c kt kf)))))
+       (submatch xv pf c kt kf))))) ; not an id, so it is not in the list
 
 ; (~replace-specials new-ellipsis new-underscore p) matches against p after replacing
 ; ... in p with new-ellipsis and _ with new-underscore
