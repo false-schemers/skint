@@ -1,6 +1,10 @@
+;; The whole file is one cond-expand, and only its first matching clause counts:
+;; what is always hidden, (srfi 274) and (srfi 282), goes to every clause [cco]
 (cond-expand
   ((not full-numeric-tower)
    (hide-libraries 
+     (srfi 274)
+     (srfi 282)
      (srfi 160 s32) 
      (srfi 160 u32) 
      (srfi 160 s64) 
@@ -13,4 +17,7 @@
      (srfi 274 160 u64)
      (srfi 274 160 c64)
      (srfi 274 160 c128)))
-  (else))
+  (else
+   (hide-libraries
+     (srfi 274)
+     (srfi 282))))
