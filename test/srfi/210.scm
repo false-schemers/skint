@@ -79,4 +79,104 @@
 (define (count3 n m) (if (= n 0) 'done (apply/mv count3 (- n 1) m)))
 (test '(done done done) (list (count 300000) (count2 300000) (count3 300000 1)))
 
+;;; Tests of the sample implementation
+;;;
+;; Copyright © Marc Nieper-Wißkirchen (2020).
+
+;; Permission is hereby granted, free of charge, to any person
+;; obtaining a copy of this software and associated documentation
+;; files (the "Software"), to deal in the Software without
+;; restriction, including without limitation the rights to use, copy,
+;; modify, merge, publish, distribute, sublicense, and/or sell copies
+;; of the Software, and to permit persons to whom the Software is
+;; furnished to do so, subject to the following conditions:
+
+;; The above copyright notice and this permission notice shall be
+;; included in all copies or substantial portions of the Software.
+
+;; THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+;; EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+;; MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+;; NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+;; BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+;; ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+;; CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+;; SOFTWARE.
+;;;
+;;; Boxes of several values, which (srfi 195) makes by box, are made by box/mv. [cco]
+
+(test-group "SRFI 210"
+  (define-syntax test-values
+    (syntax-rules ()
+      ((test-values (expected ...) test-expr)
+       (test-equal (list expected ...) (list/mv test-expr)))
+      ((test-values test-name (expected ...) test-expr)
+       (test-equal test-name (list expected ...) (list/mv test-expr)))))
+
+  (test-equal "abc" (apply/mv string #\a (values #\b #\c)))
+
+  (test-equal "abcd" (call/mv string (values #\a #\b) (values #\c #\d)))
+
+  (test-equal '(a b c) (list/mv 'a (values 'b 'c)))
+
+  (test-equal #(a b c) (vector/mv 'a (values 'b 'c)))
+
+  (test-values ('a 'b 'c) (unbox (box/mv 'a (values 'b 'c))))
+
+  (test-equal 'b (value/mv 1 'a (values 'b 'c)))
+
+  (test-equal 3 (coarity (values 'a 'b 'c)))
+
+  (test-equal '(a (b))
+    (let ((x #f) (y #f))
+      (set!-values (x . y) (values 'a 'b))
+      (list x y)))
+
+  (test-equal 5
+    (with-values (values 4 5)
+      (lambda (a b) b)))
+
+  (test-equal '(a (b))
+    (case-receive (values 'a 'b)
+      ((x) #f)
+      ((x . y) (list x y))))
+
+  (test-values (3 5 7) (bind/mv (values 1 2 3)
+                                (map-values (lambda (x) (* 2 x)))
+                                (map-values (lambda (x) (+ 1 x)))))
+
+  (test-values ('a 'b 'c)
+    (list-values '(a b c)))
+
+  (test-values ('a 'b 'c)
+    (vector-values #(a b c)))
+
+  (test-values ('a 'b 'c)
+    (box-values (box/mv 'a 'b 'c)))
+
+  (test-equal 'b (value 1 'a 'b 'c))
+
+  (test-values (1 2 3) (identity 1 2 3))
+
+  (test-values (3 5 7)
+    (let ((f (map-values (lambda (x) (* 2 x))))
+          (g (map-values (lambda (x) (+ x 1)))))
+      ((compose-left f g) 1 2 3)))
+
+  (test-values (4 6 8)
+    (let ((f (map-values (lambda (x) (* 2 x))))
+          (g (map-values (lambda (x) (+ x 1)))))
+      ((compose-right f g) 1 2 3)))
+
+  (test-values (#t #f #t) ((map-values odd?) 1 2 3))
+
+  (test-values (3 6 9)
+    (bind/list '(1 2 3) (map-values (lambda (x) (* 3 x)))))
+
+  (test-values (3 6 9)
+    (bind/box (box/mv 1 2 3) (map-values (lambda (x) (* 3 x)))))
+
+  (test-values (3 2)
+    (bind 1 (lambda (x) (values (* 3 x) (+ 1 x))))))
+
 (test-end)

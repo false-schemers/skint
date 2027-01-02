@@ -73,4 +73,58 @@
     (test-title (#x391 #x3C2 #x301 #x20 #x392) #x391 #x3A3 #x301 #x20 #x3B2)))
  (else))
 
+;;; Tests of the sample implementation
+;;;
+;;; They are for Chicken; characters out of ASCII are made of numbers. [cco]
+
+(cond-expand
+ (full-unicode
+  (define (u . l)
+    (apply string-append (map (lambda (x) (if (string? x) x (string (integer->char x)))) l)))
+
+  (test-group "titlecase"
+    (test-group "titlecase/predicate"
+      (test-assert (char-title-case? (integer->char #x01C5)))
+      (test-assert (char-title-case? (integer->char #x1FFC)))
+      (test-assert (not (char-title-case? #\Z)))
+      (test-assert (not (char-title-case? #\z)))
+    ) ; end titlecase/predicate
+
+    (test-group "titlecase/char"
+      (test (integer->char #x01C5) (char-titlecase (integer->char #x01C4)))
+      (test (integer->char #x01C5) (char-titlecase (integer->char #x01C6)))
+      (test #\Z (char-titlecase #\Z))
+      (test #\Z (char-titlecase #\z))
+    ) ; end titlecase/char
+
+    (test-group "titlecase/string"
+      (test (u #x01C5) (string-titlecase (u #x01C5)))
+      (test (u #x01C5) (string-titlecase (u #x01C4)))
+      (test "Ss" (string-titlecase (u #x00DF)))
+      (test (u "Xi" #x0307) (string-titlecase (u "x" #x0130)))
+      (test (u #x1F88) (string-titlecase (u #x1F80)))
+      (test (u #x1F88) (string-titlecase (u #x1F88)))
+      (define Floo (u #xFB02 "oo"))
+      (define Floo-bar (u #xFB02 "oo bar"))
+      (define Baffle (u "Ba" #xFB04 "e"))
+      (define LJUBLJANA (u #x01C7 "ub" #x01C7 "ana"))
+      (define Ljubljana (u #x01C8 "ub" #x01C9 "ana"))
+      (define ljubljana (u #x01C9 "ub" #x01C9 "ana"))
+      (test "Bar Baz" (string-titlecase "bAr baZ"))
+      (test "Floo" (string-titlecase "floo"))
+      (test "Floo" (string-titlecase "FLOO"))
+      (test "Floo" (string-titlecase Floo))
+      (test "Floo Bar" (string-titlecase "floo bar"))
+      (test "Floo Bar" (string-titlecase "FLOO BAR"))
+      (test "Floo Bar" (string-titlecase Floo-bar))
+      (test Baffle (string-titlecase Baffle))
+      (test Ljubljana (string-titlecase LJUBLJANA))
+      (test Ljubljana (string-titlecase Ljubljana))
+      (test Ljubljana (string-titlecase ljubljana))
+    ) ; end titlecase/string
+
+  ) ; end titlecase
+ )
+ (else))
+
 (test-end)

@@ -253,4 +253,414 @@
     (else
      (test '(#t #t) (map nan? (list (acosh 0.5) (atanh 2.0)))))))
 
+;;; Tests of the sample implementation
+;;;
+;;; SPDX-FileCopyrightText: 2026 Peter McGoron
+;;; SPDX-License-Identifier: MIT
+;;;
+;;; Numbers that need the full numerical tower are made of strings, and the tests with them
+;;; are apart. [cco]
+
+(define-syntax skip-unless
+  (syntax-rules () ((_ test e) (if test e))))
+
+(define-syntax test-approximate
+  (syntax-rules ()
+    ((_ expected e error) (test #t (let ((x e)) (or (<= (abs (- x expected)) error) x))))
+    ((_ name expected e error) (test-approximate expected e error))))
+
+(define signed-zero? #t)
+
+(test-group "exact-integer?"
+  (test-assert (exact-integer? 1))
+  (test-assert (exact-integer? 0))
+  (test-assert (not (exact-integer? 0.0)))
+  (test-assert (not (exact-integer? "0.0"))))
+
+(test-group "nan?"
+  (test-assert (nan? +nan.0))
+  (test-assert (not (nan? +inf.0)))
+  (test-assert (not (nan? "NaN"))))
+
+(test-group "nonnegative?"
+  (test-assert (nonnegative? 1))
+  (test-assert (nonnegative? 0))
+  (test-assert (nonnegative? -0.0))
+  (test-assert (not (nonnegative? -1)))
+  (test-assert (not (nonnegative? +nan.0))))
+
+(test-group "nonpositive?"
+  (test-assert (nonpositive? -1))
+  (test-assert (nonpositive? 0))
+  (test-assert (nonpositive? -0.0))
+  (test-assert (not (nonpositive? +1)))
+  (test-assert (not (nonpositive? +nan.0))))
+
+(test-group "nonzero?"
+  (test-assert (nonzero? -1))
+  (test-assert (nonzero? 1))
+  (test-assert (not (nonzero? 0)))
+  (test-assert (not (nonzero? 0.0)))
+  (test-assert (not (nonzero? -0.0)))
+  (test-assert (not (nonzero? +nan.0))))
+
+(test-group "sign-negative?"
+  (skip-unless
+   signed-zero?
+   (test-assert (sign-negative? -0.0)))
+  (test-assert (not (sign-negative? 0)))
+  (test-assert (not (sign-negative? +0.0)))
+  (test-assert (sign-negative? -inf.0))
+  (test-assert (not (sign-negative? +inf.0)))
+  (test-assert (sign-negative? -1))
+  (test-assert (not (sign-negative? 1))))
+
+(test-group "ordered? and unordered?"
+  (test-assert (ordered? 0 1))
+  (test-assert (not (unordered? 0 1)))
+  (test-assert (unordered? +nan.0 0))
+  (test-assert (not (ordered? +nan.0 0)))
+  (test-assert (unordered? 0 +nan.0))
+  (test-assert (not (ordered? 0 +nan.0))))
+
+(test-group "!="
+  (test-assert (!= 1 2))
+  (skip-unless
+   signed-zero?
+   (test-assert (not (!= -0.0 +0.0))))
+  (test-assert (not (!= 0 0)))
+  (test-assert (!= 1 1 2))
+  (test-assert (not (!= 0.0 -0.0 0.0 0 -0.0)))
+  (test-assert (!= 0.0 -0.0 0.0 0 -0.0 1))
+  (let ((nan +nan.0))
+    (test-assert (not (!= nan nan)))))
+
+(cond-expand
+  (full-numeric-tower
+   (define (r5rs:real? x) (and (number? x) (eqv? 0 (imag-part x))))
+
+   (define signed-imaginary-zero?
+     ;; Some tests discriminate based on the sign of the imaginary
+     ;; zero. This is used to skip those tests.
+     ;;
+     ;; NOTE: This test suite assumes that real inexact zero still has a
+     ;; sign.
+     (not (eqv? (make-rectangular 0.0 0.0)
+                (make-rectangular 0.0 -0.0))))
+
+   (define exact-complex-numbers?
+     (exact? (n "1+2i")))
+
+   (define mixed-exactness-complex-numbers?
+     (let ((z (n "1+2.0i")))
+       (and (exact? (real-part z))
+            (inexact? (imag-part z)))))
+
+   (define signed-zero?
+     (not (eqv? -0.0 +0.0)))
+
+   (define needs-strict-definition?
+     (cond
+       ((not (r5rs:real? (n "0.0+0.0i"))) #f)    ; Already stricter definition
+       (signed-imaginary-zero? #t)
+       ((exact? (imag-part 0.0)) #t)
+       (else #f)))
+
+
+   (test-group "real?"
+     (test-assert (real? 1.0))
+     (skip-unless (not (memq 'chicken (features)))
+                  (test-assert (real? (n "1.0+0i"))))
+     (skip-unless needs-strict-definition?
+                  (test-assert (not (real? (n "1.0+0.0i")))))
+     (skip-unless needs-strict-definition?
+                  (test-assert (not (real? (n "1.0-0.0i"))))))
+
+   (test-group "rational?"
+     (test-assert (rational? (n "1/2")))
+     (test-assert (rational? (n "1/2+0i")))
+     (test-assert (rational? 0.5))
+     (skip-unless needs-strict-definition?
+       (test-assert (not (rational? (n "0.5+0.0i")))))
+     (skip-unless needs-strict-definition?
+       (test-assert (not (rational? (n "0.5-0.0i"))))))
+
+   (test-group "integer?"
+     (test-assert (integer? 1.0))
+     (test-assert (integer? 1))
+     (test-assert (integer? (n "1+0i")))
+     (test-assert (integer? (n "1-0i")))
+     (skip-unless needs-strict-definition?
+       (test-assert (not (integer? (n "1+0.0i")))))
+     (skip-unless needs-strict-definition?
+       (test-assert (not (integer? (n "1-0.0i"))))))
+
+   (test-group "rationalize"
+     (test-eqv 0 (rationalize 1 1))
+     ;; From the Gauche test suite
+     (test-eqv (n "1/3") (rationalize (n "3/10") (n "1/10") (n "1/10") #f #f))
+     (test-eqv (n "2/3") (rationalize (n "24/35") (n "4/35") (n "4/35") #f #f))
+     (test-eqv 1 (rationalize 1 (n "1/2")))
+     (test-eqv 2 (rationalize 5 3))
+     (test-eqv 0 (rationalize 1 3))
+     (test-eqv -1 (rationalize -1 (n "1/2")))
+     (test-eqv -2 (rationalize -5 3))
+     (test-eqv 0 (rationalize -1 3))
+     (test-assert (exact? (rationalize (n "1/2") (n "1/3"))))
+     (test-assert (inexact? (rationalize 0.5 (n "1/3"))))
+     (test-assert (inexact? (rationalize (n "1/2") 0.1)))
+     (test-assert (inexact? (rationalize 0.5 0.1)))
+     (test-eqv (n "53/10") (rationalize (n "5967269506265907/1125899906842624")
+                                  (expt 2 -51)
+                                  (expt 2 -51)
+                                  #f
+                                  #f)))
+
+   (test-group "round-away"
+     (test-eqv +inf.0 (round-away +inf.0))
+     (test-eqv -inf.0 (round-away -inf.0))
+     (test-assert (nan? (round-away +nan.0)))
+     (test-approximate 4.0
+                       (round-away 3.5)
+                       1e-6)
+     (test-approximate 3.0
+                       (round-away 2.5)
+                       1e-6)
+     (test-approximate 3.0
+                       (round-away 2.6)
+                       1e-6)
+     (test-approximate 2.0
+                       (round-away 2.4)
+                       1e-6)
+     (test-eqv 3 (round-away (n "5/2")))
+     (test-approximate -4.0
+                       (round-away -3.5)
+                       1e-6)
+     (test-approximate -3.0
+                       (round-away -2.5)
+                       1e-6))
+
+   (test-group "conjugate"
+     (test-eqv 1 (conjugate 1))
+     (test-eqv -1 (conjugate -1))
+     (test-eqv (n "1-2i") (conjugate (n "1+2i")))
+     (skip-unless signed-imaginary-zero?
+       (test-eqv -0.0 (imag-part (conjugate (n "1.0+0.0i")))))
+     (test-eqv (n "+i") (conjugate (n "-i"))))
+
+   (test-group "sinh"
+     (test-eqv "(sinh 0)" 0 (sinh 0))
+     (test-eqv "(sinh 0.0)" 0.0 (sinh 0.0))
+     (test-eqv "(sinh -0.0)" -0.0 (sinh -0.0))
+     (test-eqv "(sinh +inf.0)" +inf.0 (sinh +inf.0))
+     (test-eqv "(sinh -inf.0)" -inf.0 (sinh -inf.0))
+     (test-eqv "(sinh 1e-30+1e-40i)"
+               (n "1e-30+1e-40i")
+               (sinh (n "1e-30+1e-40i")))
+     (test-approximate (/ (- (exp 1) (exp -1)) 2)
+                       (sinh 1)
+                       1e-6))
+
+   (test-group "cosh"
+     (test-eqv "(cosh 0)" 1 (cosh 0))
+     (test-eqv "(cosh +inf.0)" +inf.0 (cosh +inf.0))
+     (test-eqv "(cosh -inf.0)" +inf.0 (cosh -inf.0))
+     (let ((v (cosh (n "+i"))))
+       (test-assert "(imag-part (cosh +i))" (= (imag-part v) 0))
+       (test-approximate "(real-part (cosh +i))" .5403023058681398 (real-part v) 1e-6))
+     (test-approximate "(cosh 1)"
+                       (/ (+ (exp 1) (exp -1)) 2)
+                       (cosh 1)
+                       1e-6))
+
+   (test-group "tanh"
+     (test-eqv 0 (tanh 0))
+     (test-eqv "(tanh 0.0)" 0.0 (tanh 0.0))
+     (test-eqv "(tanh -0.0)" -0.0 (tanh -0.0))
+     (test-eqv "(tanh +inf.0)" 1.0 (tanh +inf.0))
+     (test-eqv "(tanh -inf.0)" -1.0 (tanh -inf.0))
+     (test-eqv "(tanh 1e-30+1e-40i)"
+               (n "1e-30+1e-40i")
+               (tanh (n "1e-30+1e-40i")))
+     (test-assert "(tanh 300+20i)" (nonzero? (imag-part (tanh (n "300+20i")))))
+     (test-assert (rational? (imag-part (tanh (n "266.42844752772896+1.3482698511467367e308i")))))
+     (test-approximate (/ (sinh 10) (cosh 10))
+                       (tanh 10)
+                       1e-6))
+
+   (define (naive-atanh z)
+     (/ (- (log (+ 1 z)) (log (- 1 z)))
+        2))
+
+   (define (test-approximate/special expect actual error)
+     (cond
+       ((and (not exact-complex-numbers?) (zero? expect))
+        (test-assert (zero? actual)))
+       ((eqv? expect +0.0)
+        (test-assert (or (eqv? actual 0.0)
+                         (eqv? actual 0))))
+       ((eqv? expect -0.0)
+        (test-assert (eqv? actual -0.0)))
+       ((infinite? expect)
+        (test-eqv expect actual))
+       ((nan? expect)
+        (test-assert (nan? actual)))
+       (else (test-approximate expect actual error))))
+
+   (define (test-real-and-imag z-expect z-actual)
+     (test-approximate/special (real-part z-expect)
+                               (real-part z-actual)
+                               1e-6)
+     (test-approximate/special (imag-part z-expect)
+                               (imag-part z-actual)
+                               1e-6))
+
+   (test-group "atanh"
+     ;; In Kahan’s version for unsigned zero, the returned value is the
+     ;; value that is approached counter-clockwise.
+     (test-eqv 0 (atanh 0))
+     (test-group "(atanh 1.0+0.0i)"
+       (test-real-and-imag (if signed-imaginary-zero?
+                               (n "+inf.0+.7853981633974483i")
+                               (n "+inf.0-.7853981633974483i"))
+                           (atanh (n "1.0+0.0i"))))
+     (test-group "(atanh 1.0-0.0i)"
+       (test-real-and-imag (n "+inf.0-.7853981633974483i")
+                           (atanh (n "1.0-0.0i"))))
+     (test-group "(atanh -1.0+0.0i)"
+       (test-real-and-imag (n "-inf.0+.7853981633974483i")
+                           (atanh (n "-1.0+0.0i"))))
+     (test-group "(atanh -1.0-0.0i)"
+       (test-real-and-imag (if signed-imaginary-zero?
+                               (n "-inf.0-.7853981633974483i")
+                               (n "-inf.0+.7853981633974483i"))
+                           (atanh (n "-1.0-0.0i"))))
+     (test-group "(atanh 2.0+0.0i)"
+       (test-real-and-imag (if signed-imaginary-zero?
+                               (n ".5493061443340549+1.5707963267948966i")
+                               (n ".5493061443340549-1.5707963267948966i"))
+                           (atanh (n "2.0+0.0i"))))
+     (test-group "(atanh 2.0-0.0i)"
+       (test-real-and-imag (n ".5493061443340549-1.5707963267948966i")
+                           (atanh (n "2.0-0.0i"))))
+     (test-group "(atanh 0.0+1.0i)"
+       (test-real-and-imag (n "0.0+0.7853981633974483i")
+                           (atanh (n "0.0+1.0i"))))
+     (test-group "(atanh 0.0-1.0i)"
+       (test-real-and-imag (n "0.0-.7853981633974483i")
+                           (atanh (n "0.0-1.0i"))))
+     (test-approximate "(atanh 0.5)"
+                       (naive-atanh 0.5)
+                       (atanh 0.5)
+                       1e-6)
+     (test-approximate "(atanh 0.99)"
+                       (naive-atanh 0.99)
+                       (atanh 0.99)
+                       1e-6)
+     (let ((w (atanh (n "0-1.0i"))))
+       (skip-unless mixed-exactness-complex-numbers?
+         (test-eqv 0 (real-part w)))
+       (test-approximate -.7853981633974483
+                         (imag-part w)
+                         1e-6))
+     (test-group "(atanh 2.0)"
+       (test-real-and-imag (naive-atanh 2.0)
+                           (atanh 2.0)))
+     (test-group "(atanh 5+10i)"
+       (test-real-and-imag (n ".03976617365742184+1.490839765215787i")
+                           (atanh (n "5+10i")))))
+
+   (test-group "acosh"
+     (test-eqv 0 (acosh 1))
+     (test-group "(acosh 1.0+0.0i)"
+       (test-real-and-imag (n "0.0+0.0i")
+                           (acosh (n "1.0+0.0i"))))
+     (test-group "(acosh 1.0-0.0i)"
+       (test-real-and-imag (if signed-imaginary-zero?
+                               (n "0.0-0.0i")
+                               (n "0.0+0.0i"))
+                           (acosh (n "1.0-0.0i"))))
+     (test-group "(acosh 0.0+0.0i)"
+       (test-real-and-imag (n "0.+1.5707963267948966i")
+                           (acosh (n "0.0+0.0i"))))
+     (test-group "(acosh 0.0-0.0i)"
+       (test-real-and-imag (if signed-imaginary-zero?
+                               (n "0.-1.5707963267948966i")
+                               (n "0.+1.5707963267948966i"))
+                           (acosh (n "0.0-0.0i"))))
+     (test-group "(acosh 1.0+inf.0i)"
+       (test-real-and-imag (n "+inf.0+1.5707963267948966i")
+                           (acosh (n "1.0+inf.0i"))))
+     (test-group "(acosh -inf.0+1.0i)"
+       (test-real-and-imag (n "+inf.0+3.141592653589793i")
+                           (acosh (n "-inf.0+1.0i"))))
+     (test-group "(acosh +inf.0+1.0i)"
+       (test-real-and-imag (n "+inf.0+3.141592653589793i")
+                           (acosh (n "-inf.0+1.0i"))))
+     (test-group "(acosh -1+0.0i)"
+       (test-real-and-imag (n "0.0+3.141592653589793i")
+                           (acosh (n "-1+0.0i"))))
+     (test-group "(acosh -1-0.0i)"
+       (test-real-and-imag (if signed-imaginary-zero?
+                               (n "0.0-3.141592653589793i")
+                               (n "0.0+3.141592653589793i"))
+                           (acosh (n "-1-0.0i"))))
+     (test-group "(acosh 3+4i)"
+       (test-real-and-imag (n "2.305509031243477+.9368124611557198i")
+                           (acosh (n "3+4i")))))
+
+   (define (naive-asinh z)
+     (log (+ z (sqrt (+ 1 (square z))))))
+
+   (test-group "asinh"
+     (test-eqv 0 (asinh 0))
+     (test-group "(asinh 0.0+2.0i)"
+       (test-real-and-imag (n "1.3169578969248166+1.5707963267948966i")
+                           (asinh (n "0.0+2.0i"))))
+     (test-group "(asinh -0.0+2.0i)"
+       (let ((input (make-rectangular -0.0 2.0)))
+         (test-real-and-imag (n "-1.3169578969248166+1.5707963267948966i")
+                             (asinh input))))
+     (test-group "(asinh 0.0-2.0i)"
+       (test-real-and-imag (n "1.3169578969248166-1.5707963267948966i")
+                           (asinh (n "0.0-2.0i"))))
+     (test-group "(asinh -0.0-2.0i)"
+       (let ((input (make-rectangular -0.0 -2.0)))
+         (test-real-and-imag (n "-1.3169578969248166-1.5707963267948966i")
+                             (asinh input))))
+     (test-group "(asinh +inf.0+2.0i)"
+       (test-real-and-imag (n "+inf.0+0.0i")
+                           (asinh (n "+inf.0+2.0i"))))
+     (test-group "(asinh +inf.0+inf.0i)"
+       (test-real-and-imag (n "+inf.0+0.7853981633974483i")
+                           (asinh (n "+inf.0+inf.0i"))))
+     (test-group "(asinh 2.0+nan.0i)"
+       (test-real-and-imag (make-rectangular +nan.0 +nan.0)
+                           (asinh (make-rectangular 2.0 +nan.0))))
+     (test-group "(asinh +i)"
+       (test-real-and-imag (n "+1.5707963267948966i")
+                           (asinh (n "+i"))))
+     (test-group "(asinh 5)"
+       (test-approximate (naive-asinh 5)
+                         (asinh 5)
+                         1e-6))
+     (test-group "(asinh 1+2i)"
+       (test-real-and-imag (naive-asinh (n "1+2i"))
+                           (asinh (n "1+2i")))))
+
+   (test-group "exact integer nth root"
+     (let-values (((e i) (exact-integer-nth-root 40 3)))
+       (test-equal 3 e)
+       (let ((expected (- 40 27)))
+         (test-equal expected i))))
+
+   (test-group "exact integer log"
+     (let-values (((e i) (exact-integer-log 8 2)))
+       (test-equal 3 e)
+       (test-equal 0 i))
+     (let-values (((e i) (exact-integer-log 11 2)))
+       (test-equal 3 e)
+       (test-equal 3 i))))
+  (else))
+
 (test-end)

@@ -1,7 +1,6 @@
 ;;; Tests for SRFI 241 [cco]
 
-(import (except (scheme base) quasiquote)
-        (srfi 241) (srfi 241 match quasiquote))
+(import (scheme base) (srfi 241))
 (include "test.scm")
 
 (test-begin "srfi-241")
@@ -113,6 +112,13 @@
     (test 'circular (match ring ((,x ...) x) ((,x ... . ,y) y) (,_ 'circular))))
   (test-error (match '(1 2) ((,x) x)))
   (test-error (match 1))
+  ;; a variable that is there more than once: its values have to be equal
+  (test '(1 2) (match '(1 (2 1)) ((,a ,a) a) ((,a (,b ,a)) (list a b))))
+  (test '("ab" no) (map (lambda (x) (match x ((,a ,_ ,a) a) (,_ 'no))) (list (list "ab" 1 (string #\a #\b)) '(1 2 3))))
+  (test '((1 2) no no) (map (lambda (x) (match x ((,a ... (,a ...)) a) (,_ 'no))) '((1 2 (1 2)) (1 2 (1 3)) (1 2 (1)))))
+  (test 2 (match '(1 1 2 1) ((,x ,x ,y ,x) (guard (= x 1)) y)))
+  (let-syntax ((m (syntax-rules () ((_ v x y) (match x ((,a ,v) y)))))) ; not the same one
+    (test 2 (m a '(1 2) a)))
   ; names of things inside the library
   (test '(1 2 3) (match '(1 2 3) ((,x ,loop ,next) (list x loop next))))
   (test '(any (var t)) (match '(any (var t) nil) ((,t (var t) nil) (list t '(var t))))))
@@ -158,18 +164,23 @@
   (test '(1 x) (let ((n 0))
     (match (begin (set! n (+ n 1)) 'x) (a 1) (b 2) (,x (guard #f) 3) (,x (list n x))))))
 
-(test-group "The examples of the SRFI: quasiquote"
-  (test '(list 3 4) `(list ,(+ 1 2) 4))
-  (test '(list a (quote a)) (let ((name 'a)) `(list ,name ',name)))
-  (test '(a 3 4 5 6 b) `(a ,(+ 1 2) ,@(map abs '(4 -5 6)) b))
-  (test '(a 3 4 5 6 b) `(a ,(+ 1 2) ,(map abs '(4 -5 6)) ... b))
-  (test '((1 . a) (2 . b) (3 . c)) `((,'(1 2 3) . ,'(a b c)) ...))
-  (test '(((a x) (a 1)) ((a x) (a 2)) ((a x) (a 3))) `(((a ,'((x 1) (x 2) (x 3))) ...) ...))
-  (test '((a x) (a 1) (a x) (a 2) (a x) (a 3)) `((a ,'((x 1) (x 2) (x 3))) ... ...))
-  (test '((a x 1) (a x 2) (a x 3)) `((a ,@'((x 1) (x 2) (x 3))) ...))
-  (test '((1 2 3) ...) `(... (,'(1 2 3) ...)))
-  (test '(a `(b ,(list 1 2) ... ,(foo 1 3 d) e) f)
-    `(a `(b ,(list 1 2) ... ,(foo ,(list 1 3) ... d) e) f)))
+(test-group "Quasiquote in the body"
+  (define-syntax swap
+    (syntax-rules () ((_ exp) (match exp (((,a ,b) (... ...)) `((,b . ,a) (... ...)))))))
+  (test '((2 . 1) (4 . 3)) (swap '((1 2) (3 4))))
+  (test '((1 3) (2 4)) (match '((1 2) (3 4)) ((,x ,y) `((,x ,y) ...))))
+  (test '(1 `(,x ... ,(1 2)))
+    (match '(1 2) ((,x ...) `(,(car x) `(,x ... ,(,x ...))))))
+  (test '((a 1 2) (b 3)) ; inner match in the body of another one
+    (match '((a (1 2)) (b (3)))
+      (((,n ,l) ...) (map (lambda (n l) (match l ((,x ...) `(,n ,x ...)))) n l)))))
+
+;; quasiquote outside of match is the usual one
+(test '(a (1 2) ...) `(a ,'(1 2) ...))
+;; and so it is in guards, by the text; the sample implementation extends it there, too
+(test 'yes (match '(1 2) [(,x ...) (guard (equal? `(,x ...) '((1 2) ...))) 'yes] [,_ 'no]))
+
+(import (srfi 241 match quasiquote))
 
 (test-group "Quasiquote"
   (test 'x `x)
@@ -193,18 +204,285 @@
   (test '(a (b 1 2 ...) 1) `(a (... (b ,@'(1 2) ...)) ,1))
   (test '(1 ((unquote x) (unquote-splicing x))) `(1 ,'((unquote x) (unquote-splicing x))))
   (test-error `((,'(1 2) ,'(1 2 3)) ...))
+  (test-error `((,5) ...))
+  (test-error `((,'(1 2) ,'(1 . 2)) ...))
   ; names of things inside the library
   (test '((1 x) (2 x)) (let ((t '(1 2)) (x 'x)) `((,t ,(list x x)) ...))))
 
-(test-group "Quasiquote in the body"
-  (define-syntax swap
-    (syntax-rules () ((_ exp) (match exp (((,a ,b) (... ...)) `((,b . ,a) (... ...)))))))
-  (test '((2 . 1) (4 . 3)) (swap '((1 2) (3 4))))
-  (test '((1 3) (2 4)) (match '((1 2) (3 4)) ((,x ,y) `((,x ,y) ...))))
-  (test '(1 `(,x ... ,(1 2)))
-    (match '(1 2) ((,x ...) `(,(car x) `(,x ... ,(,x ...))))))
-  (test '((a 1 2) (b 3)) ; inner match in the body of another one
-    (match '((a (1 2)) (b (3)))
-      (((,n ,l) ...) (map (lambda (n l) (match l ((,x ...) `(,n ,x ...)))) n l)))))
+;;; Tests of the sample implementation
+;;;
+;; Copyright (C) Marc Nieper-Wißkirchen (2021).  All Rights Reserved.
+
+;; Permission is hereby granted, free of charge, to any person
+;; obtaining a copy of this software and associated documentation
+;; files (the "Software"), to deal in the Software without
+;; restriction, including without limitation the rights to use, copy,
+;; modify, merge, publish, distribute, sublicense, and/or sell copies
+;; of the Software, and to permit persons to whom the Software is
+;; furnished to do so, subject to the following conditions:
+
+;; The above copyright notice and this permission notice shall be
+;; included in all copies or substantial portions of the Software.
+
+;; THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+;; EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+;; MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+;; NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+;; BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+;; ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+;; CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+;; SOFTWARE.
+
+;; the form of the sample implementation's tests
+(define-syntax assert
+  (syntax-rules (equal?)
+    ((_ (equal? expected e)) (test expected e))
+    ((_ e) (test-assert e))))
+
+(define (assertion-violation who msg . rest) (apply error msg rest))
+(define (assertion-violation? x) #t)
+
+;;; match, with the usual quasiquote outside of it
+
+(import (only (scheme base) quasiquote))
+
+;;; Examples from R. Kent Dybvig's "Using Match"
+
+(assert (equal? 3
+                (match '(a 17 37)
+                  [(a ,x) 1]
+                  [(b ,x ,y) 2]
+                  [(a ,x ,y) 3])))
+
+(assert (equal? 629
+                (match '(a 17 37)
+                  [(a ,x) (- x)]
+                  [(b ,x ,y) (+ x y)]
+                  [(a ,x ,y) (* x y)])))
+
+(assert (equal? '(17 37)
+                (match '(a 17 37) [(a ,x* ...) x*])))
+
+(assert (equal? '(a stitch in time saves nine)
+                (match '(say (a time) (stitch saves) (in nine))
+                  [(say (,x* ,y*) ...) (append x* y*)])))
+
+(assert (equal? '((a e h j) ((b c d) (f g) (i) ()))
+                (match '((a b c d) (e f g) (h i) (j))
+                  [((,x* ,y** ...) ...)
+                   (list x* y**)])))
+
+(define simple-eval
+  (lambda (x)
+    (match x
+      [,i (guard (integer? i)) i]
+      [(+ ,[x*] ...) (apply + x*)]
+      [(* ,[x*] ...) (apply * x*)]
+      [(- ,[x] ,[y]) (- x y)]
+      [(/ ,[x] ,[y]) (/ x y)]
+      [,x (assertion-violation 'simple-eval "invalid expression" x)])))
+
+(assert (equal? 6
+                (simple-eval '(+ 1 2 3))))
+(assert (equal? 4
+                (simple-eval '(+ (- 0 1) (+ 2 3)))))
+(assert (guard (c
+                [(assertion-violation? c) #t])
+          (simple-eval '(- 1 2 3))))
+
+(define translate
+  (lambda (x)
+    (match x
+      [(let ((,var* ,expr*) ...) ,body ,body* ...)
+       `((lambda ,var* ,body ,body* ...) ,expr* ...)]
+      [,x (assertion-violation 'translate "invalid expression" x)])))
+
+(assert (equal? '((lambda (x y) (+ x y)) 3 4)
+                (translate '(let ((x 3) (y 4)) (+ x y)))))
+
+(define (f x)
+  (match x
+    [((,a ...) (,b ...)) `((,a . ,b) ...)]))
+
+(assert (equal? '((1 . a) (2 . b) (3 . c))
+                (f '((1 2 3) (a b c)))))
+
+(assert (guard (c
+                [(assertion-violation? c) #t])
+          (f '((1 2 3) (a b)))))
+
+(define (g x)
+  (match x
+    [(,a ,b ...) `((,a ,b) ...)]))
+
+(assert (guard (c
+                [(assertion-violation? c) #t])
+          (g '(1 2 3 4))))
+
+(define (h x)
+  (match x
+    [(let ([,x ,e1 ...] ...) ,b1 ,b2 ...)
+     `((lambda (,x ...) ,b1 ,b2 ...)
+       (begin ,e1 ...) ...)]))
+
+(assert (equal? '((lambda (x y) (list x y))
+                  (begin (write 'one) 3)
+                  (begin (write 'two) 4))
+                (h '(let ((x (write 'one) 3) (y (write 'two) 4)) (list x y)))))
+
+(define (k x)
+  (match x
+    [(foo (,x ...) ...)
+     `(list (car ,x) ... ...)]))
+
+(assert (equal? '(list (car a) (car b) (car c) (car d) (car e) (car f) (car g))
+                (k '(foo (a) (b c d e) () (f g)))))
+
+(define parse1
+  (lambda (x)
+    (define Prog
+      (lambda (x)
+        (match x
+          [(program ,[Stmt -> s*] ... ,[Expr -> e])
+           `(begin ,s* ... ,e)]
+          [,x (assertion-violation 'parse "invalid program" x)])))
+    (define Stmt
+      (lambda (x)
+        (match x
+          [(if ,[Expr -> e] ,[Stmt -> s1] ,[Stmt -> s2])
+           `(if ,e ,s1 ,s2)]
+          [(set! ,v ,[Expr -> e])
+           (guard (symbol? v))
+           `(set! ,v ,e)]
+          [,x (assertion-violation 'parse "invalid statement" x)])))
+    (define Expr
+      (lambda (x)
+        (match x
+          [,v (guard (symbol? v)) v]
+          [,n (guard (integer? n)) n]
+          [(if ,[e1] ,[e2] ,[e3])
+           `(if ,e1 ,e2 ,e3)]
+          [(,[rator] ,[rand*] ...) `(,rator ,rand* ...)]
+          [,x (assertion-violation 'parse "invalid expression" x)])))
+    (Prog x)))
+
+(assert (equal? '(begin (set! x 3) (+ x 4))
+                (parse1 '(program (set! x 3) (+ x 4)))))
+
+(define parse2
+  (lambda (x)
+    (define Prog
+      (lambda (x)
+        (match x
+          [(program ,[Stmt -> s*] ... ,[(Expr '()) -> e])
+           `(begin ,s* ... ,e)]
+          [,x (assertion-violation 'parse "invalid program" x)])))
+    (define Stmt
+      (lambda (x)
+        (match x
+          [(if ,[(Expr '()) -> e] ,[Stmt -> s1] ,[Stmt -> s2])
+           `(if ,e ,s1 ,s2)]
+          [(set! ,v ,[(Expr '()) -> e])
+           (guard (symbol? v))
+           `(set! ,v ,e)]
+          [,x (assertion-violation 'parse "invalid statement" x)])))
+    (define Expr
+      (lambda (env)
+        (lambda (x)
+          (match x
+            [,v (guard (symbol? v)) v]
+            [,n (guard (integer? n)) n]
+            [(if ,[e1] ,[e2] ,[e3])
+             (guard (not (memq 'if env)))
+             `(if ,e1 ,e2 ,e3)]
+            [(let ([,v ,[e]]) ,[(Expr (cons v env)) -> body])
+             (guard (not (memq 'let env)) (symbol? v))
+             `(let ([,v ,e]) ,body)]
+            [(,[rator] ,[rand*] ...)
+             `(call ,rator ,rand* ...)]
+            [,x (assertion-violation 'parse "invalid expression" x)]))))
+    (Prog x)))
+
+(assert (equal? '(begin
+                   (let ([if (if x list values)])
+                     (call if 1 2 3)))
+                (parse2
+                 '(program
+                      (let ([if (if x list values)])
+                        (if 1 2 3))))))
+
+(define split
+  (lambda (ls)
+    (match ls
+      [() (values '() '())]
+      [(,x) (values `(,x) '())]
+      [(,x ,y . ,[odds evens])
+       (values (cons x odds)
+               (cons y evens))])))
+
+(assert (equal? '((a c e) (b d f))
+                (call-with-values
+                    (lambda ()
+                      (split '(a b c d e f)))
+                  list)))
+
+;;; Extra tests
+
+(assert (match 'a
+          [(,x) #f]
+          [,_ #t]))
+
+(assert (match 'else
+          [else #t]))
+
+(assert (guard (c [(assertion-violation? c) #t])
+          (match 'whatever
+            [else #f])))
+
+;;; quasiquote
+
+(import (srfi 241 match quasiquote))
+
+(assert (equal? '(list 3 4)
+                `(list ,(+ 1 2) 4)))
+
+(assert (equal? '(a 3 4 5 6 b)
+                `(a ,(+ 1 2) ,@(map abs '(4 -5 6)) b)))
+
+(assert (equal? '(a 3 4 5 6 b)
+                `(a ,(+ 1 2) ,(map abs '(4 -5 6)) ... b)))
+
+(assert (equal? '((1 . a) (2 . b) (3 . c))
+                `((,'(1 2 3) . ,'(a b c)) ...)))
+
+(assert (equal? '(((a x) (a 1)) ((a x) (a 2)) ((a x) (a 3)))
+                `(((a ,'((x 1) (x 2) (x 3))) ...) ...)))
+
+(assert (equal? '((a x) (a 1) (a x) (a 2) (a x) (a 3))
+                `((a ,'((x 1) (x 2) (x 3))) ... ...)))
+
+(assert (equal? '((a x 1) (a x 2) (a x 3))
+                `((a ,@'((x 1) (x 2) (x 3))) ...)))
+
+(assert (equal? '((1 2 3) ...)
+                `(... (,'(1 2 3) ...))))
+
+(assert (equal? '(a `(b ,(list 1 2) ... ,(foo 1 3 d) e) f)
+                `(a `(b ,(list 1 2) ... ,(foo ,(list 1 3) ... d) e) f)))
+
+(assert (equal? '(a 3)
+                `((unquote 'a (+ 1 2)))))
+
+(assert (equal? '(a b c d e f)
+                `((unquote-splicing '(a b c) '(d e f)))))
+
+(assert (equal? '((a x 1) (a x 2) (a x 3))
+                `((a ,'((x 1) (x 2) (x 3)) ...) ...)))
+
+(assert (equal? '(1 2 3 4 5 6)
+                `((unquote (list 1 2 3) (list 4 5 6)) ...)))
+
+(assert (equal? '(x 1 x 2 x 3)
+                `(,@'((x 1) (x 2) (x 3)) ...)))
 
 (test-end)

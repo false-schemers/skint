@@ -11,10 +11,15 @@
 
 ;; maps over lists of equal length
 (define (qq-map f l . l*)
+  (define (check l)
+    (if (not (list? l)) (error "quasiquote: not a list before ..." l)))
+  (check l)
   (if (pair? l*)
       (let ((len (length l)))
         (for-each
-          (lambda (l) (if (not (= (length l) len)) (error "quasiquote: lists before ... differ in length")))
+          (lambda (l)
+            (check l)
+            (if (not (= (length l) len)) (error "quasiquote: lists before ... differ in length")))
           l*)
         (apply map f l l*))
       (map f l)))

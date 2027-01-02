@@ -634,6 +634,16 @@ static int parse_zero(const char *s, char **ep)
   *ep = (char *)s; return 1;
 }
 
+/* returns end of signed exact zero ('0' or '0/n') if it is followed by 'i', or NULL */
+static char *skip_zero_impart(const char *s, int radix)
+{
+  const char *t = s + 1;
+  if ((*s != '+' && *s != '-') || *t != '0') return NULL;
+  while (*t == '0') ++t;
+  if (*t == '/') t = skip_uinteger(t + 1, radix);
+  return tolower((unsigned char)*t) == 'i' ? (char *)t : NULL;
+}
+
 
 /* bignum implementation (avp) */
 
@@ -7590,10 +7600,10 @@ static numt_t strtoflo(nump_t *zp, const char *str, char **endp, int radix)
   return setflo(zp, d);
 }
 
-/* returns NUMT_NONE and sets errno on failure */
-static numt_t strtocomp(nump_t *zp, const char *str, char **endp, int radix)
+/* returns NUMT_NONE and sets errno on failure; exact zero imaginary part is ignored unless forcei */
+static numt_t strtocomp(nump_t *zp, const char *str, char **endp, int radix, int forcei)
 {
-  numt_t zt = NUMT_NONE; char *ep = NULL;
+  numt_t zt = NUMT_NONE; char *ep = NULL, *t;
   assert(str); assert(radix >= 2 && radix <= 36);
   errno = 0;
   if (str[0] == '+' && tolower(str[1]) == 'i' && tolower(str[2]) != 'n') {
@@ -7618,6 +7628,9 @@ static numt_t strtocomp(nump_t *zp, const char *str, char **endp, int radix)
         nummove(zp, rt, rp);
         zt = NUMT_MKCOM(rt, setflo(zp+2, (*ep == '+') ? 1.0 : -1.0));
         ep += 2; /* skip '+i' or '-i' */
+      } else if (!forcei && (t = skip_zero_impart(ep, radix)) != NULL) {
+        zt = nummove(zp, rt, rp); /* real */
+        ep = t + 1; /* skip '+0i' or '-0i' */
       } else {
         it = strtoflo(ip, ep, &ep, radix);
         if (errno || !ep || tolower(ep[0]) != 'i') {
@@ -9696,13 +9709,13 @@ numt_t strtognum(nump_t *zp, const char *str, char **endp, int radix)
   /* positon at the start of complex */
   str = (const char *)cp;
   if (forceie < 0) { /* as inexact */
-    zt = strtocomp(zp, str, endp, radix);
+    zt = strtocomp(zp, str, endp, radix, 1);
   } else if (forceie > 0) { /* as exact */
     zt = strtorect(zp, str, endp, radix);
     /* catch polar -> inexact */
     if (!isrect(zt)) zt = (numfini(zt, zp), setfail(EDOM)); 
   } else if (flags & CNF_DOTEXP) { /* has elements of inexact notation */
-    zt = strtocomp(zp, str, endp, radix);
+    zt = strtocomp(zp, str, endp, radix, 0);
   } else { /* no elements of inexact notation */
     zt = strtorect(zp, str, endp, radix);
     /* polar -> inexact is ok */

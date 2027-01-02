@@ -229,4 +229,137 @@
   (let ((c (copy-object (fish (other point)))))
     (test '(0 water) (list (c 'x) (c 'home)))))
 
+;;; Tests of the sample implementation
+;;;
+; SPDX-FileCopyrightText: 2026 Daniel Ziltener
+;
+; SPDX-License-Identifier: MIT
+;;;
+;;; Changed to follow the text of the SRFI:
+;;; - set-method! is define-method there;
+;;; - immediate-message-alist is not there, so messages are counted by immediate-slot-list;
+;;; - the slot for the mirror is optional, and there is none here: one message less;
+;;; - full-ancestor-list is of the mirrored object, not of the mirror: one ancestor less. [cco]
+
+(import (only (srfi 1) filter))
+
+(define-syntax assert
+  (syntax-rules (equal? eqv?)
+    ((_ (equal? expected e)) (test expected e))
+    ((_ (eqv? expected e)) (test-eqv expected e))
+    ((_ e) (test-assert e))))
+
+(define (add1 x) (+ x 1))
+
+(define (message-count obj) ; getters and setters
+  (let ((slots ((obj 'mirror) 'immediate-slot-list)))
+    (+ (length slots) (length (filter slot-setter slots)))))
+
+(define testmethod
+  (lambda (self resend) 'success))
+
+;;; Basic Functionality
+
+(assert (null? ((*the-root-object* 'mirror) 'immediate-ancestor-list)))
+(assert (= 9 (message-count *the-root-object*)))
+
+(let ((class (*the-root-object* 'derive)))
+  (assert (eq? *the-root-object* (car ((class 'mirror) 'immediate-ancestor-list))))
+
+  (class 'set-method-slot! 'testmethod testmethod)
+  (assert (eq? 'success (class 'testmethod)))
+
+  (class 'set-value-slot! 'val 'set-val! 10)
+  (assert (eq? 10 (class 'val)))
+  (class 'set-val! 20)
+  (assert (eq? 20 (class 'val)))
+  (assert (= 4 (message-count class)))
+  (class 'set-value-slot! 'val 40)
+  (assert (eq? 40 (class 'val)))
+  (assert (= 3 (message-count class)))
+  ;; Deleting the setter keeps the getter
+  (class 'set-value-slot! 'val 'set-val! 10)
+  (class 'delete-slot! 'set-val!)
+  (assert (= 3 (message-count class)))
+  ;; Deleting the getter also deletes the setter
+  (class 'set-value-slot! 'val 'set-val! 10)
+  (class 'delete-slot! 'val)
+  (assert (= 2 (message-count class)))
+  )
+
+;;; Inheritance
+
+(let* ((firstlevel (*the-root-object* 'derive))
+       (secondlevel (firstlevel 'derive)))
+  (firstlevel 'set-method-slot! 'testmethod testmethod)
+  (assert (eq? 'success (secondlevel 'testmethod)))
+  (firstlevel 'set-value-slot! 'val 'set-val! 10)
+  (assert (eq? 10 (secondlevel 'val)))
+  (secondlevel 'set-val! 20)
+  (assert (eq? 10 (firstlevel 'val)))
+  (assert (eq? 20 (secondlevel 'val)))
+  (firstlevel 'set-value-slot! 'val #f 30)
+  (assert (eq? 30 (firstlevel 'val)))
+  (assert (eq? 20 (secondlevel 'val)))
+
+  (assert (= 1 (length ((firstlevel 'mirror) 'full-ancestor-list))))
+  (assert (= 2 (length ((secondlevel 'mirror) 'full-ancestor-list)))))
+
+;;;; Multiple Inheritance
+
+(let* ((adderclass (*the-root-object* 'derive))
+       (squareclass (*the-root-object* 'derive))
+       (mathclass (squareclass 'derive)))
+  (adderclass 'set-method-slot! 'add1
+              (lambda (self resend val)
+                (add1 val)))
+  (squareclass 'set-method-slot! 'square
+               (lambda (self resend val)
+                 (* val val)))
+  (mathclass 'set-parent-slot! 'adder adderclass)
+  (assert (= 10 (adderclass 'add1 9)))
+  (assert (= 9 (squareclass 'square 3)))
+  (assert (= 9 (mathclass 'add1 8)))
+
+  (assert
+   (call-with-current-continuation
+    (lambda (cont)
+      (with-exception-handler
+          (lambda (exc) (cont #t))
+        (lambda () (adderclass 'sub1 10)
+           (cont #f))))
+    ))
+
+  (adderclass 'set-method-slot! 'reset (lambda (self resend x) 5))
+  (squareclass 'set-method-slot! 'reset (lambda (self resend x) 5))
+
+  (assert
+   (call-with-current-continuation
+    (lambda (cont)
+      (with-exception-handler
+          (lambda (exc) (cont #t))
+        (lambda () (mathclass 'reset 1)
+           (cont #f))))))
+
+  (assert (= 2 (length ((mathclass 'mirror) 'immediate-ancestor-list))))
+  (mathclass 'delete-slot! 'adder)
+  (assert (= 1 (length ((mathclass 'mirror) 'immediate-ancestor-list))))
+  )
+
+;;; Syntax
+(define-object testobject (*the-root-object*)
+  (testmethod (self resend) 'success)
+  (val 10)
+  (testval set-testval! 50))
+
+(assert (eq? 'success (testobject 'testmethod)))
+(assert (eq? 10 (testobject 'val)))
+(assert (eq? 50 (testobject 'testval)))
+(testobject 'set-testval! 20)
+(assert (eq? 20 (testobject 'testval)))
+
+(define-method (testobject methodslot self resend a b)
+  (+ a b))
+(assert (eq? 50 (testobject 'methodslot 20 30)))
+
 (test-end)

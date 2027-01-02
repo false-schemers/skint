@@ -97,8 +97,24 @@
     ; 6: end
     ((_ 6 ((v t) :::) cs node x no test loop k b*)
      (code x node
-       (let ((v t) :::) (if test (recur cs loop () k b*) no))
+       (let ((v t) :::) (if (and (same? (v t) :::) test) (recur cs loop () k b*) no))
        no))))
+
+;; A test that values of temporaries are equal, where a variable v is repeated. In q, the
+;; first one of variables with the same name gets its temporary, so these are the same
+;; temporaries as before, if nothing is repeated, and there is nothing to test.
+(define-syntax same?
+  (syntax-rules ()
+    ((_) #t)
+    ((_ (v t)) #t)
+    ((_ (v t) ...)
+     (let-syntax ((q (syntax-rules () ((_ k v ...) (k v ...))))
+                  (k (syntax-rules (t ...) ((_ t ...) #t) ((_ . t*) (equal-all? (t ...) t*)))))
+       (q k t ...)))))
+
+(define-syntax equal-all?
+  (syntax-rules ()
+    ((_ (t ...) (u ...)) (and (equal? t u) ...))))
 
 ;; (code x node yes no) is yes if the value of variable x matches the node, with its
 ;; temporaries bound, or no, which can be duplicated

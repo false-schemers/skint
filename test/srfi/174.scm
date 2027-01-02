@@ -94,4 +94,32 @@
      (test-assert (timespec=? (timespec -5 7) (timespec -5.0 7.0)))
      (test (timespec-hash (timespec -5 7)) (timespec-hash (timespec -5.0 7.0))))))
 
+;;; Tests of the sample implementation
+
+(define ts1 (timespec 1 2))
+(define ts2 (timespec 1 2))
+(define ts3 (timespec 1 3))
+(define ts4 (timespec 2 2))
+(define ts-neg1 (timespec -1 2))
+(define ts-neg2 (timespec -1 5))
+(define ts-neg3 (timespec -2 0))
+
+(test-group "srfi-174"
+
+(test-assert "timespec?" (timespec? ts1))
+(test-assert "not timespec?" (not (timespec? #f)))
+(test "seconds" 1 (timespec-seconds ts1))
+(test "nanos" 2 (timespec-nanoseconds ts1))
+(test-assert "equal" (timespec=? ts1 ts2))
+(test-assert "less nanos" (timespec<? ts1 ts3))
+(test-assert "less seconds" (timespec<? ts1 ts4))
+(test-assert "less -nanos" (timespec<? ts-neg2 ts-neg1))
+(test-assert "less -seconds" (timespec<? ts-neg3 ts-neg2))
+(test-assert "positive hash" (positive? (timespec-hash ts-neg1)))
+(test "to inexact" #i1.1 (timespec->inexact (timespec 1 #e1e8)))
+(let ((t (timespec 1 1))
+      (u (inexact->timespec #i1.000000001)))
+  (test "from inexact" t u))
+)
+
 (test-end)
